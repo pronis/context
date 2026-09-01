@@ -1,0 +1,26 @@
+#!/bin/sh
+# conductor gate: runs after every task's commit, non-zero reverts the task.
+# Sidecar convention (nexus docs/week/RULES.md): pyproject.toml + committed
+# uv.lock, .venv ignored, tests under tests/. Grows with the repo.
+set -eu
+unset DISPLAY WAYLAND_DISPLAY
+cd "$(dirname "$0")"
+UV="$HOME/.local/bin/uv"
+if [ ! -f pyproject.toml ]; then
+  echo "OK: no pyproject.toml yet — nothing to gate"; exit 0
+fi
+if [ ! -f uv.lock ]; then
+  echo "FAIL: pyproject.toml without a committed uv.lock — run uv lock and commit it"; exit 1
+fi
+"$UV" sync --locked --all-extras -q
+"$UV" run --no-sync ruff check .
+set +e
+"$UV" run --no-sync pytest -q -p no:cacheprovider tests
+rc=$?
+set -e
+if [ "$rc" = 5 ]; then echo "OK: ruff; no tests collected yet"; exit 0; fi
+[ "$rc" = 0 ] || exit "$rc"
+if [ -n "$(git status --porcelain)" ]; then
+  echo "FAIL: the gate left the tree dirty — $(git status --porcelain | head -3 | tr '\n' ' ')"; exit 1
+fi
+echo "OK: ruff pytest"
