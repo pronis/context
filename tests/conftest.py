@@ -3,6 +3,7 @@ call, so the fake upstream is an httpx transport in this very process (hai-os RU
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 
 import httpx
@@ -23,9 +24,18 @@ class FakeUpstream(httpx.AsyncBaseTransport):
         self.headers = {"content-type": "text/event-stream"}
         self.error: Exception | None = None
         self.requests: list[httpx.Request] = []
+        # llama-server has /tokenize; ollama and the cloud do not, so it is off by default.
+        self.tokenizer = False
+        self.tokenize_requests: list[httpx.Request] = []
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         request.read()
+        if request.url.path == "/tokenize":
+            self.tokenize_requests.append(request)
+            if not self.tokenizer:
+                return httpx.Response(404, json={"error": "not found"})
+            text = json.loads(request.content)["content"]
+            return httpx.Response(200, json={"tokens": list(range(len(text.split())))})
         self.requests.append(request)
         if self.error is not None:
             raise self.error

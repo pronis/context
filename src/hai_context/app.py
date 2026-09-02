@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -13,7 +14,9 @@ from starlette.routing import Route
 
 from hai_context.auth import CREDENTIAL_HEADERS, is_authorized, redact
 from hai_context.config import Config
+from hai_context.scroll import ScrollStore, Turn, session_key
 from hai_context.store import TranscriptStore
+from hai_context.tokens import TokenCounter
 
 # Headers that describe this hop only; the ones below are re-derived by the next hop.
 HOP_BY_HOP = {
@@ -29,6 +32,47 @@ HOP_BY_HOP = {
     "transfer-encoding",
     "upgrade",
 }
+
+
+def chat_messages(request: Request, body: bytes) -> list[dict] | None:
+    """The `messages` of a chat request; None for anything else crossing the port."""
+    if request.method != "POST" or not request.url.path.endswith("/chat/completions"):
+        return None
+    try:
+        payload = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    messages = payload.get("messages") if isinstance(payload, dict) else None
+    if not isinstance(messages, list):
+        return None
+    return [m for m in messages if isinstance(m, dict)]
+
+
+def assistant_reply(body: bytes, content_type: str) -> str:
+    """The answer as the caller received it — streamed deltas rejoined, or the whole message."""
+    text = body.decode("utf-8", "replace")
+    if "text/event-stream" in content_type:
+        parts = []
+        for line in text.splitlines():
+            if not line.startswith("data:"):
+                continue
+            data = line[len("data:") :].strip()
+            if not data or data == "[DONE]":
+                continue
+            try:
+                choices = json.loads(data).get("choices") or []
+            except ValueError:
+                continue
+            for choice in choices:
+                parts.append((choice.get("delta") or {}).get("content") or "")
+        return "".join(parts)
+    try:
+        choices = json.loads(text).get("choices") or []
+    except (ValueError, AttributeError):
+        return ""
+    if not choices:
+        return ""
+    return (choices[0].get("message") or {}).get("content") or ""
 
 
 def _error(status: int, message: str, code: str) -> JSONResponse:
@@ -54,10 +98,63 @@ def _returned_response_headers(response: httpx.Response) -> dict[str, str]:
 
 def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None) -> Starlette:
     store = TranscriptStore(config.db_path)
+    scroll = ScrollStore(config.db_path, window_tokens=config.window_tokens)
     client = upstream_client or httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10.0))
+    counter = TokenCounter(client, config.upstream)
 
     async def health(_: Request) -> PlainTextResponse:
         return PlainTextResponse("ok")
+
+    async def record(key: str, role: str, content: str) -> None:
+        tokens, source = await counter.count(content)
+        scroll.append(key, Turn(role=role, content=content, tokens=tokens, token_source=source))
+
+    async def recall(request: Request) -> JSONResponse:
+        """Expand an evicted span back: the turns it holds, verbatim, in sequence order."""
+        if not is_authorized(request.headers, config.token):
+            return _error(401, "shared local token missing or wrong", "invalid_api_key")
+        span = scroll.span(int(request.path_params["span_id"]))
+        if span is None:
+            return _error(404, "no such span", "not_found")
+        return JSONResponse(
+            {
+                "span": dict(span),
+                "turns": [
+                    {
+                        "seq": row["seq"],
+                        "role": row["role"],
+                        "content": row["content"],
+                        "tokens": row["tokens"],
+                        "token_source": row["token_source"],
+                    }
+                    for row in scroll.span_turns(span["id"])
+                ],
+            }
+        )
+
+    async def session_view(request: Request) -> JSONResponse:
+        """The scroll as the window sees it: live turns, and one headline per evicted span."""
+        if not is_authorized(request.headers, config.token):
+            return _error(401, "shared local token missing or wrong", "invalid_api_key")
+        key = request.path_params["session"]
+        return JSONResponse(
+            {
+                "session": key,
+                "window_tokens": scroll.window_tokens,
+                "evict_above": scroll.evict_above,
+                "live_tokens": scroll.live_tokens(key),
+                "entries": scroll.view(key),
+            }
+        )
+
+    async def search(request: Request) -> JSONResponse:
+        if not is_authorized(request.headers, config.token):
+            return _error(401, "shared local token missing or wrong", "invalid_api_key")
+        query = request.query_params.get("q", "").strip()
+        if not query:
+            return _error(400, "search needs a ?q= query", "missing_query")
+        hits = scroll.search(query, session_key=request.query_params.get("session"))
+        return JSONResponse({"query": query, "hits": hits})
 
     async def proxy(request: Request) -> StreamingResponse | JSONResponse:
         body = await request.body()
@@ -74,6 +171,13 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
             )
             store.finish(exchange_id, status=401, error="unauthenticated")
             return _error(401, "shared local token missing or wrong", "invalid_api_key")
+
+        messages = chat_messages(request, body)
+        key = None
+        if messages is not None:
+            key = session_key(request.headers, messages)
+            for role, content in scroll.unrecorded(key, messages):
+                await record(key, role, content)
 
         query = request.url.query
         url = httpx.URL(config.upstream + path + (f"?{query}" if query else ""))
@@ -108,13 +212,19 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
                 raise
             finally:
                 await response.aclose()
+                answer = b"".join(chunks)
                 store.finish(
                     exchange_id,
                     status=response.status_code,
                     headers=response_headers,
-                    body=b"".join(chunks),
+                    body=answer,
                     error=error,
                 )
+                if key is not None and response.status_code == 200:
+                    reply = assistant_reply(answer, response_headers.get("content-type", ""))
+                    if reply:
+                        await record(key, "assistant", reply)
+                    scroll.evict_to_budget(key)
 
         return StreamingResponse(
             stream(),
@@ -130,16 +240,21 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
         finally:
             await client.aclose()
             store.close()
+            scroll.close()
 
     app = Starlette(
         routes=[
             Route("/healthz", health),
+            Route("/v1/context/spans/{span_id:int}", recall),
+            Route("/v1/context/search", search),
+            Route("/v1/context/sessions/{session}", session_view),
             Route("/v1/{rest:path}", proxy, methods=["GET", "POST", "DELETE"]),
         ],
         lifespan=lifespan,
     )
     app.state.config = config
     app.state.store = store
+    app.state.scroll = scroll
     return app
 
 

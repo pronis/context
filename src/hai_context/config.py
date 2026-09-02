@@ -10,6 +10,8 @@ DEFAULT_PORT = 18701
 DEFAULT_UPSTREAM = "http://127.0.0.1:8080"
 DEFAULT_TOKEN_FILE = "~/.config/hai/token"
 DEFAULT_DB = "~/.local/share/hai/context/transcripts.sqlite3"
+# The context the upstream model serves; eviction starts at 80% of it (scroll.EVICT_AT).
+DEFAULT_WINDOW_TOKENS = 8192
 
 
 class ConfigError(RuntimeError):
@@ -23,6 +25,7 @@ class Config:
     db_path: Path
     host: str = "127.0.0.1"
     port: int = DEFAULT_PORT
+    window_tokens: int = DEFAULT_WINDOW_TOKENS
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Config:
@@ -35,6 +38,7 @@ class Config:
             db_path=db_path,
             host=env.get("HAI_CONTEXT_HOST", "127.0.0.1"),
             port=int(env.get("HAI_CONTEXT_PORT", DEFAULT_PORT)),
+            window_tokens=int(env.get("HAI_CONTEXT_WINDOW", DEFAULT_WINDOW_TOKENS)),
         )
 
 

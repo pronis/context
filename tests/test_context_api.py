@@ -1,0 +1,135 @@
+"""What the port records and gives back: turns through the proxy, spans, recall, search."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import httpx
+import pytest
+
+from hai_context.app import create_app
+from hai_context.scroll import session_key
+from tests.conftest import TOKEN
+
+CHAT = "/v1/chat/completions"
+AUTH = {"x-hai-token": TOKEN, "x-hai-session": "chat-1"}
+
+
+def payload(*contents: str) -> dict:
+    return {
+        "model": "qwen3",
+        "stream": True,
+        "messages": [{"role": "user", "content": c} for c in contents],
+    }
+
+
+@pytest.fixture
+def narrow_app(config, upstream):
+    """A 20-token window, so a handful of short questions crosses 80% and evicts."""
+    return create_app(replace(config, window_tokens=20), httpx.AsyncClient(transport=upstream))
+
+
+async def test_a_chat_turn_and_its_answer_land_on_the_scroll(client, upstream, app):
+    upstream.chunks = [
+        b'data: {"choices":[{"delta":{"content":"the "}}]}\n\n',
+        b'data: {"choices":[{"delta":{"content":"answer"}}]}\n\n',
+        b"data: [DONE]\n\n",
+    ]
+
+    await client.post(CHAT, json=payload("a question"), headers=AUTH)
+
+    turns = app.state.scroll.turns("chat-1")
+    assert [(row["role"], row["content"]) for row in turns] == [
+        ("user", "a question"),
+        ("assistant", "the answer"),
+    ]
+
+
+async def test_a_non_streaming_answer_is_recorded_too(client, upstream, app):
+    upstream.headers = {"content-type": "application/json"}
+    upstream.chunks = [b'{"choices":[{"message":{"role":"assistant","content":"plain"}}]}']
+
+    await client.post(CHAT, json=payload("a question"), headers=AUTH)
+
+    assert app.state.scroll.turns("chat-1")[-1]["content"] == "plain"
+
+
+async def test_resent_history_is_not_recorded_twice(client, app):
+    await client.post(CHAT, json=payload("one"), headers=AUTH)
+    await client.post(CHAT, json=payload("one", "two"), headers=AUTH)
+
+    contents = [row["content"] for row in app.state.scroll.turns("chat-1")]
+    assert contents.count("one") == 1
+    assert "two" in contents
+
+
+async def test_the_count_falls_back_to_an_estimate_and_says_so(client, upstream, app):
+    await client.post(CHAT, json=payload("four chars times eight!"), headers=AUTH)
+
+    first = app.state.scroll.turns("chat-1")[0]
+    assert first["token_source"] == "estimate"
+    assert first["tokens"] == 6
+    assert len(upstream.tokenize_requests) == 1  # asked once, then stopped asking
+
+
+async def test_the_upstream_tokenizer_is_used_when_it_has_one(client, upstream, app):
+    upstream.tokenizer = True
+
+    await client.post(CHAT, json=payload("one two three"), headers=AUTH)
+
+    first = app.state.scroll.turns("chat-1")[0]
+    assert (first["token_source"], first["tokens"]) == ("upstream", 3)
+
+
+async def test_a_session_without_a_header_is_keyed_by_its_opening(client, app):
+    await client.post(CHAT, json=payload("hello there"), headers={"x-hai-token": TOKEN})
+
+    (hit,) = app.state.scroll.search("hello")
+    assert hit["session_key"] == session_key({}, payload("hello there")["messages"])
+
+
+async def test_crossing_the_window_evicts_a_span_that_recall_expands_back(narrow_app):
+    transport = httpx.ASGITransport(app=narrow_app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://ctx") as talk:
+        for i in range(4):
+            question = payload(f"question number {i} with some length")
+            await talk.post(CHAT, json=question, headers=AUTH)
+
+        view = await talk.get("/v1/context/sessions/chat-1", headers={"x-hai-token": TOKEN})
+        body = view.json()
+        assert body["evict_above"] == 16
+        assert body["live_tokens"] <= 16
+        headline = body["entries"][0]
+        assert headline["kind"] == "headline"
+        assert "[evicted]" in headline["text"]
+
+        recall = await talk.get(
+            f"/v1/context/spans/{headline['span']}", headers={"x-hai-token": TOKEN}
+        )
+
+    turns = recall.json()["turns"]
+    assert [t["seq"] for t in turns] == list(range(1, len(turns) + 1))
+    assert turns[0]["content"] == "question number 0 with some length"
+    assert recall.json()["span"]["last_seq"] == turns[-1]["seq"]
+
+
+async def test_search_finds_a_turn_and_needs_the_token(client, app):
+    await client.post(CHAT, json=payload("the aardvark ate the ants"), headers=AUTH)
+
+    found = await client.get("/v1/context/search?q=aardvark", headers={"x-hai-token": TOKEN})
+    refused = await client.get("/v1/context/search?q=aardvark")
+
+    assert [hit["content"] for hit in found.json()["hits"]] == ["the aardvark ate the ants"]
+    assert refused.status_code == 401
+
+
+async def test_recall_of_an_unknown_span_is_a_404(client):
+    response = await client.get("/v1/context/spans/99", headers={"x-hai-token": TOKEN})
+
+    assert response.status_code == 404
+
+
+async def test_recall_needs_the_shared_local_token(client):
+    response = await client.get("/v1/context/spans/1")
+
+    assert response.status_code == 401
