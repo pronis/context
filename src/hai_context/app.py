@@ -13,13 +13,31 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response, Strea
 from starlette.routing import Route
 
 from hai_context.auth import CREDENTIAL_HEADERS, is_authorized, redact
+from hai_context.cloud import RESERVED_COMPLETION_TOKENS, CloudUpstream, usage_of
 from hai_context.config import Config
+from hai_context.egress import CLOUD_EXCLUDED_PROVENANCE, LOCAL, redact_secrets
+from hai_context.ledger import (
+    BLOCKED,
+    ESTIMATE,
+    FAILED,
+    SENT,
+    UPSTREAM,
+    Caps,
+    CloudCall,
+    Ledger,
+)
 from hai_context.policy import HISTORY, RETRIEVED
 from hai_context.scroll import ScrollStore, Turn, session_key
 from hai_context.slots import SlotClient, slot_filename
 from hai_context.store import TranscriptStore
 from hai_context.tokenjuice import JuiceStash, parse_range, squeeze
-from hai_context.tokens import TokenCounter
+from hai_context.tokens import TokenCounter, estimate
+
+# R4 decides to escalate and says so on these headers; this port only carries the verdict
+# (RULES, "one escalation contract"). No header, no cloud call — ever.
+ESCALATE_HEADER = "x-hai-escalate"
+REASON_HEADER = "x-hai-escalate-reason"
+TASK_HEADER = "x-hai-task"
 
 # Headers that describe this hop only; the ones below are re-derived by the next hop.
 HOP_BY_HOP = {
@@ -103,14 +121,19 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
     store = TranscriptStore(config.db_path)
     scroll = ScrollStore(config.db_path, window_tokens=config.window_tokens)
     juice = JuiceStash(config.db_path)
+    ledger = Ledger(config.db_path)
     client = upstream_client or httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10.0))
     counter = TokenCounter(client, config.upstream)
     slots = SlotClient(client, config.upstream, n_parallel=config.slot_parallel)
+    cloud = CloudUpstream(client, config.cloud)
+    caps = Caps(config.cloud.per_day_usd, config.cloud.per_task_usd)
 
     async def health(_: Request) -> PlainTextResponse:
         return PlainTextResponse("ok")
 
-    async def record(key: str, role: str, content: str, section: str = HISTORY) -> None:
+    async def record(
+        key: str, role: str, content: str, section: str = HISTORY, provenance: str = LOCAL
+    ) -> None:
         # Pre-prune: a retrieved (tool-output) turn is squeezed before it is counted or
         # stored, so the token budget it lands in is the preview's, not the raw output's.
         # `unrecorded` below still dedups on what the client actually sent, so resending
@@ -121,7 +144,9 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
             dedup_content = content
             content = squeeze(content, juice)
         tokens, source = await counter.count(content)
-        scroll.append(key, Turn(role, content, tokens, source, section, dedup_content))
+        scroll.append(
+            key, Turn(role, content, tokens, source, section, provenance, dedup_content)
+        )
 
     def turn_json(row) -> dict:
         return {
@@ -233,6 +258,124 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
             content, status_code=status, media_type="application/octet-stream", headers=headers
         )
 
+    async def cloud_ledger(request: Request) -> JSONResponse:
+        """R8's cockpit row: what left the box, what it cost, what is left to spend today."""
+        if not is_authorized(request.headers, config.token):
+            return _error(401, "shared local token missing or wrong", "invalid_api_key")
+        return JSONResponse(
+            {
+                "caps": {"per_day_usd": caps.per_day_usd, "per_task_usd": caps.per_task_usd},
+                "spent_today_usd": ledger.spent_today(),
+                "configured": config.cloud.configured,
+                "allow_auto": config.cloud.allow_auto,
+                "routes": [
+                    {"purpose": r.purpose, "model": r.model} for r in config.cloud.routes
+                ],
+                "calls": ledger.entries(),
+            }
+        )
+
+    async def escalate(request: Request, key: str, purpose: str) -> JSONResponse:
+        """The cloud lane. Our model from the pinned table, our budget, our fence — and one
+        ledger row whether the call left or was refused."""
+        reason = request.headers.get(REASON_HEADER, "").strip() or "unstated"
+        task = request.headers.get(TASK_HEADER, "").strip() or key
+        if not config.cloud.configured:
+            return _error(
+                503,
+                "no cloud upstream configured: the key is read at start from systemd-creds"
+                " or OPENROUTER_API_KEY, never from a file in a repo",
+                "cloud_unconfigured",
+            )
+        route = config.cloud.route_for(purpose)
+        if route is None:
+            known = ", ".join(r.purpose for r in config.cloud.routes)
+            return _error(
+                400,
+                f"no pinned model for purpose {purpose!r} (known: {known};"
+                " 'auto' needs HAI_CLOUD_ALLOW_AUTO=1) — a call whose model we cannot name"
+                " in advance does not leave",
+                "unknown_purpose",
+            )
+
+        # Egress fence, first half (Spec 4 rule 2): the cloud-bound prompt is assembled from
+        # the one provenance-filtered retrieval, which is the last point that still knows
+        # where each turn came from. Second half: secrets/PII regex at the exit.
+        turns = scroll.retrieve(key, exclude_provenance=CLOUD_EXCLUDED_PROVENANCE)
+        messages, redactions = [], 0
+        for turn in turns:
+            content, removed = redact_secrets(turn["content"])
+            messages.append({"role": turn["role"], "content": content})
+            redactions += removed
+        counted = sum(turn["tokens"] for turn in turns)
+        prompt_tokens = counted or estimate("".join(m["content"] for m in messages))
+
+        def entry(status: str, **fields) -> CloudCall:
+            return CloudCall(
+                session_key=key,
+                task=task,
+                purpose=purpose,
+                model=route.model,
+                reason=reason,
+                status=status,
+                redactions=redactions,
+                **fields,
+            )
+
+        stop = ledger.over_cap(caps, task, route.cost(prompt_tokens, RESERVED_COMPLETION_TOKENS))
+        if stop is not None:
+            ledger.record(entry(BLOCKED, prompt_tokens=prompt_tokens, detail=stop))
+            return _error(402, stop, "budget_exhausted")
+
+        # The transcript row for this hop is what actually crossed the boundary — the
+        # assembled, redacted body, not the caller's own (that is verbatim on the scroll).
+        sent = json.dumps({"model": route.model, "messages": messages}).encode()
+        exchange_id = store.begin(
+            method="POST",
+            path=request.url.path,
+            upstream=f"{config.cloud.base_url}/chat/completions#{route.model}",
+            headers=redact(cloud.headers()),
+            body=sent,
+        )
+        try:
+            response = await cloud.complete(route, messages)
+        except httpx.HTTPError as exc:
+            detail = f"{type(exc).__name__}: {exc}"
+            store.finish(exchange_id, status=None, error=detail)
+            ledger.record(entry(FAILED, prompt_tokens=prompt_tokens, detail=detail))
+            return _error(502, f"cloud upstream unreachable: {exc}", "upstream_error")
+
+        store.finish(
+            exchange_id,
+            status=response.status_code,
+            headers=dict(response.headers),
+            body=response.content,
+        )
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = {"error": {"message": "cloud upstream returned no JSON"}}
+        used_in, used_out, reported = usage_of(payload)
+        ledger.record(
+            entry(
+                SENT if response.status_code == 200 else FAILED,
+                prompt_tokens=used_in or prompt_tokens,
+                completion_tokens=used_out,
+                cost_usd=(
+                    reported
+                    if reported is not None
+                    else route.cost(used_in or prompt_tokens, used_out)
+                ),
+                cost_source=UPSTREAM if reported is not None else ESTIMATE,
+                detail=None if response.status_code == 200 else response.text[:500],
+            )
+        )
+        if response.status_code == 200:
+            reply = assistant_reply(response.content, response.headers.get("content-type", ""))
+            if reply:
+                await record(key, "assistant", reply)
+        return JSONResponse(payload, status_code=response.status_code)
+
     async def proxy(request: Request) -> StreamingResponse | JSONResponse:
         body = await request.body()
         path = request.url.path
@@ -254,7 +397,10 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
         if messages is not None:
             key = session_key(request.headers, messages)
             for turn in scroll.unrecorded(key, messages):
-                await record(key, turn.role, turn.content, turn.section)
+                await record(key, turn.role, turn.content, turn.section, turn.provenance)
+            purpose = request.headers.get(ESCALATE_HEADER, "").strip()
+            if purpose:
+                return await escalate(request, key, purpose)
 
         query = request.url.query
         url = httpx.URL(config.upstream + path + (f"?{query}" if query else ""))
@@ -323,6 +469,7 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
             store.close()
             scroll.close()
             juice.close()
+            ledger.close()
 
     app = Starlette(
         routes=[
@@ -333,6 +480,7 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
             Route("/v1/context/search", search),
             Route("/v1/context/sessions/{session}", session_view),
             Route("/v1/context/juice/{digest}", juice_retrieve),
+            Route("/v1/cloud/ledger", cloud_ledger),
             Route("/v1/{rest:path}", proxy, methods=["GET", "POST", "DELETE"]),
         ],
         lifespan=lifespan,
@@ -342,6 +490,7 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
     app.state.scroll = scroll
     app.state.juice = juice
     app.state.slots = slots
+    app.state.ledger = ledger
     return app
 
 

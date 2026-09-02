@@ -10,9 +10,12 @@ import httpx
 import pytest
 
 from hai_context.app import create_app
+from hai_context.cloud import CloudConfig
 from hai_context.config import Config
 
 TOKEN = "test-shared-local-token"
+# A fake key against a fake upstream: no real credential is ever needed to test the lane.
+CLOUD_KEY = "sk-or-v1-fake0000000000000000000000000000"
 
 
 class FakeUpstream(httpx.AsyncBaseTransport):
@@ -28,9 +31,31 @@ class FakeUpstream(httpx.AsyncBaseTransport):
         self.tokenizer = False
         self.tokenize_requests: list[httpx.Request] = []
         self.slot_requests: list[httpx.Request] = []
+        # The cloud lane's upstream, answered here so the key and the wire stay fake.
+        self.cloud_requests: list[httpx.Request] = []
+        self.cloud_status = 200
+        self.cloud_error: Exception | None = None
+        self.cloud_usage: dict | None = {
+            "prompt_tokens": 120,
+            "completion_tokens": 30,
+            "cost": 0.0123,
+        }
+
+    def cloud_bodies(self) -> list[dict]:
+        return [json.loads(request.content) for request in self.cloud_requests]
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         request.read()
+        if request.url.host == "openrouter.ai":
+            self.cloud_requests.append(request)
+            if self.cloud_error is not None:
+                raise self.cloud_error
+            payload = {
+                "choices": [{"message": {"role": "assistant", "content": "escalated answer"}}]
+            }
+            if self.cloud_usage is not None:
+                payload["usage"] = self.cloud_usage
+            return httpx.Response(self.cloud_status, json=payload)
         if request.url.path == "/tokenize":
             self.tokenize_requests.append(request)
             if not self.tokenizer:
@@ -58,13 +83,19 @@ def upstream() -> FakeUpstream:
 
 
 @pytest.fixture
-def config(tmp_path) -> Config:
+def cloud() -> CloudConfig:
+    return CloudConfig(api_key=CLOUD_KEY)
+
+
+@pytest.fixture
+def config(tmp_path, cloud: CloudConfig) -> Config:
     token_file = tmp_path / "token"
     token_file.write_text(TOKEN + "\n")
     return Config(
         upstream="http://upstream.invalid:8080",
         token=TOKEN,
         db_path=tmp_path / "transcripts.sqlite3",
+        cloud=cloud,
     )
 
 

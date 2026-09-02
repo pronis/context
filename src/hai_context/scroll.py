@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from hai_context.egress import LOCAL, excluded, provenance_of
 from hai_context.policy import HISTORY, POLICY, Policy, section_of
 
 DEFAULT_WINDOW_TOKENS = 8192
@@ -58,6 +59,7 @@ CREATE TABLE IF NOT EXISTS turns (
     seq          INTEGER NOT NULL,
     role         TEXT NOT NULL,
     section      TEXT NOT NULL DEFAULT 'history',
+    provenance   TEXT NOT NULL DEFAULT 'local',
     content      TEXT NOT NULL,
     digest       TEXT NOT NULL,
     tokens       INTEGER NOT NULL,
@@ -78,6 +80,7 @@ END;
 """
 ADDED_COLUMNS = (
     ("turns", "section", "TEXT NOT NULL DEFAULT 'history'"),
+    ("turns", "provenance", "TEXT NOT NULL DEFAULT 'local'"),
     ("spans", "compaction_id", "INTEGER REFERENCES compactions (id)"),
 )
 
@@ -126,6 +129,8 @@ class Turn:
     tokens: int
     token_source: str
     section: str = HISTORY
+    # Where the turn came from (`egress.provenance_of`); the egress fence filters on it.
+    provenance: str = LOCAL
     # What a pre-prune squeeze started from, when `content` is a stashed preview of it —
     # dedup keys off what the client actually sent, not the shrunk form kept on the scroll.
     dedup_content: str | None = None
@@ -191,13 +196,14 @@ class ScrollStore:
         seq = row["seq"] + 1
         dedup_content = turn.content if turn.dedup_content is None else turn.dedup_content
         self._db.execute(
-            "INSERT INTO turns (session_key, seq, role, section, content, digest, tokens,"
-            " token_source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO turns (session_key, seq, role, section, provenance, content, digest,"
+            " tokens, token_source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 session_key,
                 seq,
                 turn.role,
                 turn.section,
+                turn.provenance,
                 turn.content,
                 digest(turn.role, dedup_content),
                 turn.tokens,
@@ -228,7 +234,7 @@ class ScrollStore:
             if known[key]:
                 known[key] -= 1
                 continue
-            new.append(Turn(role, content, 0, "", section_of(message)))
+            new.append(Turn(role, content, 0, "", section_of(message), provenance_of(message)))
         return new
 
     def turns(self, session_key: str) -> list[sqlite3.Row]:
@@ -448,6 +454,18 @@ class ScrollStore:
             )
             self._db.commit()
         return self.compaction(compaction_id)
+
+    def retrieve(self, session_key: str, *, exclude_provenance: tuple[str, ...]) -> list[dict]:
+        """The live scroll as a cloud-bound prompt may see it — the only retrieval the cloud
+        path is allowed to call, and the one place its provenance filter can still be applied
+        (Spec 4 rule 2). `exclude_provenance` has no default on purpose: forgetting the filter
+        raises, it does not quietly send the texts.
+        """
+        return [
+            dict(row)
+            for row in self.live_turns(session_key)
+            if not excluded(row["provenance"], exclude_provenance)
+        ]
 
     def search(self, query: str, *, session_key: str | None = None, limit: int = 20) -> list[dict]:
         sql = (

@@ -1,0 +1,366 @@
+"""The escalation lane's four properties: a ledgered exception, a fence, a cap, and a key
+that is nowhere on disk.
+
+Every test here runs a fake key against a fake upstream (`conftest.FakeUpstream`), in this
+process — no network, no credential.
+"""
+
+from __future__ import annotations
+
+import inspect
+import json
+from dataclasses import replace
+from pathlib import Path
+
+import httpx
+import pytest
+
+from hai_context.cloud import DEFAULT_ROUTES, CloudConfig, read_api_key
+from hai_context.egress import CLOUD_EXCLUDED_PROVENANCE, redact_secrets
+from hai_context.ledger import BLOCKED, ESTIMATE, FAILED, SENT, UPSTREAM
+from hai_context.scroll import ScrollStore
+from tests.conftest import CLOUD_KEY, TOKEN
+
+CHAT = "/v1/chat/completions"
+AUTH = {"authorization": f"Bearer {TOKEN}"}
+ESCALATE = {**AUTH, "x-hai-session": "s1", "x-hai-escalate": "reason"}
+PAYLOAD = {"model": "qwen3", "messages": [{"role": "user", "content": "prove this theorem"}]}
+
+
+async def escalated(client, headers=None, payload=None):
+    return await client.post(CHAT, json=payload or PAYLOAD, headers=headers or ESCALATE)
+
+
+# ---- property 1: every cloud call is a logged exception -------------------------------
+
+
+async def test_a_cloud_call_writes_one_ledger_row_with_model_tokens_cost_and_reason(
+    client, app, upstream
+):
+    response = await escalated(
+        client, {**ESCALATE, "x-hai-escalate-reason": "3 consecutive tool failures"}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["choices"][0]["message"]["content"] == "escalated answer"
+    (row,) = app.state.ledger.entries()
+    assert row["status"] == SENT
+    assert row["model"] == "anthropic/claude-opus-4.1"
+    assert row["purpose"] == "reason"
+    assert row["reason"] == "3 consecutive tool failures"
+    assert (row["prompt_tokens"], row["completion_tokens"]) == (120, 30)
+    assert (row["cost_usd"], row["cost_source"]) == (0.0123, UPSTREAM)
+    # Transport only: the local model server is not consulted on this path.
+    assert upstream.requests == []
+
+
+async def test_cost_falls_back_to_the_pinned_price_table_and_says_so(client, app, upstream):
+    upstream.cloud_usage = {"prompt_tokens": 1_000_000, "completion_tokens": 0}
+
+    await escalated(client)
+
+    (row,) = app.state.ledger.entries()
+    assert (row["cost_usd"], row["cost_source"]) == (15.0, ESTIMATE)
+
+
+async def test_the_ledger_endpoint_reports_the_calls_the_caps_and_the_pinned_table(client):
+    await escalated(client)
+
+    body = (await client.get("/v1/cloud/ledger", headers=AUTH)).json()
+
+    assert body["spent_today_usd"] == pytest.approx(0.0123)
+    assert body["caps"]["per_day_usd"] > 0
+    assert {"purpose": "reason", "model": "anthropic/claude-opus-4.1"} in body["routes"]
+    assert len(body["calls"]) == 1
+
+
+async def test_the_ledger_endpoint_needs_the_shared_local_token(client):
+    assert (await client.get("/v1/cloud/ledger")).status_code == 401
+
+
+async def test_a_cloud_error_status_is_passed_back_and_still_ledgered(client, app, upstream):
+    upstream.cloud_status = 500
+
+    response = await escalated(client)
+
+    assert response.status_code == 500
+    (row,) = app.state.ledger.entries()
+    assert row["status"] == FAILED
+
+
+async def test_an_unreachable_cloud_is_a_502_and_still_a_ledger_row(client, app, upstream):
+    upstream.cloud_error = httpx.ConnectError("no route")
+
+    response = await escalated(client)
+
+    assert response.status_code == 502
+    (row,) = app.state.ledger.entries()
+    assert (row["status"], row["cost_usd"]) == (FAILED, 0.0)
+    assert "ConnectError" in row["detail"]
+
+
+# ---- the model is ours, chosen before anything leaves ---------------------------------
+
+
+async def test_the_caller_does_not_choose_the_model(client, upstream):
+    await escalated(client, payload={**PAYLOAD, "model": "some/other-model"})
+
+    assert upstream.cloud_bodies()[0]["model"] == "anthropic/claude-opus-4.1"
+
+
+async def test_an_unknown_purpose_never_leaves_the_box(client, upstream, app):
+    response = await escalated(client, {**ESCALATE, "x-hai-escalate": "vibes"})
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "unknown_purpose"
+    assert upstream.cloud_requests == []
+    assert app.state.ledger.entries() == []
+
+
+async def test_openrouter_auto_is_refused_unless_explicitly_opted_in(client, upstream):
+    response = await escalated(client, {**ESCALATE, "x-hai-escalate": "auto"})
+
+    assert response.status_code == 400
+    assert upstream.cloud_requests == []
+
+
+@pytest.mark.parametrize("cloud", [CloudConfig(api_key=CLOUD_KEY, allow_auto=True)])
+async def test_openrouter_auto_is_available_as_an_opt_in_entry(client, upstream):
+    response = await escalated(client, {**ESCALATE, "x-hai-escalate": "auto"})
+
+    assert response.status_code == 200
+    assert upstream.cloud_bodies()[0]["model"] == "openrouter/auto"
+
+
+async def test_without_the_escalate_header_nothing_reaches_the_cloud(client, upstream):
+    response = await client.post(CHAT, json=PAYLOAD, headers=AUTH)
+
+    assert response.status_code == 200
+    assert upstream.cloud_requests == []
+    assert len(upstream.requests) == 1
+
+
+@pytest.mark.parametrize("cloud", [CloudConfig()])
+async def test_an_unconfigured_lane_fails_loudly(client, upstream):
+    response = await escalated(client)
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "cloud_unconfigured"
+    assert upstream.cloud_requests == []
+
+
+# ---- property 2: the egress fence -----------------------------------------------------
+
+
+def test_retrieval_cannot_be_called_without_the_provenance_filter():
+    parameter = inspect.signature(ScrollStore.retrieve).parameters["exclude_provenance"]
+
+    assert parameter.default is inspect.Parameter.empty
+    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+
+
+async def test_the_cloud_path_takes_the_only_retrieval_and_takes_it_filtered(client, monkeypatch):
+    calls = []
+    original = ScrollStore.retrieve
+
+    def spy(self, session_key, **kwargs):
+        calls.append(kwargs)
+        return original(self, session_key, **kwargs)
+
+    monkeypatch.setattr(ScrollStore, "retrieve", spy)
+    monkeypatch.setattr(
+        ScrollStore,
+        "search",
+        lambda *a, **k: pytest.fail("the cloud path must not use unfiltered search"),
+    )
+
+    await escalated(client)
+
+    assert calls == [{"exclude_provenance": CLOUD_EXCLUDED_PROVENANCE}]
+
+
+@pytest.mark.parametrize("provenance", ["texting:whatsapp", "texting:discord", "vault:private"])
+async def test_excluded_provenance_never_reaches_the_cloud(client, upstream, provenance):
+    payload = {
+        "model": "qwen3",
+        "messages": [
+            {"role": "user", "content": "what did we agree"},
+            {
+                "role": "tool",
+                "name": "retrieved",
+                "provenance": provenance,
+                "content": "sam: meet me at the usual place",
+            },
+        ],
+    }
+
+    await escalated(client, payload=payload)
+
+    sent = json.dumps(upstream.cloud_bodies()[0])
+    assert "usual place" not in sent
+    assert "what did we agree" in sent
+
+
+async def test_local_provenance_still_goes(client, upstream):
+    payload = {
+        "model": "qwen3",
+        "messages": [
+            {"role": "user", "content": "summarise the design note"},
+            {"role": "tool", "name": "retrieved", "content": "the note says the port is 18701"},
+        ],
+    }
+
+    await escalated(client, payload=payload)
+
+    assert "18701" in json.dumps(upstream.cloud_bodies()[0])
+
+
+async def test_secrets_and_pii_are_redacted_at_the_exit_and_counted(client, upstream, app):
+    payload = {
+        "model": "qwen3",
+        "messages": [
+            {
+                "role": "user",
+                "content": "deploy with sk-or-v1-aaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                " and mail alex@example.com",
+            }
+        ],
+    }
+
+    await escalated(client, payload=payload)
+
+    sent = json.dumps(upstream.cloud_bodies()[0])
+    assert "sk-or-v1-aaaa" not in sent
+    assert "alex@example.com" not in sent
+    assert "[redacted:openrouter-key]" in sent and "[redacted:email]" in sent
+    assert app.state.ledger.entries()[0]["redactions"] == 2
+
+
+@pytest.mark.parametrize(
+    ("text", "kind"),
+    [
+        ("AKIAIOSFODNN7EXAMPLE", "aws-key-id"),
+        ("ghp_0123456789abcdefghij", "github-token"),
+        ("+32 470 12 34 56", "phone"),
+        ("4111 1111 1111 1111", "card-number"),
+        ("-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----", "private-key"),
+    ],
+)
+def test_the_exit_regex_pass_catches_the_shapes_it_claims(text, kind):
+    redacted, count = redact_secrets(f"before {text} after")
+
+    assert count == 1
+    assert redacted == f"before [redacted:{kind}] after"
+
+
+def test_ordinary_prose_is_left_alone():
+    assert redact_secrets("the proxy listens on 127.0.0.1 port 18701") == (
+        "the proxy listens on 127.0.0.1 port 18701",
+        0,
+    )
+
+
+# ---- property 3: budget caps, per day and per task -------------------------------------
+
+
+@pytest.mark.parametrize("cloud", [CloudConfig(api_key=CLOUD_KEY, per_day_usd=0.0001)])
+async def test_the_daily_cap_is_a_hard_stop_before_the_call_leaves(client, upstream, app):
+    response = await escalated(client)
+
+    assert response.status_code == 402
+    assert response.json()["error"]["code"] == "budget_exhausted"
+    assert upstream.cloud_requests == []
+    (row,) = app.state.ledger.entries()
+    assert (row["status"], row["cost_usd"]) == (BLOCKED, 0.0)
+    assert "daily cloud budget exhausted" in row["detail"]
+
+
+@pytest.mark.parametrize("cloud", [CloudConfig(api_key=CLOUD_KEY, per_task_usd=0.011)])
+async def test_the_task_cap_stops_the_next_call_of_that_task_only(client, upstream, app):
+    # `cheap` prices the preflight at ~$0.0016; one answer then costs the fake upstream's
+    # $0.01, which leaves the second call of T-77 over the cap and T-78 untouched.
+    upstream.cloud_usage = {"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.01}
+    cheap = {**ESCALATE, "x-hai-escalate": "cheap"}
+
+    first = await escalated(client, {**cheap, "x-hai-task": "T-77"})
+    second = await escalated(client, {**cheap, "x-hai-task": "T-77"})
+    other = await escalated(client, {**cheap, "x-hai-task": "T-78"})
+
+    assert (first.status_code, second.status_code, other.status_code) == (200, 402, 200)
+    assert "task cloud budget exhausted" in second.json()["error"]["message"]
+    assert len(upstream.cloud_requests) == 2
+    assert app.state.ledger.spent_on_task("T-77") == pytest.approx(0.01)
+
+
+async def test_spend_accumulates_across_calls(client, app):
+    await escalated(client)
+    await escalated(client)
+
+    assert app.state.ledger.spent_today() == pytest.approx(0.0246)
+
+
+# ---- property 4: the key is never in a process or a committed file ---------------------
+
+
+def test_the_key_comes_from_systemd_creds_first(tmp_path):
+    (tmp_path / "openrouter").write_text("sk-or-v1-from-credentials\n")
+
+    key = read_api_key(
+        {"CREDENTIALS_DIRECTORY": str(tmp_path), "OPENROUTER_API_KEY": "sk-or-v1-from-env"}
+    )
+
+    assert key == "sk-or-v1-from-credentials"
+
+
+def test_the_key_falls_back_to_the_environment_and_to_unconfigured(tmp_path):
+    assert read_api_key({"OPENROUTER_API_KEY": "sk-or-v1-from-env"}) == "sk-or-v1-from-env"
+    assert read_api_key({"CREDENTIALS_DIRECTORY": str(tmp_path)}) == ""
+    assert CloudConfig.from_env({}).configured is False
+
+
+def test_the_key_is_kept_out_of_every_repr():
+    config = CloudConfig(api_key="sk-or-v1-supersecret")
+
+    assert "supersecret" not in repr(config)
+    assert "supersecret" not in str(replace(config, allow_auto=True))
+
+
+async def test_the_key_is_never_forwarded_back_or_written_to_the_transcript(client, app):
+    await escalated(client)
+
+    (row,) = app.state.store.exchanges()
+    assert json.loads(row["request_headers"])["authorization"] == "<redacted>"
+    assert CLOUD_KEY not in row["request_body"].decode()
+    assert CLOUD_KEY not in (row["response_body"] or b"").decode()
+
+
+def test_no_committed_file_carries_an_api_key():
+    """The lane's key shape must appear nowhere in the tree but in a test fixture."""
+    root = Path(__file__).resolve().parents[1]
+    skip = {".git", ".venv", "__pycache__", ".ruff_cache", ".pytest_cache"}
+    offenders = []
+    for path in root.rglob("*"):
+        if not path.is_file() or skip & set(path.relative_to(root).parts):
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        _, found = redact_secrets(text)
+        if found and path.name not in {"conftest.py", "test_cloud.py", "egress.py"}:
+            offenders.append(str(path.relative_to(root)))
+    assert offenders == []
+
+
+def test_the_pinned_table_names_one_model_per_purpose():
+    purposes = [route.purpose for route in DEFAULT_ROUTES]
+
+    assert len(purposes) == len(set(purposes))
+    assert all(route.model for route in DEFAULT_ROUTES)
+
+
+def test_a_model_can_be_repinned_by_environment():
+    config = CloudConfig.from_env({"HAI_CLOUD_MODEL_LONG_CONTEXT": "meta-llama/llama-4-maverick"})
+
+    assert config.route_for("long-context").model == "meta-llama/llama-4-maverick"
+    assert config.route_for("code").model == "anthropic/claude-sonnet-4.5"

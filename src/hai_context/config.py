@@ -6,6 +6,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from hai_context.cloud import CloudConfig
+
 DEFAULT_PORT = 18701
 DEFAULT_UPSTREAM = "http://127.0.0.1:8080"
 DEFAULT_TOKEN_FILE = "~/.config/hai/token"
@@ -28,6 +30,8 @@ class Config:
     window_tokens: int = DEFAULT_WINDOW_TOKENS
     # llama-server slots serving this session; correct only at -np 1 (slots.py).
     slot_parallel: int = 1
+    # The escalation upstream. Unconfigured (no key) is the normal state: the box is local.
+    cloud: CloudConfig = CloudConfig()
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Config:
@@ -42,6 +46,7 @@ class Config:
             port=int(env.get("HAI_CONTEXT_PORT", DEFAULT_PORT)),
             window_tokens=int(env.get("HAI_CONTEXT_WINDOW", DEFAULT_WINDOW_TOKENS)),
             slot_parallel=int(env.get("HAI_CONTEXT_SLOT_PARALLEL", "1")),
+            cloud=CloudConfig.from_env(env),
         )
 
 

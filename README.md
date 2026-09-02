@@ -157,3 +157,72 @@ what actually crosses to the upstream on eviction (README, "the scroll's own
 bookkeeping"), so this checks the assembled and tracked context against the
 window, not the raw forwarded prompt — the server is given real headroom
 (`LLAMA_CTX_SIZE`, default 16384) so the scripted requests always complete.
+
+## The cloud escalation lane
+
+Spec 5 Stage 4's `escalate` verdict has two lanes; this port is the first one's
+transport. R4 decides that a task is beyond the local model, and says so on the
+request — `X-HAI-Escalate: <purpose>`, with `X-HAI-Escalate-Reason` and
+`X-HAI-Task`. Nothing else triggers a cloud call: no header, no egress. This port
+never decides to escalate (RULES, "one escalation contract").
+
+**The model is ours, and known before the request leaves.** OpenRouter is transport;
+the model comes from a small pinned table in `cloud.py`, one row per purpose, so the
+destination can be named in advance and B8's egress descriptor can carry it. The
+caller's own `model` field is ignored. An unknown purpose is a `400` — a call whose
+destination we cannot name does not leave.
+
+| purpose | pinned model | override |
+| --- | --- | --- |
+| `reason` | `anthropic/claude-opus-4.1` | `HAI_CLOUD_MODEL_REASON` |
+| `code` | `anthropic/claude-sonnet-4.5` | `HAI_CLOUD_MODEL_CODE` |
+| `long-context` | `google/gemini-2.5-pro` | `HAI_CLOUD_MODEL_LONG_CONTEXT` |
+| `cheap` | `openai/gpt-4.1-mini` | `HAI_CLOUD_MODEL_CHEAP` |
+| `auto` | `openrouter/auto` | opt-in only: `HAI_CLOUD_ALLOW_AUTO=1` |
+
+The table is fed by the Router's skill→model binding where one exists; until then
+these are the defaults. LiteLLM Router is deliberately absent: it earns its place
+when multi-provider cooldown is a real problem, and one provider is not that
+(decision 2026-09-01).
+
+**Every cloud call is a logged exception.** One R8 ledger row per attempt — sent,
+refused or failed — with model, purpose, reason, prompt and completion tokens, cost,
+and where the cost number came from (`upstream` when OpenRouter reported it, else the
+price table, in the `token_source` idiom used elsewhere here).
+
+**The egress fence, in the two halves Spec 4 rule 2 puts it in.** Provenance is
+enforced *at retrieval*: the cloud-bound prompt is assembled from
+`ScrollStore.retrieve(session, exclude_provenance=…)`, which excludes `texting:*` and
+`vault:private` turns and has **no default** for that argument — an unfiltered
+cloud-bound retrieval raises rather than sending the texts. A message tags itself with
+a `provenance` field; anything silent is the owner's own words. Secrets and PII are
+then caught by a regex pass at the exit (`egress.PATTERNS`): the backstop a
+string-and-destination check can actually do, never a substitute for the provenance
+rule. What crosses to OpenRouter is that assembled, filtered, redacted body — not the
+caller's own, which stays verbatim on the scroll.
+
+**Budget caps are hard stops, checked before the call is built.** Per day and per task,
+against the ledger's own rows, priced from the pinned table plus a reserved answer
+length. Over either cap is a `402` and a `blocked` ledger row; nothing leaves.
+
+**The key is never on disk here.** Read at proxy start from systemd-creds
+(`$CREDENTIALS_DIRECTORY/openrouter`, i.e. `LoadCredential=openrouter:…`) or
+`OPENROUTER_API_KEY`, held only in this process, kept out of every dataclass repr, and
+recorded as `<redacted>` in the transcript. No agent process sees it: agents talk to
+this port with the shared local token, and the cloud key stops here like the local one
+does. Unconfigured is the normal state — an escalation then fails loudly with `503`.
+
+```
+HAI_CLOUD_ALLOW_AUTO=  \
+HAI_CLOUD_DAY_USD=2.00 HAI_CLOUD_TASK_USD=0.50 \
+  systemd-run --user -p LoadCredential=openrouter:/root/openrouter.key uv run hai-context
+```
+
+| endpoint | answer |
+| --- | --- |
+| `POST /v1/chat/completions` with `X-HAI-Escalate: <purpose>` | the cloud answer, non-streaming |
+| `GET /v1/cloud/ledger` | R8's cockpit row: the calls, the caps, today's spend, the pinned table |
+
+The lane is non-streaming on purpose: the ledger entry is part of the contract and
+`usage` only arrives with the completed answer. An escalation is a rare exception, not
+the hot path.

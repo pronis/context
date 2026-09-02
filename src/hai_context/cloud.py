@@ -1,0 +1,172 @@
+"""The cloud escalation lane: OpenRouter as one more configured upstream of this proxy.
+
+Transport only (Spec 5 Stage 4, "one escalation contract"): R4 decides `escalate`, this
+port carries it. The model is *not* chosen by the router on the other side — it comes from
+the small pinned table below, so the destination is known before anything leaves the box and
+B8's egress descriptor can name it. `openrouter/auto` exists as one row and is refused unless
+explicitly opted in (decision 2026-09-01). LiteLLM Router is deliberately not here: it earns
+its place only when multi-provider cooldown is a real problem, and one provider is not that.
+
+The API key is read at proxy start from systemd-creds or the environment and lives only in
+this process's memory — never a flag, never a file in any repo, never forwarded to a caller.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+import httpx
+
+DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
+AUTO_MODEL = "openrouter/auto"
+# systemd `LoadCredential=openrouter:…` lands the key here, mode 0400, outside every repo.
+DEFAULT_CREDENTIAL = "openrouter"
+# Preflight budget arithmetic needs an answer length before there is one.
+RESERVED_COMPLETION_TOKENS = 1024
+DEFAULT_PER_DAY_USD = 2.0
+DEFAULT_PER_TASK_USD = 0.50
+
+
+@dataclass(frozen=True)
+class CloudRoute:
+    """One purpose, one pinned model. Prices are USD per million tokens, used only to
+    estimate a call before it happens; the ledger prefers the cost the upstream reports."""
+
+    purpose: str
+    model: str
+    usd_per_mtok_in: float
+    usd_per_mtok_out: float
+
+    def cost(self, prompt_tokens: int, completion_tokens: int) -> float:
+        return (
+            prompt_tokens * self.usd_per_mtok_in + completion_tokens * self.usd_per_mtok_out
+        ) / 1_000_000
+
+
+# The table. Fed by the Router's skill→model binding where one exists; until then these are
+# the pinned defaults, each overridable by `HAI_CLOUD_MODEL_<PURPOSE>` (dashes as underscores).
+DEFAULT_ROUTES = (
+    CloudRoute("reason", "anthropic/claude-opus-4.1", 15.0, 75.0),
+    CloudRoute("code", "anthropic/claude-sonnet-4.5", 3.0, 15.0),
+    CloudRoute("long-context", "google/gemini-2.5-pro", 1.25, 10.0),
+    CloudRoute("cheap", "openai/gpt-4.1-mini", 0.40, 1.60),
+    # `auto` picks its model after the request has left, so nothing here can name the
+    # destination in advance: it is priced at the table's ceiling and the upstream's own
+    # reported cost overrides that in the ledger.
+    CloudRoute("auto", AUTO_MODEL, 15.0, 75.0),
+)
+
+
+def read_api_key(env: dict[str, str] | None = None) -> str:
+    """systemd-creds first, then the environment. Absent is not an error here — the lane is
+    simply unconfigured, and an escalation then fails loudly at request time."""
+    env = os.environ if env is None else env
+    directory = env.get("CREDENTIALS_DIRECTORY")
+    if directory:
+        path = Path(directory) / env.get("HAI_CLOUD_CREDENTIAL", DEFAULT_CREDENTIAL)
+        try:
+            return path.read_text(encoding="utf-8").strip()
+        except OSError:
+            pass
+    return (env.get("OPENROUTER_API_KEY") or "").strip()
+
+
+@dataclass(frozen=True)
+class CloudConfig:
+    # `repr=False` keeps the key out of every dataclass repr — logs, tracebacks, `print(config)`.
+    api_key: str = field(repr=False, default="")
+    base_url: str = DEFAULT_BASE_URL
+    routes: tuple[CloudRoute, ...] = DEFAULT_ROUTES
+    allow_auto: bool = False
+    per_day_usd: float = DEFAULT_PER_DAY_USD
+    per_task_usd: float = DEFAULT_PER_TASK_USD
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.api_key)
+
+    def route_for(self, purpose: str) -> CloudRoute | None:
+        """The pinned model for a purpose, or None — an unknown purpose never falls back to
+        a default model, because a call whose destination we cannot name must not leave."""
+        if purpose == "auto" and not self.allow_auto:
+            return None
+        for route in self.routes:
+            if route.purpose == purpose:
+                return route
+        return None
+
+    @classmethod
+    def from_env(cls, env: dict[str, str] | None = None) -> CloudConfig:
+        env = os.environ if env is None else env
+        routes = tuple(
+            replace(route, model=env[key])
+            if (key := f"HAI_CLOUD_MODEL_{route.purpose.upper().replace('-', '_')}") in env
+            else route
+            for route in DEFAULT_ROUTES
+        )
+        return cls(
+            api_key=read_api_key(env),
+            base_url=env.get("HAI_CLOUD_BASE_URL", DEFAULT_BASE_URL).rstrip("/"),
+            routes=routes,
+            allow_auto=env.get("HAI_CLOUD_ALLOW_AUTO", "") == "1",
+            per_day_usd=float(env.get("HAI_CLOUD_DAY_USD", DEFAULT_PER_DAY_USD)),
+            per_task_usd=float(env.get("HAI_CLOUD_TASK_USD", DEFAULT_PER_TASK_USD)),
+        )
+
+
+class CloudUpstream:
+    """One POST to the cloud, non-streaming on purpose: the ledger entry is part of the
+    contract and `usage` only arrives with the completed answer."""
+
+    def __init__(self, client: httpx.AsyncClient, config: CloudConfig) -> None:
+        self._client = client
+        self._config = config
+
+    def headers(self) -> dict[str, str]:
+        return {
+            "authorization": f"Bearer {self._config.api_key}",
+            "content-type": "application/json",
+            # OpenRouter attributes calls to the app that made them; ours is local-only.
+            "x-title": "HAI OS",
+        }
+
+    async def complete(self, route: CloudRoute, messages: list[dict]) -> httpx.Response:
+        return await self._client.post(
+            f"{self._config.base_url}/chat/completions",
+            headers=self.headers(),
+            json={
+                "model": route.model,
+                "messages": messages,
+                "stream": False,
+                # Ask for the price the provider actually charged, so the ledger records a
+                # measurement rather than our own arithmetic.
+                "usage": {"include": True},
+            },
+        )
+
+
+def usage_of(payload: dict) -> tuple[int, int, float | None]:
+    """Prompt tokens, completion tokens, and the cost the upstream reported (None if it
+    reported none)."""
+    usage = payload.get("usage") if isinstance(payload, dict) else None
+    if not isinstance(usage, dict):
+        return 0, 0, None
+    cost = usage.get("cost")
+    return (
+        int(usage.get("prompt_tokens") or 0),
+        int(usage.get("completion_tokens") or 0),
+        float(cost) if isinstance(cost, int | float) else None,
+    )
+
+
+__all__ = [
+    "AUTO_MODEL",
+    "RESERVED_COMPLETION_TOKENS",
+    "CloudConfig",
+    "CloudRoute",
+    "CloudUpstream",
+    "read_api_key",
+    "usage_of",
+]
