@@ -37,11 +37,13 @@ from hai_context.ledger import (
     Ledger,
 )
 from hai_context.policy import HISTORY, RETRIEVED
+from hai_context.retry import CONTEXT_LENGTH_STATUSES, compact_body, is_context_length_error
 from hai_context.scroll import ScrollStore, Turn, session_key
 from hai_context.slots import SlotClient, slot_filename
 from hai_context.store import TranscriptStore
 from hai_context.tokenjuice import JuiceStash, parse_range, squeeze
 from hai_context.tokens import TokenCounter, estimate
+from hai_context.toolschemas import compact_tools
 
 # R4 decides to escalate and says so on these headers; this port only carries the verdict
 # (RULES, "one escalation contract"). No header, no cloud call — ever.
@@ -163,7 +165,7 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
         dedup_content = None
         if section == RETRIEVED:
             dedup_content = content
-            content = squeeze(content, juice)
+            content = squeeze(content, juice, floor=config.artifact_floor_bytes)
         tokens, source = await counter.count(content)
         scroll.append(
             key, Turn(role, content, tokens, source, section, provenance, dedup_content)
@@ -484,6 +486,15 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
             purpose = request.headers.get(ESCALATE_HEADER, "").strip()
             if purpose:
                 return await escalate(request, key, purpose)
+            # Progressive tool schemas (B2): every request naming tools gets only the
+            # matched or already-used ones in full — the rest, a name and one line.
+            try:
+                payload = json.loads(body)
+            except ValueError:
+                payload = None
+            if isinstance(payload, dict) and payload.get("tools"):
+                payload["tools"] = compact_tools(payload["tools"], messages)
+                body = json.dumps(payload).encode()
 
         query = request.url.query
         url = httpx.URL(config.upstream + path + (f"?{query}" if query else ""))
@@ -503,6 +514,93 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
         except httpx.HTTPError as exc:
             store.finish(exchange_id, status=None, error=f"{type(exc).__name__}: {exc}")
             return _error(502, f"upstream {config.upstream} unreachable: {exc}", "upstream_error")
+
+        if messages is not None and response.status_code in CONTEXT_LENGTH_STATUSES:
+            first_body = await response.aread()
+            await response.aclose()
+            if not is_context_length_error(response.status_code, first_body):
+                # A 400/413 for some other reason: pass it through unchanged, just
+                # already read rather than streamed (there is nothing left to stream).
+                headers = _returned_response_headers(response)
+                store.finish(
+                    exchange_id, status=response.status_code, headers=headers, body=first_body
+                )
+                return Response(
+                    first_body,
+                    status_code=response.status_code,
+                    headers=headers,
+                    media_type=response.headers.get("content-type"),
+                )
+
+            # B3: one compacted retry — every tool result forced into an artifact
+            # preview and every tool schema down to a name and one line — before the
+            # loud failure. Not a policy decision, a last resort.
+            retried_body = compact_body(body, juice)
+            retry_request = client.build_request(
+                request.method,
+                url,
+                content=retried_body,
+                headers=_forwarded_request_headers(request),
+            )
+            try:
+                retry_response = await client.send(retry_request, stream=True)
+                retry_answer = await retry_response.aread()
+                await retry_response.aclose()
+            except httpx.HTTPError as exc:
+                retry_response, retry_answer = None, f"{type(exc).__name__}: {exc}".encode()
+
+            still_failing = retry_response is None or is_context_length_error(
+                retry_response.status_code, retry_answer
+            )
+            if not still_failing:
+                headers = _returned_response_headers(retry_response)
+                store.finish(
+                    exchange_id,
+                    status=retry_response.status_code,
+                    headers=headers,
+                    body=retry_answer,
+                )
+                if key is not None and retry_response.status_code == 200:
+                    reply = assistant_reply(retry_answer, headers.get("content-type", ""))
+                    if reply:
+                        await record(key, "assistant", reply)
+                    before = scroll.active_compaction(key)
+                    scroll.evict_to_budget(key)
+                    after = scroll.active_compaction(key)
+                    if after is not None and (before is None or after["id"] != before["id"]):
+                        await slots.save(key, slot_filename(key, after["id"]))
+                return Response(
+                    retry_answer,
+                    status_code=retry_response.status_code,
+                    headers=headers,
+                    media_type=retry_response.headers.get("content-type"),
+                )
+
+            detail = retry_answer.decode("utf-8", "replace")[:500]
+            store.finish(
+                exchange_id,
+                status=response.status_code,
+                headers=_returned_response_headers(response),
+                body=first_body,
+                error="context_length_exceeded: compacted retry did not fit either",
+            )
+            sections = scroll.section_tokens(key)
+            return JSONResponse(
+                {
+                    "error": {
+                        "message": (
+                            "context window exceeded, even after squeezing every tool"
+                            " result into an artifact and every tool schema to a name"
+                            " and one line"
+                        ),
+                        "type": "context_length_exceeded",
+                        "code": "context_length_exceeded",
+                        "upstream_detail": detail,
+                        "breakdown": scroll.policy.breakdown(sections, scroll.window_tokens),
+                    }
+                },
+                status_code=422,
+            )
 
         response_headers = _returned_response_headers(response)
 

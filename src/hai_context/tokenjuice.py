@@ -93,13 +93,15 @@ def _preview(text: str, digest: str, raw_len: int) -> str:
     return "\n".join(parts)
 
 
-def squeeze(text: str, stash: JuiceStash) -> str:
+def squeeze(text: str, stash: JuiceStash, floor: int = FLOOR_BYTES) -> str:
     """Text at or under the floor comes back unchanged. Over it, the original is stashed
     verbatim and a short preview with its retrieval marker comes back instead — always
-    smaller than what went in.
+    smaller than what went in. `floor` defaults to the module's own, but a caller with a
+    configured size (B1's artifact floor) or a last-resort compaction (floor 0) passes
+    its own.
     """
     raw = text.encode("utf-8")
-    if len(raw) <= FLOOR_BYTES:
+    if len(raw) <= floor:
         return text
     digest = stash.put(raw)
     preview = _preview(text, digest, len(raw))

@@ -44,6 +44,21 @@ class Policy:
             over.append("total")
         return over
 
+    def breakdown(self, totals: dict[str, int], window: int) -> dict:
+        """The per-section accounting (B3): what each section holds against what it is
+        allowed, for a loud failure to name rather than just report "does not fit"."""
+        table = self.budget_table(window)
+        names = sorted(set(totals) | set(table))
+        return {
+            "window_tokens": window,
+            "total_tokens": sum(totals.values()),
+            "over_budget": self.over_budget(totals, window),
+            "sections": {
+                name: {"tokens": totals.get(name, 0), "budget": table.get(name, 0)}
+                for name in names
+            },
+        }
+
 
 POLICY = Policy(
     pinned=frozenset({IDENTITY, TASK}),

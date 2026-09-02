@@ -99,12 +99,13 @@ A caller that sends `X-HAI-Session` avoids both.
 
 ## TokenJuice
 
-A tool output (any turn landing in the `retrieved` section) over 2 KB is stashed
-verbatim under its own SHA-256 and replaced by a short preview carrying a
-`⟦tj:<hash>⟧` marker before it ever reaches the scroll — the token count recorded for
-that turn, and the section budget it counts against, are the preview's, not the raw
-output's. The original is never lost, only moved out of the window. Anything at or
-under 2 KB is recorded untouched; stashing it would cost more than it saves.
+A tool output (any turn landing in the `retrieved` section) over the floor — 2 KB by
+default, `HAI_CONTEXT_ARTIFACT_FLOOR` bytes when set — is stashed verbatim under its
+own SHA-256 and replaced by a short preview carrying a `⟦tj:<hash>⟧` marker before it
+ever reaches the scroll — the token count recorded for that turn, and the section
+budget it counts against, are the preview's, not the raw output's. The original is
+never lost, only moved out of the window. Anything at or under the floor is recorded
+untouched; stashing it would cost more than it saves.
 `hai_context.tokenjuice.squeeze` is the primitive; `record()` in `app.py` calls it for
 every retrieved-section turn on its way onto the scroll, which is the "tool-output
 pre-prune" this port is meant to do. What crosses to the upstream is still the
@@ -119,6 +120,38 @@ the same gap for eviction) — pre-prune only shrinks what this port tracks and 
 Same content stashed twice lands on the same row — a `Range` header follows RFC 9110
 §14.1.2 (`start-end`, `start-`, `-suffix`); anything else, or past the end, is `416`.
 Needs the shared local token, like everything else on this port.
+
+## Artifacts, progressive tool schemas, and the compacted retry
+
+A field survey of context-management mechanisms (PRD P1) named three more, beside
+TokenJuice's own pre-prune — `hai_context.artifacts`, `hai_context.toolschemas` and
+`hai_context.retry`. All three are pure functions over a request body, tested against
+a fake upstream and a fake tool set; only the last is on the default request path.
+
+**Artifacts** (`artifacts.py`) generalise TokenJuice's stash with a configurable floor
+and a callable tool instead of an HTTP endpoint a human has to know about:
+`squeeze_tool_messages` stashes any tool-role message over a given floor the same way
+`squeeze` does, and `with_fetch_tool` adds a `fetch_artifact` function schema —
+`digest`, `start`, `end` — once something has actually been stashed, so a model that
+sees a `⟦tj:<hash>⟧` marker can ask for more of it itself.
+
+**Progressive tool schemas** (`toolschemas.py`) group `tools` into skills by name — the
+part before an MCP-style `__`, or the whole name when there is none — and compact every
+skill that is neither named in the latest user turn nor already called earlier in the
+request's own history down to a name and the first line of its description, dropping
+`parameters` entirely. A skill stays (or returns to) full schema from the turn it is
+actually used, for the rest of the conversation. `compact_tools` runs on every chat
+request that carries `tools`; a request without one is untouched.
+
+**The compacted retry** (`retry.py`) is what a context-length rejection from the
+upstream gets: `is_context_length_error` reads the status and body for the wording
+real servers use (llama.cpp, vLLM, OpenAI-compatible), and on a match `compact_body`
+applies both mechanisms at once and at their most aggressive — every tool message
+squeezed regardless of size, every tool schema stripped regardless of relevance — for
+one retry. A retry that gets through answers as if it had the first time. One that
+does not gets a `422` naming exactly what did not fit — `policy.Policy.breakdown()`,
+the same per-section accounting the R10 benchmark prints to a terminal, as JSON —
+instead of the upstream's own error text.
 
 ## llama.cpp KV-slot control
 

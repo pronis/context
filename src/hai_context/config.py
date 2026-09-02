@@ -8,6 +8,7 @@ from pathlib import Path
 
 from hai_context.cloud import CloudConfig
 from hai_context.egress import Privacy
+from hai_context.tokenjuice import FLOOR_BYTES
 
 DEFAULT_PORT = 18701
 DEFAULT_UPSTREAM = "http://127.0.0.1:8080"
@@ -31,6 +32,9 @@ class Config:
     window_tokens: int = DEFAULT_WINDOW_TOKENS
     # llama-server slots serving this session; correct only at -np 1 (slots.py).
     slot_parallel: int = 1
+    # Below this many bytes, an artifact (B1: a tool result stashed outside the window)
+    # costs more to stash than to leave inline. Defaults to TokenJuice's own floor.
+    artifact_floor_bytes: int = FLOOR_BYTES
     # The escalation upstream. Unconfigured (no key) is the normal state: the box is local.
     cloud: CloudConfig = CloudConfig()
     # Privacy mode: with local_only on, no non-local upstream may even be constructed.
@@ -49,6 +53,7 @@ class Config:
             port=int(env.get("HAI_CONTEXT_PORT", DEFAULT_PORT)),
             window_tokens=int(env.get("HAI_CONTEXT_WINDOW", DEFAULT_WINDOW_TOKENS)),
             slot_parallel=int(env.get("HAI_CONTEXT_SLOT_PARALLEL", "1")),
+            artifact_floor_bytes=int(env.get("HAI_CONTEXT_ARTIFACT_FLOOR", str(FLOOR_BYTES))),
             cloud=CloudConfig.from_env(env),
             privacy=Privacy.from_env(env),
         )

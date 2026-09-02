@@ -31,6 +31,10 @@ class FakeUpstream(httpx.AsyncBaseTransport):
         self.tokenizer = False
         self.tokenize_requests: list[httpx.Request] = []
         self.slot_requests: list[httpx.Request] = []
+        # A queue of (status, content) for chat/completions calls in order — the last
+        # entry repeats once exhausted. Unset (None), the fixed status/chunks above answer
+        # every call, which is what every test but the context-length retry ones need.
+        self.chat_queue: list[tuple[int, bytes]] | None = None
         # The cloud lane's upstream, answered here so the key and the wire stay fake.
         self.cloud_requests: list[httpx.Request] = []
         self.cloud_status = 200
@@ -73,6 +77,11 @@ class FakeUpstream(httpx.AsyncBaseTransport):
         self.requests.append(request)
         if self.error is not None:
             raise self.error
+
+        if self.chat_queue is not None:
+            index = min(len(self.requests), len(self.chat_queue)) - 1
+            status, content = self.chat_queue[index]
+            return httpx.Response(status, headers=self.headers, content=content)
 
         async def body() -> AsyncIterator[bytes]:
             for chunk in self.chunks:
