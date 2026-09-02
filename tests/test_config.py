@@ -1,0 +1,37 @@
+"""The shared local token comes from a file, and its absence is fatal, not silent."""
+
+from __future__ import annotations
+
+import pytest
+
+from hai_context.config import DEFAULT_PORT, Config, ConfigError, read_token
+
+
+def test_token_is_read_from_its_file(tmp_path):
+    (tmp_path / "token").write_text("s3cret\n")
+
+    assert read_token(tmp_path / "token") == "s3cret"
+
+
+@pytest.mark.parametrize("contents", ["", "   \n"])
+def test_empty_token_file_is_refused(tmp_path, contents):
+    (tmp_path / "token").write_text(contents)
+
+    with pytest.raises(ConfigError):
+        read_token(tmp_path / "token")
+
+
+def test_missing_token_file_is_refused(tmp_path):
+    with pytest.raises(ConfigError):
+        read_token(tmp_path / "absent")
+
+
+def test_env_defaults_to_the_context_port(tmp_path):
+    (tmp_path / "token").write_text("s3cret")
+
+    config = Config.from_env(
+        {"HAI_TOKEN_FILE": str(tmp_path / "token"), "HAI_CONTEXT_DB": str(tmp_path / "db")}
+    )
+
+    assert (config.port, config.host) == (DEFAULT_PORT, "127.0.0.1")
+    assert config.token == "s3cret"
