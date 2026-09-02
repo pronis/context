@@ -1,6 +1,6 @@
 # hai-context
 
-HAI OS context manager: an OpenAI-compatible proxy sidecar (`:18701`) between the core and the model server — verbatim transcripts, scroll store with reversible eviction, token-budget assembly, visible compaction, tool-output pre-prune, llama.cpp KV-slot control. Any core points its engine `base_url` here; that is the whole integration.
+HAI OS context manager: an OpenAI-compatible proxy sidecar (`:18701`) between the core and the model server — verbatim transcripts, scroll store with reversible eviction, a one-table policy (pinned blocks, section budgets, visible compaction), tool-output pre-prune, llama.cpp KV-slot control. Any core points its engine `base_url` here; that is the whole integration.
 
 Part of HAI OS — OpenJarvis (fork: EvolveJarvis) is the core; this is a sidecar. Build-week rules: `hai-os/RULES.md`.
 
@@ -41,6 +41,33 @@ so eviction is reversible by construction.
 | `GET /v1/context/search?q=…&session=…` | FTS5 over every turn, evicted ones included |
 
 All three need the shared local token, like everything else on this port.
+
+## The policy
+
+What may leave the window, in what order, and when the headlines themselves fold is one
+table, `policy.POLICY` — nothing off the shelf carries it, so it is kept small and explicit
+rather than configurable:
+
+| row | value |
+| --- | --- |
+| sections | `identity` (role `system`), `task` (`name: task`), `retrieved` (role `tool`), `history` (the rest). A message with `name` set to a section name goes there. |
+| pinned | `identity`, `task` — never evicted, never compacted, whatever they cost |
+| budgets | `identity` 10%, `task` 10%, `retrieved` 15% of the window; `history` gets what is left under the 80% line |
+| evict order | `retrieved` first, then `history`, oldest turns first; the newest two turns always stay |
+| evict at | live turns above 80% of the window, or a budgeted section above its share |
+| compact after | 4 loose headlines; the fifth folds them all into one compaction marker |
+
+A compaction is the marker entry `[compacted] turns a-b (n spans, m turns, t tokens)` in the
+session view, standing where the headlines stood. Everything under it is kept: the spans,
+their headlines and every turn stay in place, and a session shows one marker — the next
+compaction takes over the last one's spans, and the superseded marker stays on record. The
+view also reports `sections`, `budgets` and `over_budget` (a pinned block past its share is
+reported, never cut).
+
+| endpoint | answer |
+| --- | --- |
+| `GET /v1/context/compactions/{id}` | the marker with its spans and every turn under it, verbatim |
+| `POST /v1/context/compactions/{id}/restore` | puts the headlines back in the view; the marker stays, dated `restored_at` |
 
 Token counts come from the upstream's own tokenizer (`POST {upstream}/tokenize`, which
 llama-server has and ollama does not); when there is none, the count is `len/4` and the

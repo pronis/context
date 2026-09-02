@@ -57,18 +57,19 @@ def test_a_different_conversation_gets_a_different_key():
 
 def test_only_the_messages_not_already_on_the_scroll_are_new(scroll):
     history = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]
-    for role, content in scroll.unrecorded(SESSION, history):
-        scroll.append(SESSION, Turn(role, content, tokens=1, token_source="estimate"))
+    for turn in scroll.unrecorded(SESSION, history):
+        scroll.append(SESSION, Turn(turn.role, turn.content, tokens=1, token_source="estimate"))
 
     fresh = scroll.unrecorded(SESSION, history + [{"role": "user", "content": "again"}])
 
-    assert fresh == [("user", "again")]
+    assert [(t.role, t.content) for t in fresh] == [("user", "again")]
 
 
 def test_a_genuinely_repeated_message_is_recorded_twice(scroll):
     scroll.append(SESSION, Turn("user", "ok", tokens=1, token_source="estimate"))
 
-    assert scroll.unrecorded(SESSION, [{"role": "user", "content": "ok"}] * 2) == [("user", "ok")]
+    (turn,) = scroll.unrecorded(SESSION, [{"role": "user", "content": "ok"}] * 2)
+    assert (turn.role, turn.content) == ("user", "ok")
 
 
 def test_nothing_is_evicted_below_the_threshold(scroll):

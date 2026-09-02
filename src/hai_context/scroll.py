@@ -1,8 +1,10 @@
 """The scroll: every turn kept verbatim in SQLite FTS5, evicted by sequence span.
 
-Eviction never rewrites and never summarises a turn — it marks a contiguous span of
-sequence numbers as evicted and leaves one headline in its place. The rows stay where
-they were, so `span_turns` gives the span back byte for byte.
+Eviction never rewrites and never summarises a turn — it marks a span of sequence
+numbers as evicted and leaves one headline in its place. The rows stay where they were,
+so `span_turns` gives the span back byte for byte. Which turns may go, in what order,
+and when loose headlines fold into one compaction marker is the policy table's call
+(`policy.POLICY`); a compaction keeps every span and turn under it and restores in one call.
 """
 
 from __future__ import annotations
@@ -15,8 +17,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from hai_context.policy import HISTORY, POLICY, Policy, section_of
+
 DEFAULT_WINDOW_TOKENS = 8192
-EVICT_AT = 0.80
+EVICT_AT = POLICY.evict_at
 # The newest turns are what the next request is about; a span never swallows them.
 KEEP_LATEST = 2
 HEADLINE_QUOTE = 80
@@ -26,20 +30,34 @@ HEADLINE_QUOTE = 80
 SESSION_HEADERS = ("x-hai-session", "x-session-id")
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS spans (
+CREATE TABLE IF NOT EXISTS compactions (
     id          INTEGER PRIMARY KEY,
     session_key TEXT NOT NULL,
     first_seq   INTEGER NOT NULL,
     last_seq    INTEGER NOT NULL,
+    spans       INTEGER NOT NULL,
     tokens      INTEGER NOT NULL,
-    headline    TEXT NOT NULL,
-    evicted_at  TEXT NOT NULL
+    marker      TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    restored_at TEXT,
+    superseded_by INTEGER REFERENCES compactions (id)
+);
+CREATE TABLE IF NOT EXISTS spans (
+    id            INTEGER PRIMARY KEY,
+    session_key   TEXT NOT NULL,
+    first_seq     INTEGER NOT NULL,
+    last_seq      INTEGER NOT NULL,
+    tokens        INTEGER NOT NULL,
+    headline      TEXT NOT NULL,
+    evicted_at    TEXT NOT NULL,
+    compaction_id INTEGER REFERENCES compactions (id)
 );
 CREATE TABLE IF NOT EXISTS turns (
     id           INTEGER PRIMARY KEY,
     session_key  TEXT NOT NULL,
     seq          INTEGER NOT NULL,
     role         TEXT NOT NULL,
+    section      TEXT NOT NULL DEFAULT 'history',
     content      TEXT NOT NULL,
     digest       TEXT NOT NULL,
     tokens       INTEGER NOT NULL,
@@ -58,6 +76,10 @@ CREATE TRIGGER IF NOT EXISTS turns_fts_delete AFTER DELETE ON turns BEGIN
     INSERT INTO turns_fts (turns_fts, rowid, content) VALUES ('delete', old.id, old.content);
 END;
 """
+ADDED_COLUMNS = (
+    ("turns", "section", "TEXT NOT NULL DEFAULT 'history'"),
+    ("spans", "compaction_id", "INTEGER REFERENCES compactions (id)"),
+)
 
 
 def _now() -> str:
@@ -103,6 +125,7 @@ class Turn:
     content: str
     tokens: int
     token_source: str
+    section: str = HISTORY
 
 
 def headline_for(rows: list[sqlite3.Row]) -> str:
@@ -115,15 +138,36 @@ def headline_for(rows: list[sqlite3.Row]) -> str:
     )
 
 
+def compaction_marker(spans: list[sqlite3.Row], turns: int) -> str:
+    """One line; every word verbatim or arithmetic, like a headline."""
+    tokens = sum(span["tokens"] for span in spans)
+    return (
+        f"[compacted] turns {spans[0]['first_seq']}-{spans[-1]['last_seq']}"
+        f" ({len(spans)} spans, {turns} turns, {tokens} tokens) kept verbatim:"
+        " GET /v1/context/compactions/{compaction} — restore:"
+        " POST /v1/context/compactions/{compaction}/restore"
+    )
+
+
 class ScrollStore:
-    def __init__(self, path: Path, window_tokens: int = DEFAULT_WINDOW_TOKENS) -> None:
+    def __init__(
+        self,
+        path: Path,
+        window_tokens: int = DEFAULT_WINDOW_TOKENS,
+        policy: Policy = POLICY,
+    ) -> None:
         self.window_tokens = window_tokens
+        self.policy = policy
         if str(path) != ":memory:":
             path.parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(SCHEMA)
+        for table, column, definition in ADDED_COLUMNS:
+            present = {row["name"] for row in self._db.execute(f"PRAGMA table_info({table})")}
+            if column not in present:
+                self._db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
         self._db.commit()
 
     def close(self) -> None:
@@ -131,7 +175,11 @@ class ScrollStore:
 
     @property
     def evict_above(self) -> int:
-        return int(self.window_tokens * EVICT_AT)
+        return self.policy.evict_above(self.window_tokens)
+
+    @property
+    def budgets(self) -> dict[str, int]:
+        return self.policy.budget_table(self.window_tokens)
 
     def append(self, session_key: str, turn: Turn) -> int:
         row = self._db.execute(
@@ -139,12 +187,13 @@ class ScrollStore:
         ).fetchone()
         seq = row["seq"] + 1
         self._db.execute(
-            "INSERT INTO turns (session_key, seq, role, content, digest, tokens, token_source,"
-            " created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO turns (session_key, seq, role, section, content, digest, tokens,"
+            " token_source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 session_key,
                 seq,
                 turn.role,
+                turn.section,
                 turn.content,
                 digest(turn.role, turn.content),
                 turn.tokens,
@@ -155,12 +204,12 @@ class ScrollStore:
         self._db.commit()
         return seq
 
-    def unrecorded(self, session_key: str, messages: list[dict]) -> list[tuple[str, str]]:
-        """The messages of this request that are not already on the scroll.
+    def unrecorded(self, session_key: str, messages: list[dict]) -> list[Turn]:
+        """The messages of this request that are not already on the scroll, uncounted.
 
         A client resends its whole history every call, so all but the tail is a repeat.
         Matching is by content digest and by count, so a genuine repeat ("ok" twice) is
-        recorded twice.
+        recorded twice. Token counting is the caller's; `tokens` comes back as 0.
         """
         known = Counter(
             row["digest"]
@@ -168,14 +217,14 @@ class ScrollStore:
                 "SELECT digest FROM turns WHERE session_key = ?", (session_key,)
             )
         )
-        new: list[tuple[str, str]] = []
+        new: list[Turn] = []
         for message in messages:
             role, content = message.get("role", "user"), message_text(message)
             key = digest(role, content)
             if known[key]:
                 known[key] -= 1
                 continue
-            new.append((role, content))
+            new.append(Turn(role, content, 0, "", section_of(message)))
         return new
 
     def turns(self, session_key: str) -> list[sqlite3.Row]:
@@ -197,6 +246,16 @@ class ScrollStore:
         ).fetchone()
         return int(row["t"])
 
+    def section_tokens(self, session_key: str) -> dict[str, int]:
+        return {
+            row["section"]: int(row["t"])
+            for row in self._db.execute(
+                "SELECT section, SUM(tokens) AS t FROM turns"
+                " WHERE session_key = ? AND span_id IS NULL GROUP BY section",
+                (session_key,),
+            )
+        }
+
     def span(self, span_id: int) -> sqlite3.Row | None:
         return self._db.execute("SELECT * FROM spans WHERE id = ?", (span_id,)).fetchone()
 
@@ -210,8 +269,26 @@ class ScrollStore:
             "SELECT * FROM turns WHERE span_id = ? ORDER BY seq", (span_id,)
         ).fetchall()
 
+    def compaction(self, compaction_id: int) -> sqlite3.Row | None:
+        return self._db.execute(
+            "SELECT * FROM compactions WHERE id = ?", (compaction_id,)
+        ).fetchone()
+
+    def compaction_spans(self, compaction_id: int) -> list[sqlite3.Row]:
+        return self._db.execute(
+            "SELECT * FROM spans WHERE compaction_id = ? ORDER BY first_seq", (compaction_id,)
+        ).fetchall()
+
+    def compaction_turns(self, compaction_id: int) -> list[sqlite3.Row]:
+        return self._db.execute(
+            "SELECT turns.* FROM turns JOIN spans ON spans.id = turns.span_id"
+            " WHERE spans.compaction_id = ? ORDER BY turns.seq",
+            (compaction_id,),
+        ).fetchall()
+
     def view(self, session_key: str) -> list[dict]:
-        """The scroll as the window sees it: each evicted span as its one headline, in place."""
+        """The scroll as the window sees it: pinned and live turns, one headline per loose
+        span, one marker per compaction, each in the place of what it stands for."""
         entries = [
             {
                 "kind": "headline",
@@ -220,12 +297,27 @@ class ScrollStore:
                 "text": row["headline"],
             }
             for row in self.spans(session_key)
+            if row["compaction_id"] is None
+        ]
+        entries += [
+            {
+                "kind": "compaction",
+                "seq": row["first_seq"],
+                "compaction": row["id"],
+                "text": row["marker"],
+            }
+            for row in self._db.execute(
+                "SELECT * FROM compactions WHERE session_key = ? AND restored_at IS NULL"
+                " AND superseded_by IS NULL",
+                (session_key,),
+            )
         ]
         entries += [
             {
                 "kind": "turn",
                 "seq": row["seq"],
                 "role": row["role"],
+                "section": row["section"],
                 "content": row["content"],
                 "tokens": row["tokens"],
                 "token_source": row["token_source"],
@@ -235,28 +327,46 @@ class ScrollStore:
         return sorted(entries, key=lambda entry: entry["seq"])
 
     def evict_to_budget(self, session_key: str) -> int | None:
-        """Evict the oldest contiguous span until the live scroll is back under 80%."""
+        """Drain sections in the policy's order, oldest first, until the scroll is back under
+        budget; pinned sections and the newest turns are never taken. Returns the id of the
+        last span cut, then folds loose headlines when the policy says so."""
         live = self.live_turns(session_key)
-        total = sum(row["tokens"] for row in live)
-        if total <= self.evict_above:
-            return None
-        evicted: list[sqlite3.Row] = []
-        for row in live[: max(len(live) - KEEP_LATEST, 0)]:
-            if total <= self.evict_above:
-                break
-            evicted.append(row)
-            total -= row["tokens"]
-        if not evicted:
-            return None
+        totals = Counter({row["section"]: 0 for row in live})
+        for row in live:
+            totals[row["section"]] += row["tokens"]
+        total = sum(totals.values())
+        keep = {row["seq"] for row in live[len(live) - KEEP_LATEST :]}
+        limits = self.budgets
+        span_id = None
+        for section in self.policy.evict_order:
+            if section in self.policy.pinned:
+                continue
+            capped = section in self.policy.budgets
+            taken: list[sqlite3.Row] = []
+            for row in live:
+                if row["section"] != section or row["seq"] in keep:
+                    continue
+                if total <= self.evict_above and not (capped and totals[section] > limits[section]):
+                    break
+                taken.append(row)
+                total -= row["tokens"]
+                totals[section] -= row["tokens"]
+            if taken:
+                span_id = self._cut_span(session_key, taken)
+        if span_id is not None:
+            self.compact_if_due(session_key)
+        return span_id
+
+    def _cut_span(self, session_key: str, rows: list[sqlite3.Row]) -> int:
         cursor = self._db.execute(
             "INSERT INTO spans (session_key, first_seq, last_seq, tokens, headline, evicted_at)"
             " VALUES (?, ?, ?, ?, ?, ?)",
             (
                 session_key,
-                evicted[0]["seq"],
-                evicted[-1]["seq"],
-                sum(row["tokens"] for row in evicted),
-                headline_for(evicted),
+                rows[0]["seq"],
+                rows[-1]["seq"],
+                sum(row["tokens"] for row in rows),
+                headline_for(rows),
                 _now(),
             ),
         )
@@ -265,12 +375,75 @@ class ScrollStore:
             "UPDATE spans SET headline = REPLACE(headline, '{span}', ?) WHERE id = ?",
             (str(span_id), span_id),
         )
-        self._db.execute(
-            "UPDATE turns SET span_id = ? WHERE session_key = ? AND seq BETWEEN ? AND ?",
-            (span_id, session_key, evicted[0]["seq"], evicted[-1]["seq"]),
+        self._db.executemany(
+            "UPDATE turns SET span_id = ? WHERE id = ?", [(span_id, row["id"]) for row in rows]
         )
         self._db.commit()
         return span_id
+
+    def active_compaction(self, session_key: str) -> sqlite3.Row | None:
+        return self._db.execute(
+            "SELECT * FROM compactions WHERE session_key = ? AND restored_at IS NULL"
+            " AND superseded_by IS NULL",
+            (session_key,),
+        ).fetchone()
+
+    def compact_if_due(self, session_key: str) -> int | None:
+        """Fold the loose headlines into one marker once there are more than the policy
+        allows. A session shows one marker: the new one takes over the spans of the one
+        before it. Nothing under a marker moves — spans and turns stay, `restore` undoes it."""
+        loose = [s for s in self.spans(session_key) if s["compaction_id"] is None]
+        if len(loose) <= self.policy.compact_after:
+            return None
+        previous = self.active_compaction(session_key)
+        if previous is not None:
+            loose = self.compaction_spans(previous["id"]) + loose
+        turns = sum(len(self.span_turns(span["id"])) for span in loose)
+        cursor = self._db.execute(
+            "INSERT INTO compactions (session_key, first_seq, last_seq, spans, tokens, marker,"
+            " created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                session_key,
+                loose[0]["first_seq"],
+                loose[-1]["last_seq"],
+                len(loose),
+                sum(span["tokens"] for span in loose),
+                compaction_marker(loose, turns),
+                _now(),
+            ),
+        )
+        compaction_id = int(cursor.lastrowid)
+        self._db.execute(
+            "UPDATE compactions SET marker = REPLACE(marker, '{compaction}', ?) WHERE id = ?",
+            (str(compaction_id), compaction_id),
+        )
+        self._db.executemany(
+            "UPDATE spans SET compaction_id = ? WHERE id = ?",
+            [(compaction_id, span["id"]) for span in loose],
+        )
+        if previous is not None:
+            self._db.execute(
+                "UPDATE compactions SET superseded_by = ? WHERE id = ?",
+                (compaction_id, previous["id"]),
+            )
+        self._db.commit()
+        return compaction_id
+
+    def restore_compaction(self, compaction_id: int) -> sqlite3.Row | None:
+        """Put the headlines back where the marker stood. The marker row stays, dated, so the
+        transcript still shows that a compaction happened and was undone."""
+        row = self.compaction(compaction_id)
+        if row is None:
+            return None
+        if row["restored_at"] is None:
+            self._db.execute(
+                "UPDATE spans SET compaction_id = NULL WHERE compaction_id = ?", (compaction_id,)
+            )
+            self._db.execute(
+                "UPDATE compactions SET restored_at = ? WHERE id = ?", (_now(), compaction_id)
+            )
+            self._db.commit()
+        return self.compaction(compaction_id)
 
     def search(self, query: str, *, session_key: str | None = None, limit: int = 20) -> list[dict]:
         sql = (

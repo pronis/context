@@ -14,6 +14,7 @@ from starlette.routing import Route
 
 from hai_context.auth import CREDENTIAL_HEADERS, is_authorized, redact
 from hai_context.config import Config
+from hai_context.policy import HISTORY
 from hai_context.scroll import ScrollStore, Turn, session_key
 from hai_context.store import TranscriptStore
 from hai_context.tokens import TokenCounter
@@ -105,9 +106,44 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
     async def health(_: Request) -> PlainTextResponse:
         return PlainTextResponse("ok")
 
-    async def record(key: str, role: str, content: str) -> None:
+    async def record(key: str, role: str, content: str, section: str = HISTORY) -> None:
         tokens, source = await counter.count(content)
-        scroll.append(key, Turn(role=role, content=content, tokens=tokens, token_source=source))
+        scroll.append(key, Turn(role, content, tokens, source, section))
+
+    def turn_json(row) -> dict:
+        return {
+            "seq": row["seq"],
+            "role": row["role"],
+            "section": row["section"],
+            "content": row["content"],
+            "tokens": row["tokens"],
+            "token_source": row["token_source"],
+        }
+
+    def compaction_json(row) -> dict:
+        """The marker and everything it stands for, verbatim."""
+        return {
+            "compaction": dict(row),
+            "spans": [dict(span) for span in scroll.compaction_spans(row["id"])],
+            "turns": [turn_json(turn) for turn in scroll.compaction_turns(row["id"])],
+        }
+
+    async def compaction(request: Request) -> JSONResponse:
+        if not is_authorized(request.headers, config.token):
+            return _error(401, "shared local token missing or wrong", "invalid_api_key")
+        row = scroll.compaction(int(request.path_params["compaction_id"]))
+        if row is None:
+            return _error(404, "no such compaction", "not_found")
+        return JSONResponse(compaction_json(row))
+
+    async def restore(request: Request) -> JSONResponse:
+        """Undo a compaction: its headlines return to the view, its marker stays on record."""
+        if not is_authorized(request.headers, config.token):
+            return _error(401, "shared local token missing or wrong", "invalid_api_key")
+        row = scroll.restore_compaction(int(request.path_params["compaction_id"]))
+        if row is None:
+            return _error(404, "no such compaction", "not_found")
+        return JSONResponse(compaction_json(row))
 
     async def recall(request: Request) -> JSONResponse:
         """Expand an evicted span back: the turns it holds, verbatim, in sequence order."""
@@ -117,19 +153,7 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
         if span is None:
             return _error(404, "no such span", "not_found")
         return JSONResponse(
-            {
-                "span": dict(span),
-                "turns": [
-                    {
-                        "seq": row["seq"],
-                        "role": row["role"],
-                        "content": row["content"],
-                        "tokens": row["tokens"],
-                        "token_source": row["token_source"],
-                    }
-                    for row in scroll.span_turns(span["id"])
-                ],
-            }
+            {"span": dict(span), "turns": [turn_json(row) for row in scroll.span_turns(span["id"])]}
         )
 
     async def session_view(request: Request) -> JSONResponse:
@@ -137,12 +161,23 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
         if not is_authorized(request.headers, config.token):
             return _error(401, "shared local token missing or wrong", "invalid_api_key")
         key = request.path_params["session"]
+        sections = scroll.section_tokens(key)
+        policy = scroll.policy
         return JSONResponse(
             {
                 "session": key,
                 "window_tokens": scroll.window_tokens,
                 "evict_above": scroll.evict_above,
                 "live_tokens": scroll.live_tokens(key),
+                "sections": sections,
+                "budgets": scroll.budgets,
+                "over_budget": policy.over_budget(sections, scroll.window_tokens),
+                "policy": {
+                    "pinned": sorted(policy.pinned),
+                    "evict_order": list(policy.evict_order),
+                    "evict_at": policy.evict_at,
+                    "compact_after": policy.compact_after,
+                },
                 "entries": scroll.view(key),
             }
         )
@@ -176,8 +211,8 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
         key = None
         if messages is not None:
             key = session_key(request.headers, messages)
-            for role, content in scroll.unrecorded(key, messages):
-                await record(key, role, content)
+            for turn in scroll.unrecorded(key, messages):
+                await record(key, turn.role, turn.content, turn.section)
 
         query = request.url.query
         url = httpx.URL(config.upstream + path + (f"?{query}" if query else ""))
@@ -246,6 +281,8 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
         routes=[
             Route("/healthz", health),
             Route("/v1/context/spans/{span_id:int}", recall),
+            Route("/v1/context/compactions/{compaction_id:int}", compaction),
+            Route("/v1/context/compactions/{compaction_id:int}/restore", restore, methods=["POST"]),
             Route("/v1/context/search", search),
             Route("/v1/context/sessions/{session}", session_view),
             Route("/v1/{rest:path}", proxy, methods=["GET", "POST", "DELETE"]),
