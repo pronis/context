@@ -63,6 +63,34 @@ async def test_resent_history_is_not_recorded_twice(client, app):
     assert "two" in contents
 
 
+async def test_a_squeezed_tool_turn_is_still_deduped_when_the_client_resends_it(client, app):
+    """Pre-prune shrinks what lands on the scroll; resend-dedup must still key off what the
+    client actually sent, or every resend of the same tool output looks like a new one."""
+    big = "tool output line\n" * 200  # over tokenjuice.FLOOR_BYTES
+    first = {
+        "model": "qwen3",
+        "stream": True,
+        "messages": [{"role": "user", "content": "q"}, {"role": "tool", "content": big}],
+    }
+    second = {
+        "model": "qwen3",
+        "stream": True,
+        "messages": [
+            *first["messages"],
+            {"role": "assistant", "content": "hi"},
+            {"role": "user", "content": "q2"},
+        ],
+    }
+
+    await client.post(CHAT, json=first, headers=AUTH)
+    await client.post(CHAT, json=second, headers=AUTH)
+
+    tool_turns = [row for row in app.state.scroll.turns("chat-1") if row["role"] == "tool"]
+    assert len(tool_turns) == 1
+    assert tool_turns[0]["content"] != big
+    assert "⟦tj:" in tool_turns[0]["content"]
+
+
 async def test_the_count_falls_back_to_an_estimate_and_says_so(client, upstream, app):
     await client.post(CHAT, json=payload("four chars times eight!"), headers=AUTH)
 

@@ -99,12 +99,17 @@ A caller that sends `X-HAI-Session` avoids both.
 
 ## TokenJuice
 
-A tool output over 2 KB is stashed verbatim under its own SHA-256 and replaced by a
-short preview carrying a `⟦tj:<hash>⟧` marker — the original is never lost, only moved
-out of the window. Anything at or under 2 KB is returned untouched; stashing it would
-cost more than it saves. `hai_context.tokenjuice.squeeze` is the primitive this stands
-on — not yet wired into the live proxy or scroll recording, which is the next step
-toward the "tool-output pre-prune" this port is meant to do.
+A tool output (any turn landing in the `retrieved` section) over 2 KB is stashed
+verbatim under its own SHA-256 and replaced by a short preview carrying a
+`⟦tj:<hash>⟧` marker before it ever reaches the scroll — the token count recorded for
+that turn, and the section budget it counts against, are the preview's, not the raw
+output's. The original is never lost, only moved out of the window. Anything at or
+under 2 KB is recorded untouched; stashing it would cost more than it saves.
+`hai_context.tokenjuice.squeeze` is the primitive; `record()` in `app.py` calls it for
+every retrieved-section turn on its way onto the scroll, which is the "tool-output
+pre-prune" this port is meant to do. What crosses to the upstream is still the
+caller's own request body, forwarded verbatim (the R10 benchmark section below notes
+the same gap for eviction) — pre-prune only shrinks what this port tracks and stores.
 
 | endpoint | answer |
 | --- | --- |

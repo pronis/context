@@ -1,0 +1,29 @@
+# OpenJarvis engine config that routes through hai-context instead of talking to
+# llama-server directly. Drop the [engine.llamacpp] block below into
+# ~/.openjarvis/config.toml (docs/architecture/engine.md, "nested per-engine
+# sub-sections") — everything else in a real config is unaffected.
+#
+# The hop is: OpenJarvis -> hai-context (:18701) -> llama-server (:8080).
+# hai-context is the OpenAI-compatible port in between: it authenticates the
+# call, records the exchange verbatim, keeps the scroll and its eviction/
+# compaction/pre-prune bookkeeping, then forwards to the real model server.
+# Pointing base_url here is the whole integration — no change on the
+# OpenJarvis side beyond this host, and no edit to hai-context's upstream.
+
+[engine.llamacpp]
+host = "http://127.0.0.1:18701"
+
+# hai-context itself is configured separately, by environment, not by this
+# file — it is a sidecar process OpenJarvis does not launch:
+#
+#   HAI_TOKEN_FILE=~/.config/hai/token \
+#   HAI_CONTEXT_UPSTREAM=http://127.0.0.1:8080 \
+#   HAI_CONTEXT_DB=~/.local/share/hai/context/transcripts.sqlite3 \
+#     uv run hai-context
+#
+# Every request needs the token from HAI_TOKEN_FILE. LlamaCppEngineConfig has
+# no api_key field to set in this file, but the engine reads one from
+# LLAMACPP_API_KEY and sends it as `Authorization: Bearer <value>` — put the
+# same token there:
+#
+#   export LLAMACPP_API_KEY="$(cat ~/.config/hai/token)"

@@ -14,11 +14,11 @@ from starlette.routing import Route
 
 from hai_context.auth import CREDENTIAL_HEADERS, is_authorized, redact
 from hai_context.config import Config
-from hai_context.policy import HISTORY
+from hai_context.policy import HISTORY, RETRIEVED
 from hai_context.scroll import ScrollStore, Turn, session_key
 from hai_context.slots import SlotClient, slot_filename
 from hai_context.store import TranscriptStore
-from hai_context.tokenjuice import JuiceStash, parse_range
+from hai_context.tokenjuice import JuiceStash, parse_range, squeeze
 from hai_context.tokens import TokenCounter
 
 # Headers that describe this hop only; the ones below are re-derived by the next hop.
@@ -111,8 +111,17 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
         return PlainTextResponse("ok")
 
     async def record(key: str, role: str, content: str, section: str = HISTORY) -> None:
+        # Pre-prune: a retrieved (tool-output) turn is squeezed before it is counted or
+        # stored, so the token budget it lands in is the preview's, not the raw output's.
+        # `unrecorded` below still dedups on what the client actually sent, so resending
+        # the same tool output across turns (every OpenAI-style client does) is not
+        # mistaken for a new one just because its stored form shrank.
+        dedup_content = None
+        if section == RETRIEVED:
+            dedup_content = content
+            content = squeeze(content, juice)
         tokens, source = await counter.count(content)
-        scroll.append(key, Turn(role, content, tokens, source, section))
+        scroll.append(key, Turn(role, content, tokens, source, section, dedup_content))
 
     def turn_json(row) -> dict:
         return {

@@ -126,6 +126,9 @@ class Turn:
     tokens: int
     token_source: str
     section: str = HISTORY
+    # What a pre-prune squeeze started from, when `content` is a stashed preview of it —
+    # dedup keys off what the client actually sent, not the shrunk form kept on the scroll.
+    dedup_content: str | None = None
 
 
 def headline_for(rows: list[sqlite3.Row]) -> str:
@@ -186,6 +189,7 @@ class ScrollStore:
             "SELECT COALESCE(MAX(seq), 0) AS seq FROM turns WHERE session_key = ?", (session_key,)
         ).fetchone()
         seq = row["seq"] + 1
+        dedup_content = turn.content if turn.dedup_content is None else turn.dedup_content
         self._db.execute(
             "INSERT INTO turns (session_key, seq, role, section, content, digest, tokens,"
             " token_source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -195,7 +199,7 @@ class ScrollStore:
                 turn.role,
                 turn.section,
                 turn.content,
-                digest(turn.role, turn.content),
+                digest(turn.role, dedup_content),
                 turn.tokens,
                 turn.token_source,
                 _now(),
