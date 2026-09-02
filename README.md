@@ -96,3 +96,21 @@ open until a caller sends a session id:
   and the scroll's eviction are two independent decisions over the same history.
 
 A caller that sends `X-HAI-Session` avoids both.
+
+## TokenJuice
+
+A tool output over 2 KB is stashed verbatim under its own SHA-256 and replaced by a
+short preview carrying a `⟦tj:<hash>⟧` marker — the original is never lost, only moved
+out of the window. Anything at or under 2 KB is returned untouched; stashing it would
+cost more than it saves. `hai_context.tokenjuice.squeeze` is the primitive this stands
+on — not yet wired into the live proxy or scroll recording, which is the next step
+toward the "tool-output pre-prune" this port is meant to do.
+
+| endpoint | answer |
+| --- | --- |
+| `GET /v1/context/juice/{hash}` | the stashed original, whole |
+| `GET /v1/context/juice/{hash}` with `Range: bytes=start-end` | that byte slice, `206` with `Content-Range` |
+
+Same content stashed twice lands on the same row — a `Range` header follows RFC 9110
+§14.1.2 (`start-end`, `start-`, `-suffix`); anything else, or past the end, is `416`.
+Needs the shared local token, like everything else on this port.

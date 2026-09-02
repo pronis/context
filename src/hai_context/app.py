@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 import httpx
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from starlette.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from hai_context.auth import CREDENTIAL_HEADERS, is_authorized, redact
@@ -17,6 +17,7 @@ from hai_context.config import Config
 from hai_context.policy import HISTORY
 from hai_context.scroll import ScrollStore, Turn, session_key
 from hai_context.store import TranscriptStore
+from hai_context.tokenjuice import JuiceStash, parse_range
 from hai_context.tokens import TokenCounter
 
 # Headers that describe this hop only; the ones below are re-derived by the next hop.
@@ -100,6 +101,7 @@ def _returned_response_headers(response: httpx.Response) -> dict[str, str]:
 def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None) -> Starlette:
     store = TranscriptStore(config.db_path)
     scroll = ScrollStore(config.db_path, window_tokens=config.window_tokens)
+    juice = JuiceStash(config.db_path)
     client = upstream_client or httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10.0))
     counter = TokenCounter(client, config.upstream)
 
@@ -191,6 +193,34 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
         hits = scroll.search(query, session_key=request.query_params.get("session"))
         return JSONResponse({"query": query, "hits": hits})
 
+    async def juice_retrieve(request: Request) -> Response:
+        """The verbatim original a ⟦tj:<hash>⟧ marker points at — whole, or a byte range."""
+        if not is_authorized(request.headers, config.token):
+            return _error(401, "shared local token missing or wrong", "invalid_api_key")
+        digest = request.path_params["digest"]
+        length = juice.length(digest)
+        if length is None:
+            return _error(404, "no such stash", "not_found")
+        range_header = request.headers.get("range")
+        start, end, status = 0, length, 200
+        if range_header:
+            parsed = parse_range(range_header, length)
+            if parsed is None:
+                return PlainTextResponse(
+                    "range not satisfiable",
+                    status_code=416,
+                    headers={"Content-Range": f"bytes */{length}"},
+                )
+            start, end = parsed
+            status = 206
+        content = juice.get(digest, start, end)
+        headers = {"Accept-Ranges": "bytes"}
+        if status == 206:
+            headers["Content-Range"] = f"bytes {start}-{end - 1}/{length}"
+        return Response(
+            content, status_code=status, media_type="application/octet-stream", headers=headers
+        )
+
     async def proxy(request: Request) -> StreamingResponse | JSONResponse:
         body = await request.body()
         path = request.url.path
@@ -276,6 +306,7 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
             await client.aclose()
             store.close()
             scroll.close()
+            juice.close()
 
     app = Starlette(
         routes=[
@@ -285,6 +316,7 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
             Route("/v1/context/compactions/{compaction_id:int}/restore", restore, methods=["POST"]),
             Route("/v1/context/search", search),
             Route("/v1/context/sessions/{session}", session_view),
+            Route("/v1/context/juice/{digest}", juice_retrieve),
             Route("/v1/{rest:path}", proxy, methods=["GET", "POST", "DELETE"]),
         ],
         lifespan=lifespan,
@@ -292,6 +324,7 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
     app.state.config = config
     app.state.store = store
     app.state.scroll = scroll
+    app.state.juice = juice
     return app
 
 
