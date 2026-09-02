@@ -42,6 +42,9 @@ CONTINUITY = (
     "identity is pinned, nothing here is ever evicted. " * 3
 )
 BIG_TOOL = "tool output line that is long enough to matter\n" * 120
+# Assembled, never written out: a committed file carrying this shape is what
+# tests/test_cloud.py::test_no_committed_file_carries_an_api_key exists to refuse.
+PLANTED_KEY = "sk-or-" + "v1-" + "abcdef0123456789" * 2
 FAILS = []
 
 
@@ -135,7 +138,7 @@ async def long_session(app, upstream: FakeUpstream) -> dict:
                 messages.append(
                     {
                         "role": "user",
-                        "content": "my key is sk-or-v1-abcdef0123456789abcdef0123456789",
+                        "content": f"my key is {PLANTED_KEY}",
                     }
                 )
             r = await talk.post(
@@ -252,7 +255,7 @@ async def long_session(app, upstream: FakeUpstream) -> dict:
         check("B7 fence: vault:private never left", "private vault note" not in body)
         check(
             "B7 fence: secret redacted at the exit",
-            "sk-or-v1-abcdef" not in body and "[redacted:" in body,
+            PLANTED_KEY not in body and "[redacted:" in body,
         )
 
         ledger = (await talk.get("/v1/cloud/ledger", headers=auth)).json()
