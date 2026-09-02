@@ -48,3 +48,14 @@ host = "http://127.0.0.1:18701"
 # and tags any retrieved message the fence must keep local:
 #
 #   {"role": "tool", "name": "retrieved", "provenance": "texting:whatsapp", ...}
+
+# ---------------------------------------------------------------------------
+# Privacy mode. With this on, the proxy refuses to *construct* any non-local
+# upstream and fails at boot naming it — the escalation lane above, and
+# HAI_CONTEXT_UPSTREAM if it points anywhere but loopback:
+#
+#   HAI_CONTEXT_LOCAL_ONLY=1
+#   HAI_CONTEXT_LOCAL_ONLY_EXEMPT=          # empty by default; comma-separated hosts
+#
+# What is about to leave is announced before it leaves: one descriptor row per
+# request on GET /v1/cloud/ledger ("egress"), live on GET /v1/cloud/egress (SSE).

@@ -9,6 +9,10 @@ its place only when multi-provider cooldown is a real problem, and one provider 
 
 The API key is read at proxy start from systemd-creds or the environment and lives only in
 this process's memory — never a flag, never a file in any repo, never forwarded to a caller.
+
+Privacy mode (`HAI_CONTEXT_LOCAL_ONLY=1`) is enforced in `CloudUpstream.__init__`: with it on
+and this service unexempted, the object cannot be built, so a private box fails at boot with
+the upstream and the config line named, rather than at the first escalation.
 """
 
 from __future__ import annotations
@@ -18,6 +22,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import httpx
+
+from hai_context.egress import Privacy, service_of
 
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 AUTO_MODEL = "openrouter/auto"
@@ -82,10 +88,17 @@ class CloudConfig:
     allow_auto: bool = False
     per_day_usd: float = DEFAULT_PER_DAY_USD
     per_task_usd: float = DEFAULT_PER_TASK_USD
+    privacy: Privacy = Privacy()
 
     @property
     def configured(self) -> bool:
         return bool(self.api_key)
+
+    @property
+    def service(self) -> str:
+        """The host escalations leave to — what the descriptor names and privacy mode
+        refuses or exempts."""
+        return service_of(self.base_url)
 
     def route_for(self, purpose: str) -> CloudRoute | None:
         """The pinned model for a purpose, or None — an unknown purpose never falls back to
@@ -113,6 +126,7 @@ class CloudConfig:
             allow_auto=env.get("HAI_CLOUD_ALLOW_AUTO", "") == "1",
             per_day_usd=float(env.get("HAI_CLOUD_DAY_USD", DEFAULT_PER_DAY_USD)),
             per_task_usd=float(env.get("HAI_CLOUD_TASK_USD", DEFAULT_PER_TASK_USD)),
+            privacy=Privacy.from_env(env),
         )
 
 
@@ -121,6 +135,10 @@ class CloudUpstream:
     contract and `usage` only arrives with the completed answer."""
 
     def __init__(self, client: httpx.AsyncClient, config: CloudConfig) -> None:
+        config.privacy.refuse(
+            config.service,
+            "the cloud key in CREDENTIALS_DIRECTORY/openrouter or OPENROUTER_API_KEY",
+        )
         self._client = client
         self._config = config
 

@@ -10,11 +10,24 @@ review finding.
 **Secrets and PII are caught at the exit.** The regex pass below is the backstop, the job a
 string-and-destination check can actually do. It is not the provenance rule and cannot stand
 in for it: a private message with no key in it matches nothing here.
+
+**Nothing leaves unannounced.** Every request bound for a non-local upstream is described
+before it is sent — `EgressDescriptor`, ledgered and published on this box's own event
+stream — so the cockpit can show what is leaving while it is still leaving, not afterwards.
+
+**Privacy mode refuses to construct.** `Privacy.local_only` is not a check at call time: it
+raises in the constructor of any non-local upstream, so a box in privacy mode fails at boot
+rather than reaching a first request it would have to refuse.
 """
 
 from __future__ import annotations
 
+import os
 import re
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+from hai_context.policy import IDENTITY, RETRIEVED, TASK
 
 LOCAL = "local"
 # Prefixes, matched against a turn's provenance tag. `texting:whatsapp`, `texting:discord`,
@@ -42,6 +55,122 @@ PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+# The upstreams that never leave the box. A LAN address is somebody else's machine and
+# counts as egress here, same as the public internet.
+LOCAL_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "0.0.0.0"})
+
+LOCAL_ONLY_ENV = "HAI_CONTEXT_LOCAL_ONLY"
+EXEMPT_ENV = "HAI_CONTEXT_LOCAL_ONLY_EXEMPT"
+
+# Ordered, low to high; `raised` never runs off the end.
+RISK_LEVELS = ("low", "medium", "high", "critical")
+PINNED = "pinned"
+AUTO = "auto"
+
+
+def service_of(url: str) -> str:
+    """The host a URL sends to — the name the descriptor and the refusal both use."""
+    return urlsplit(url).hostname or url
+
+
+def is_local(url: str) -> bool:
+    return service_of(url) in LOCAL_HOSTS
+
+
+def raised(risk: str, steps: int = 1) -> str:
+    return RISK_LEVELS[min(RISK_LEVELS.index(risk) + steps, len(RISK_LEVELS) - 1)]
+
+
+class LocalOnlyError(RuntimeError):
+    """Privacy mode refused to construct a non-local upstream."""
+
+
+@dataclass(frozen=True)
+class Privacy:
+    """Privacy mode. The exemption list is explicit and empty by default: a service leaves
+    the box only because it was named, never because a check was forgotten."""
+
+    local_only: bool = False
+    exempt: tuple[str, ...] = ()
+
+    @classmethod
+    def from_env(cls, env: dict[str, str] | None = None) -> Privacy:
+        env = os.environ if env is None else env
+        names = env.get(EXEMPT_ENV, "")
+        return cls(
+            local_only=env.get(LOCAL_ONLY_ENV, "") == "1",
+            exempt=tuple(name.strip() for name in names.split(",") if name.strip()),
+        )
+
+    def refuse(self, service: str, enabled_by: str) -> None:
+        """Raise unless this service may be constructed. Called from the constructor of the
+        upstream itself, so the refusal happens at boot and names what to change."""
+        if not self.local_only or service in self.exempt:
+            return
+        raise LocalOnlyError(
+            f"privacy mode ({LOCAL_ONLY_ENV}=1) refuses to construct the non-local upstream"
+            f" {service!r}, enabled by {enabled_by}. Remove that line, unset {LOCAL_ONLY_ENV},"
+            f" or name the service in {EXEMPT_ENV} (exemptions now:"
+            f" {', '.join(self.exempt) or 'none'})."
+        )
+
+
+@dataclass(frozen=True)
+class EgressDescriptor:
+    """What is about to leave, in the five fields the cockpit shows: which service, which
+    model we asked for, what kinds of data are in the body, why, and how bad it would be."""
+
+    service: str
+    model_requested: str
+    # `pinned` — the model is known before sending. `auto` — the upstream picks after.
+    model_selection: str
+    data_kinds: tuple[str, ...]
+    reason: str
+    risk: str
+
+    def asdict(self) -> dict:
+        return {
+            "service": self.service,
+            "model_requested": self.model_requested,
+            "model_selection": self.model_selection,
+            "data_kinds": list(self.data_kinds),
+            "reason": self.reason,
+            "risk": self.risk,
+        }
+
+
+def describe(
+    *, service: str, model_requested: str, auto: bool, turns: list[dict], reason: str
+) -> EgressDescriptor:
+    """Describe an assembled cloud-bound prompt. Called after the provenance filter and the
+    redaction pass — the body it describes is the body that goes on the wire — and before
+    the request is built, because a descriptor that arrives after the send describes nothing.
+
+    Risk reads the body: system scaffolding alone is `low`, the owner's conversation is
+    `medium`, tool output or anything carrying a foreign provenance tag is `high`. An `auto`
+    route is one level worse than whatever it carries, because its destination is a model
+    nobody named in advance (decision 2026-09-01).
+    """
+    sections = {turn["section"] for turn in turns}
+    foreign = {provenance_of(turn) for turn in turns} - {LOCAL}
+    risk = "low"
+    if sections - {IDENTITY, TASK}:
+        risk = "medium"
+    if RETRIEVED in sections or foreign:
+        risk = "high"
+    if auto:
+        risk = raised(risk)
+    kinds = sorted(sections) + sorted(f"provenance:{tag}" for tag in foreign)
+    return EgressDescriptor(
+        service=service,
+        model_requested=model_requested,
+        model_selection=AUTO if auto else PINNED,
+        data_kinds=tuple(kinds),
+        reason=reason,
+        risk=risk,
+    )
+
+
 def redact_secrets(text: str) -> tuple[str, int]:
     """The text as it may leave the box, and how many things were taken out of it."""
     removed = 0
@@ -63,10 +192,22 @@ def excluded(provenance: str, prefixes: tuple[str, ...] = CLOUD_EXCLUDED_PROVENA
 
 
 __all__ = [
+    "AUTO",
     "CLOUD_EXCLUDED_PROVENANCE",
+    "EXEMPT_ENV",
     "LOCAL",
+    "LOCAL_ONLY_ENV",
     "PATTERNS",
+    "PINNED",
+    "RISK_LEVELS",
+    "EgressDescriptor",
+    "LocalOnlyError",
+    "Privacy",
+    "describe",
     "excluded",
+    "is_local",
     "provenance_of",
+    "raised",
     "redact_secrets",
+    "service_of",
 ]

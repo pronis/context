@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from hai_context.cloud import CloudConfig
+from hai_context.egress import Privacy
 
 DEFAULT_PORT = 18701
 DEFAULT_UPSTREAM = "http://127.0.0.1:8080"
@@ -32,6 +33,8 @@ class Config:
     slot_parallel: int = 1
     # The escalation upstream. Unconfigured (no key) is the normal state: the box is local.
     cloud: CloudConfig = CloudConfig()
+    # Privacy mode: with local_only on, no non-local upstream may even be constructed.
+    privacy: Privacy = Privacy()
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Config:
@@ -47,6 +50,7 @@ class Config:
             window_tokens=int(env.get("HAI_CONTEXT_WINDOW", DEFAULT_WINDOW_TOKENS)),
             slot_parallel=int(env.get("HAI_CONTEXT_SLOT_PARALLEL", "1")),
             cloud=CloudConfig.from_env(env),
+            privacy=Privacy.from_env(env),
         )
 
 

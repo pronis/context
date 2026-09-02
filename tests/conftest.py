@@ -35,6 +35,9 @@ class FakeUpstream(httpx.AsyncBaseTransport):
         self.cloud_requests: list[httpx.Request] = []
         self.cloud_status = 200
         self.cloud_error: Exception | None = None
+        # The model the cloud says answered; None echoes the one that was asked for, which
+        # is what a pinned route expects to get back.
+        self.cloud_model: str | None = None
         self.cloud_usage: dict | None = {
             "prompt_tokens": 120,
             "completion_tokens": 30,
@@ -51,7 +54,8 @@ class FakeUpstream(httpx.AsyncBaseTransport):
             if self.cloud_error is not None:
                 raise self.cloud_error
             payload = {
-                "choices": [{"message": {"role": "assistant", "content": "escalated answer"}}]
+                "model": self.cloud_model or json.loads(request.content).get("model"),
+                "choices": [{"message": {"role": "assistant", "content": "escalated answer"}}],
             }
             if self.cloud_usage is not None:
                 payload["usage"] = self.cloud_usage

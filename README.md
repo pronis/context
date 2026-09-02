@@ -222,7 +222,53 @@ HAI_CLOUD_DAY_USD=2.00 HAI_CLOUD_TASK_USD=0.50 \
 | --- | --- |
 | `POST /v1/chat/completions` with `X-HAI-Escalate: <purpose>` | the cloud answer, non-streaming |
 | `GET /v1/cloud/ledger` | R8's cockpit row: the calls, the caps, today's spend, the pinned table |
+| `GET /v1/cloud/egress` | the egress descriptors as they happen (SSE), for a cockpit watching live |
 
 The lane is non-streaming on purpose: the ledger entry is part of the contract and
 `usage` only arrives with the completed answer. An escalation is a rare exception, not
 the hot path.
+
+## Nothing leaves unannounced
+
+Every request bound for a non-local upstream is described **before** it is sent. The
+descriptor is five fields — assembled after the provenance filter and the redaction pass,
+so it describes the body that actually goes on the wire:
+
+| field | value |
+| --- | --- |
+| `service` | the host it is going to, e.g. `openrouter.ai` |
+| `model_requested` | the model from the pinned table — B7 pins one per purpose, so the real destination is nameable in advance |
+| `model_selection` | `pinned`, or `auto` when the table entry is the opt-in `openrouter/auto` and no one can name the model until after the send |
+| `data_kinds` | the sections in the body (`identity`, `task`, `retrieved`, `history`) plus any foreign `provenance:<tag>` |
+| `reason` | what R4 gave on `X-HAI-Escalate-Reason` |
+| `risk` | `low` for system scaffolding only, `medium` for the owner's conversation, `high` for tool output or foreign provenance — **one level higher on an `auto` route** |
+
+It is written to the R8 ledger's `egress_events` table before the request is built, and
+published on `GET /v1/cloud/egress` (SSE) so the cockpit shows what is leaving while it
+leaves. The ledger row is the record; the stream is best-effort and a subscriber that stops
+reading drops events rather than holding up the call.
+
+**The promise is checked against the answer.** When the response comes back, the model it
+reports is written to the same row and compared with the one announced: `match`, `mismatch`,
+or `unreported` when the upstream named none (or never answered). A row still `pending` is a
+request that left and never resolved. `auto` is exactly the case where a mismatch is
+expected, which is why the descriptor says so before sending.
+
+## Privacy mode
+
+`HAI_CONTEXT_LOCAL_ONLY=1` refuses to **construct** a non-local upstream — not to call one.
+`CloudUpstream.__init__` and `create_app` raise `LocalOnlyError` at boot, naming the upstream
+and the config line that enables it, so a private box fails at start rather than at the first
+escalation:
+
+```
+privacy mode (HAI_CONTEXT_LOCAL_ONLY=1) refuses to construct the non-local upstream
+'openrouter.ai', enabled by the cloud key in CREDENTIALS_DIRECTORY/openrouter or
+OPENROUTER_API_KEY. Remove that line, unset HAI_CONTEXT_LOCAL_ONLY, or name the service in
+HAI_CONTEXT_LOCAL_ONLY_EXEMPT (exemptions now: none).
+```
+
+Both upstreams are covered: the escalation lane, and `HAI_CONTEXT_UPSTREAM` when it points
+anywhere but loopback (a LAN address is somebody else's machine and counts as egress).
+`HAI_CONTEXT_LOCAL_ONLY_EXEMPT` is a comma-separated list of service hostnames, **empty by
+default** — a service leaves the box only because it was named.

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 
 import httpx
 from starlette.applications import Starlette
@@ -15,7 +16,16 @@ from starlette.routing import Route
 from hai_context.auth import CREDENTIAL_HEADERS, is_authorized, redact
 from hai_context.cloud import RESERVED_COMPLETION_TOKENS, CloudUpstream, usage_of
 from hai_context.config import Config
-from hai_context.egress import CLOUD_EXCLUDED_PROVENANCE, LOCAL, redact_secrets
+from hai_context.egress import (
+    AUTO,
+    CLOUD_EXCLUDED_PROVENANCE,
+    LOCAL,
+    describe,
+    is_local,
+    redact_secrets,
+    service_of,
+)
+from hai_context.events import EventHub
 from hai_context.ledger import (
     BLOCKED,
     ESTIMATE,
@@ -118,6 +128,12 @@ def _returned_response_headers(response: httpx.Response) -> dict[str, str]:
 
 
 def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None) -> Starlette:
+    # Privacy mode refuses to construct, never merely to call: both upstreams are checked
+    # here, at boot, and the error names the service and the config line that enables it.
+    if not is_local(config.upstream):
+        config.privacy.refuse(
+            service_of(config.upstream), f"HAI_CONTEXT_UPSTREAM={config.upstream}"
+        )
     store = TranscriptStore(config.db_path)
     scroll = ScrollStore(config.db_path, window_tokens=config.window_tokens)
     juice = JuiceStash(config.db_path)
@@ -125,8 +141,13 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
     client = upstream_client or httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10.0))
     counter = TokenCounter(client, config.upstream)
     slots = SlotClient(client, config.upstream, n_parallel=config.slot_parallel)
-    cloud = CloudUpstream(client, config.cloud)
+    # The proxy-wide privacy mode governs; `CloudUpstream.__init__` is where it refuses. The
+    # cloud upstream is built only when there is a key, so a private box with no cloud
+    # configured has nothing to refuse and boots.
+    cloud_config = replace(config.cloud, privacy=config.privacy)
+    cloud = CloudUpstream(client, cloud_config) if cloud_config.configured else None
     caps = Caps(config.cloud.per_day_usd, config.cloud.per_task_usd)
+    events = EventHub()
 
     async def health(_: Request) -> PlainTextResponse:
         return PlainTextResponse("ok")
@@ -271,8 +292,27 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
                 "routes": [
                     {"purpose": r.purpose, "model": r.model} for r in config.cloud.routes
                 ],
+                "local_only": config.privacy.local_only,
                 "calls": ledger.entries(),
+                "egress": ledger.egress_entries(),
             }
+        )
+
+    async def egress_stream(request: Request) -> Response:
+        """The descriptors as they happen, SSE on this box's own port: the cockpit sees what
+        is leaving while it leaves. History is the ledger's `egress` rows, not this stream."""
+        if not is_authorized(request.headers, config.token):
+            return _error(401, "shared local token missing or wrong", "invalid_api_key")
+
+        async def body() -> AsyncIterator[bytes]:
+            async with events.subscribe() as queue:
+                while True:
+                    event = await queue.get()
+                    payload = json.dumps(event["data"])
+                    yield f"event: {event['event']}\ndata: {payload}\n\n".encode()
+
+        return StreamingResponse(
+            body(), media_type="text/event-stream", headers={"cache-control": "no-store"}
         )
 
     async def escalate(request: Request, key: str, purpose: str) -> JSONResponse:
@@ -327,6 +367,44 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
             ledger.record(entry(BLOCKED, prompt_tokens=prompt_tokens, detail=stop))
             return _error(402, stop, "budget_exhausted")
 
+        # Announced before it leaves, never after: the descriptor names the destination
+        # (pinned in the table, so it is knowable in advance), what kinds of data are in the
+        # assembled body, why R4 sent it, and how bad it would be. The model that actually
+        # answers is compared with this promise below.
+        descriptor = describe(
+            service=config.cloud.service,
+            model_requested=route.model,
+            auto=route.purpose == AUTO,
+            turns=turns,
+            reason=reason,
+        )
+        event_id = ledger.record_egress(
+            session_key=key, task=task, purpose=purpose, descriptor=descriptor
+        )
+        events.publish(
+            "egress",
+            {
+                "id": event_id,
+                "session": key,
+                "task": task,
+                "purpose": purpose,
+                **descriptor.asdict(),
+            },
+        )
+
+        def resolve(model_answered: str | None, status: int | None) -> None:
+            verdict = ledger.resolve_egress(event_id, model_answered)
+            events.publish(
+                "egress_result",
+                {
+                    "id": event_id,
+                    "model_requested": descriptor.model_requested,
+                    "model_answered": model_answered,
+                    "model_match": verdict,
+                    "status": status,
+                },
+            )
+
         # The transcript row for this hop is what actually crossed the boundary — the
         # assembled, redacted body, not the caller's own (that is verbatim on the scroll).
         sent = json.dumps({"model": route.model, "messages": messages}).encode()
@@ -343,6 +421,7 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
             detail = f"{type(exc).__name__}: {exc}"
             store.finish(exchange_id, status=None, error=detail)
             ledger.record(entry(FAILED, prompt_tokens=prompt_tokens, detail=detail))
+            resolve(None, None)
             return _error(502, f"cloud upstream unreachable: {exc}", "upstream_error")
 
         store.finish(
@@ -355,6 +434,10 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
             payload = response.json()
         except ValueError:
             payload = {"error": {"message": "cloud upstream returned no JSON"}}
+        # What answered, against what we announced: `auto` is exactly the case where these
+        # can differ, which is why the descriptor said so before sending.
+        answered = payload.get("model") if isinstance(payload, dict) else None
+        resolve(answered if isinstance(answered, str) else None, response.status_code)
         used_in, used_out, reported = usage_of(payload)
         ledger.record(
             entry(
@@ -481,6 +564,7 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
             Route("/v1/context/sessions/{session}", session_view),
             Route("/v1/context/juice/{digest}", juice_retrieve),
             Route("/v1/cloud/ledger", cloud_ledger),
+            Route("/v1/cloud/egress", egress_stream),
             Route("/v1/{rest:path}", proxy, methods=["GET", "POST", "DELETE"]),
         ],
         lifespan=lifespan,
@@ -491,6 +575,7 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
     app.state.juice = juice
     app.state.slots = slots
     app.state.ledger = ledger
+    app.state.events = events
     return app
 
 

@@ -3,10 +3,16 @@
 One row per attempted escalation — sent or refused — carrying model, tokens, cost, and the
 reason R4 gave for leaving the box. The caps are read from the same rows: spend for today and
 spend for one task, both hard stops, checked before the request is built rather than after.
+
+The second table holds the egress descriptors: one row written *before* each non-local
+request is sent, resolved afterwards with the model that actually answered. The two halves
+are one row on purpose — a descriptor whose promise was never checked against the answer is
+the failure this mechanism exists to catch.
 """
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -39,7 +45,30 @@ CREATE TABLE IF NOT EXISTS cloud_calls (
     detail            TEXT
 );
 CREATE INDEX IF NOT EXISTS cloud_calls_by_day ON cloud_calls (day);
+
+CREATE TABLE IF NOT EXISTS egress_events (
+    id              INTEGER PRIMARY KEY,
+    at              TEXT NOT NULL,
+    session_key     TEXT NOT NULL,
+    task            TEXT NOT NULL,
+    purpose         TEXT NOT NULL,
+    service         TEXT NOT NULL,
+    model_requested TEXT NOT NULL,
+    model_selection TEXT NOT NULL,
+    data_kinds      TEXT NOT NULL,
+    reason          TEXT NOT NULL,
+    risk            TEXT NOT NULL,
+    model_answered  TEXT,
+    model_match     TEXT NOT NULL
+);
 """
+
+# How the model that answered compared with the one the descriptor promised.
+PENDING = "pending"
+MATCH = "match"
+MISMATCH = "mismatch"
+# The upstream named no model in its answer; `auto` in particular may not.
+UNREPORTED = "unreported"
 
 
 def _now() -> datetime:
@@ -115,6 +144,59 @@ class Ledger:
             )
         ]
 
+    def record_egress(
+        self, *, session_key: str, task: str, purpose: str, descriptor
+    ) -> int:
+        """The descriptor row, written before the request leaves. `pending` until the answer
+        comes back: a row still pending after the call means the request never resolved."""
+        cursor = self._db.execute(
+            "INSERT INTO egress_events (at, session_key, task, purpose, service,"
+            " model_requested, model_selection, data_kinds, reason, risk, model_answered,"
+            " model_match) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)",
+            (
+                _now().isoformat(),
+                session_key,
+                task,
+                purpose,
+                descriptor.service,
+                descriptor.model_requested,
+                descriptor.model_selection,
+                json.dumps(list(descriptor.data_kinds)),
+                descriptor.reason,
+                descriptor.risk,
+                PENDING,
+            ),
+        )
+        self._db.commit()
+        return int(cursor.lastrowid)
+
+    def resolve_egress(self, event_id: int, model_answered: str | None) -> str:
+        """Close a descriptor with the model that actually answered, and say whether it is
+        the one we announced. Returns the verdict it recorded."""
+        row = self._db.execute(
+            "SELECT model_requested FROM egress_events WHERE id = ?", (event_id,)
+        ).fetchone()
+        if row is None:
+            return UNREPORTED
+        if not model_answered:
+            verdict = UNREPORTED
+        else:
+            verdict = MATCH if model_answered == row["model_requested"] else MISMATCH
+        self._db.execute(
+            "UPDATE egress_events SET model_answered = ?, model_match = ? WHERE id = ?",
+            (model_answered or None, verdict, event_id),
+        )
+        self._db.commit()
+        return verdict
+
+    def egress_entries(self, limit: int = 100) -> list[dict]:
+        return [
+            dict(row, data_kinds=json.loads(row["data_kinds"]))
+            for row in self._db.execute(
+                "SELECT * FROM egress_events ORDER BY id DESC LIMIT ?", (limit,)
+            )
+        ]
+
     def spent_today(self) -> float:
         return self._sum("day = ?", (_now().date().isoformat(),))
 
@@ -148,4 +230,17 @@ class Ledger:
         return None
 
 
-__all__ = ["BLOCKED", "ESTIMATE", "FAILED", "SENT", "UPSTREAM", "Caps", "CloudCall", "Ledger"]
+__all__ = [
+    "BLOCKED",
+    "ESTIMATE",
+    "FAILED",
+    "MATCH",
+    "MISMATCH",
+    "PENDING",
+    "SENT",
+    "UNREPORTED",
+    "UPSTREAM",
+    "Caps",
+    "CloudCall",
+    "Ledger",
+]
