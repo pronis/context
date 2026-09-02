@@ -114,3 +114,41 @@ toward the "tool-output pre-prune" this port is meant to do.
 Same content stashed twice lands on the same row — a `Range` header follows RFC 9110
 §14.1.2 (`start-end`, `start-`, `-suffix`); anything else, or past the end, is `416`.
 Needs the shared local token, like everything else on this port.
+
+## llama.cpp KV-slot control
+
+A compaction folds loose headlines into one marker; undoing it (`POST
+.../restore`) should not cost the upstream a full prompt replay. Around both —
+the proxy's own compaction and its restore — `hai_context.slots.SlotClient`
+calls llama-server's `POST /slots/{id}?action=save|restore`. There is nothing on
+the OpenAI-compatible wire that says which slot served a session, so the mapping
+(`slot_id_for`) is a hash of the session key — correct only when the server runs
+a single slot (`-np 1`, `HAI_CONTEXT_SLOT_PARALLEL` default `1`), which is HAI
+OS's one-owner, one-active-session premise. A slot call failure never blocks the
+request it rides on: the KV cache is a speed optimization, the scroll's SQLite
+rows are the source of truth. Run llama-server with `--slots --slot-save-path
+<dir>` for this to do anything.
+
+## R10 benchmark
+
+PRD R10 — "the benchmark that fails when the context layer does not fit an 8k
+local model" (Blueprint slot 12). `scripts/r10_benchmark.py` starts a real
+llama-server (CPU, the Qwen3-0.6B test GGUF), drives a scripted session through
+the real proxy, and reads back `scroll.section_tokens` — identity, pinned task,
+retrieved tool schemas, working-set history — tokenised by the upstream's own
+`/tokenize`, never the chars/4 estimate. It asserts a golden session fits the
+window, and that a deliberately oversized pinned block is caught and reported
+with the same per-section breakdown — proving the loud-failure path is not dead
+code. Not a pytest test: a sandboxed test's own network namespace cannot reach a
+server started outside its call, so this is a standalone script that starts the
+server itself and drives it in one process.
+
+```
+python3 scripts/r10_benchmark.py
+```
+
+Known gap the benchmark documents rather than hides: the proxy does not yet trim
+what actually crosses to the upstream on eviction (README, "the scroll's own
+bookkeeping"), so this checks the assembled and tracked context against the
+window, not the raw forwarded prompt — the server is given real headroom
+(`LLAMA_CTX_SIZE`, default 16384) so the scripted requests always complete.

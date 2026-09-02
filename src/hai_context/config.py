@@ -26,6 +26,8 @@ class Config:
     host: str = "127.0.0.1"
     port: int = DEFAULT_PORT
     window_tokens: int = DEFAULT_WINDOW_TOKENS
+    # llama-server slots serving this session; correct only at -np 1 (slots.py).
+    slot_parallel: int = 1
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Config:
@@ -39,6 +41,7 @@ class Config:
             host=env.get("HAI_CONTEXT_HOST", "127.0.0.1"),
             port=int(env.get("HAI_CONTEXT_PORT", DEFAULT_PORT)),
             window_tokens=int(env.get("HAI_CONTEXT_WINDOW", DEFAULT_WINDOW_TOKENS)),
+            slot_parallel=int(env.get("HAI_CONTEXT_SLOT_PARALLEL", "1")),
         )
 
 

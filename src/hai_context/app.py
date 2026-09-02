@@ -16,6 +16,7 @@ from hai_context.auth import CREDENTIAL_HEADERS, is_authorized, redact
 from hai_context.config import Config
 from hai_context.policy import HISTORY
 from hai_context.scroll import ScrollStore, Turn, session_key
+from hai_context.slots import SlotClient, slot_filename
 from hai_context.store import TranscriptStore
 from hai_context.tokenjuice import JuiceStash, parse_range
 from hai_context.tokens import TokenCounter
@@ -104,6 +105,7 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
     juice = JuiceStash(config.db_path)
     client = upstream_client or httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10.0))
     counter = TokenCounter(client, config.upstream)
+    slots = SlotClient(client, config.upstream, n_parallel=config.slot_parallel)
 
     async def health(_: Request) -> PlainTextResponse:
         return PlainTextResponse("ok")
@@ -145,6 +147,7 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
         row = scroll.restore_compaction(int(request.path_params["compaction_id"]))
         if row is None:
             return _error(404, "no such compaction", "not_found")
+        await slots.restore(row["session_key"], slot_filename(row["session_key"], row["id"]))
         return JSONResponse(compaction_json(row))
 
     async def recall(request: Request) -> JSONResponse:
@@ -289,7 +292,11 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
                     reply = assistant_reply(answer, response_headers.get("content-type", ""))
                     if reply:
                         await record(key, "assistant", reply)
+                    before = scroll.active_compaction(key)
                     scroll.evict_to_budget(key)
+                    after = scroll.active_compaction(key)
+                    if after is not None and (before is None or after["id"] != before["id"]):
+                        await slots.save(key, slot_filename(key, after["id"]))
 
         return StreamingResponse(
             stream(),
@@ -325,6 +332,7 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
     app.state.store = store
     app.state.scroll = scroll
     app.state.juice = juice
+    app.state.slots = slots
     return app
 
 
