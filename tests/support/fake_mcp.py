@@ -1,0 +1,131 @@
+"""A fake anneal MCP server, plus a minimal MCP stdio client to drive it.
+
+HARD RULE for the memory/ test suite: the real anneal store/db/serve is never
+touched, started, or read. Every test in test_memory_anneal_backend.py talks
+to the subprocess launched here — a from-scratch stand-in that speaks the same
+JSON-RPC-over-stdio shape OpenJarvis's own MCP transport uses (newline-
+delimited JSON, an `initialize` handshake, `tools/call` returning a
+`{"content": [...], "isError": bool}` envelope) — never to anything named
+`anneal-memory` and never to a real MCP dependency.
+"""
+
+from __future__ import annotations
+
+import itertools
+import json
+import subprocess
+import sys
+from typing import Any
+
+# Runs as its own subprocess. Keeps one in-memory episode list for the life of
+# that process, so a test can store() then retrieve() within one fake server.
+SERVER_SCRIPT = r"""
+import json
+import sys
+
+episodes = []
+next_id = 1
+
+def respond(id_, result):
+    if id_ is None:
+        return
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": id_, "result": result}) + "\n")
+    sys.stdout.flush()
+
+def tool_result(text, is_error=False):
+    return {"content": [{"type": "text", "text": text}], "isError": is_error}
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    request = json.loads(line)
+    method = request.get("method")
+    params = request.get("params") or {}
+    id_ = request.get("id")
+
+    if method == "initialize":
+        respond(id_, {"capabilities": {}})
+    elif method == "notifications/initialized":
+        pass
+    elif method == "tools/call":
+        name = params.get("name")
+        arguments = params.get("arguments") or {}
+        if name == "record":
+            episode = {
+                "content": arguments.get("content", ""),
+                "source": arguments.get("source", ""),
+                "metadata": arguments.get("metadata", {}),
+            }
+            episodes.append(episode)
+            respond(id_, tool_result(f"episode-{next_id}"))
+            next_id += 1
+        elif name == "retrieve_relevant":
+            query = arguments.get("query", "")
+            top_k = arguments.get("top_k", 5)
+            matches = [e for e in episodes if query in e["content"]][:top_k]
+            for m in matches:
+                m.setdefault("score", 1.0)
+            respond(id_, tool_result(json.dumps(matches)))
+        elif name == "boom":
+            respond(id_, tool_result("simulated tool failure", is_error=True))
+        else:
+            respond(id_, {"error": {"code": -32601, "message": f"unknown tool {name!r}"}})
+    else:
+        respond(id_, {"error": {"code": -32601, "message": f"unknown method {method!r}"}})
+"""
+
+
+class FakeAnnealClient:
+    """Minimal MCP client: a JSON-RPC id counter and stdin/stdout framing.
+
+    Only implements what `AnnealMemoryBackend` and these tests need
+    (`call_tool`), plus `initialize`/`close` for a realistic handshake and
+    teardown.
+    """
+
+    def __init__(self) -> None:
+        self._process = subprocess.Popen(
+            [sys.executable, "-c", SERVER_SCRIPT],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        self._ids = itertools.count(1)
+
+    def _send(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        assert self._process.stdin is not None and self._process.stdout is not None
+        request = {
+            "jsonrpc": "2.0",
+            "id": next(self._ids),
+            "method": method,
+            "params": params or {},
+        }
+        self._process.stdin.write(json.dumps(request) + "\n")
+        self._process.stdin.flush()
+        line = self._process.stdout.readline()
+        if not line:
+            stderr = self._process.stderr.read() if self._process.stderr else ""
+            raise RuntimeError(f"fake anneal server exited without a response: {stderr}")
+        response = json.loads(line)
+        if "error" in response:
+            raise RuntimeError(f"fake anneal server error: {response['error']}")
+        return response["result"]
+
+    def initialize(self) -> dict[str, Any]:
+        return self._send("initialize", {"protocolVersion": "2025-03-26"})
+
+    def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+        return self._send("tools/call", {"name": name, "arguments": arguments or {}})
+
+    def close(self) -> None:
+        if self._process.stdin:
+            self._process.stdin.close()
+        self._process.wait(timeout=5)
+
+
+def episodes_seen_by(client: FakeAnnealClient, query: str) -> list[dict[str, Any]]:
+    """Convenience for tests: retrieve() through the real tool round trip."""
+    result = client.call_tool("retrieve_relevant", {"query": query, "top_k": 10})
+    return json.loads(result["content"][0]["text"])

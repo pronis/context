@@ -1,0 +1,51 @@
+# OpenJarvis config wiring anneal-memory into MemoryRegistry (Blueprint slot 4:
+# "OpenJarvis's MemoryRegistry ... under its own key, via the MCP client,
+# never as default_backend"). Drop the blocks below into
+# ~/.openjarvis/config.toml. hai-context ships the plugin module that does the
+# registration (src/hai_context/memory/); nothing in EvolveJarvis's own tree
+# is touched to add this.
+
+[plugins]
+# Importing this module is what registers anneal — see
+# src/hai_context/memory/plugin.py for the launch + registration it does.
+modules = ["hai_context.memory.plugin"]
+
+# Anneal is registered under its own key ("anneal"), never here. The document-
+# chunk default stays the built-in backend: making anneal default_backend
+# would push `jarvis memory index` chunks into episodes, and every wrap would
+# then compress vault text into identity.
+[tools.storage]
+default_backend = "sqlite"
+
+# OpenJarvis's own durable memory stays off — anneal is the one place
+# identity and continuity live. `enabled` already defaults to false; named
+# here so the choice reads as deliberate, not accidental.
+[memory]
+enabled = false
+
+# Do not auto-inject memory search results into every prompt. Anneal is
+# pulled on demand (the `record` / `retrieve_relevant` tools this backend
+# wraps), never a standing block added to every request.
+[agent]
+context_from_memory = false
+
+# ---------------------------------------------------------------------------
+# The one piece of memory that IS always loaded: anneal's continuity file,
+# pinned in hai-context's own policy (src/hai_context/policy.py — the
+# `identity` section is in `POLICY.pinned` and is never evicted). Send it once
+# per session as the first message on the chat request hai-context proxies:
+#
+#   {"role": "system", "name": "identity", "content": "<anneal continuity file text>"}
+#
+# Everything else this backend can reach — recall / retrieve_relevant /
+# crystal_recall — is a tool call the model makes on demand, not a standing
+# context block.
+
+# ---------------------------------------------------------------------------
+# The plugin above launches anneal's MCP server itself (stdio transport) and
+# tags every episode it writes with the source convention `openjarvis:<operator>`
+# (src/hai_context/memory/anneal_backend.py: tag_source), so anneal's own wrap
+# never mistakes machine-originated writes for something a human said:
+#
+#   HAI_ANNEAL_MCP_COMMAND="anneal-memory serve --stdio"
+#   HAI_ANNEAL_OPERATOR="dream"        # default "sdk" if unset

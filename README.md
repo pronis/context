@@ -305,3 +305,28 @@ Both upstreams are covered: the escalation lane, and `HAI_CONTEXT_UPSTREAM` when
 anywhere but loopback (a LAN address is somebody else's machine and counts as egress).
 `HAI_CONTEXT_LOCAL_ONLY_EXEMPT` is a comma-separated list of service hostnames, **empty by
 default** — a service leaves the box only because it was named.
+
+## Anneal-memory as a MemoryRegistry backend
+
+`src/hai_context/memory/` registers anneal-memory in OpenJarvis's `MemoryRegistry`, reached
+over MCP, under its own key `"anneal"` — **never** as `tools.storage.default_backend`. That
+registry's `MemoryBackend` ABC is a document-chunk store/retrieve; anneal is not a chunk
+store, so making it the default would push `jarvis memory index` chunks into episodes and
+compress vault text into identity on every wrap. `examples/memory.toml` is the shipped
+config: it also turns off OpenJarvis's own `FactStore` (`[memory] enabled = false`) and
+`context_from_memory`, so the only memory always loaded into a prompt is anneal's continuity
+file — sent once per session as this proxy's pinned `identity` section (`policy.py`,
+`POLICY.pinned`) — with everything else pulled on demand through the `record` /
+`retrieve_relevant` tools this backend wraps.
+
+Every episode this backend writes is tagged with the source convention `openjarvis:<operator>`
+(`anneal_backend.tag_source`) unless the caller already gave it a namespaced one, so anneal's
+own wrap never mistakes machine-originated writes for something a human said or decided.
+
+Two modules, split for safety: `anneal_backend.py` is inert on import (all OpenJarvis imports
+are deferred into function bodies) and holds the logic; `plugin.py` is the thin shim that
+`[plugins] modules` should actually name — importing *it* is what launches anneal's MCP
+server and registers it. Tests exercise `anneal_backend.py` against a fake anneal MCP server
+(`tests/support/fake_mcp.py`, a real stdio JSON-RPC subprocess) and a fake `MemoryRegistry`
+(`tests/support/fake_openjarvis.py`) — the real anneal store/db/serve is never touched,
+started, or read.
