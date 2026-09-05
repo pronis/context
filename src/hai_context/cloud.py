@@ -55,11 +55,15 @@ class CloudRoute:
 
 # The table. Fed by the Router's skill→model binding where one exists; until then these are
 # the pinned defaults, each overridable by `HAI_CLOUD_MODEL_<PURPOSE>` (dashes as underscores).
+# Interim picks favoring cost over the prior top-tier pins (the owner 2026-09-05): these
+# OpenRouter slugs and prices are unverified against the live API (no network reaches
+# OpenRouter from this sandboxed process) and are corrected at the first real call — via the
+# env override above — which is the owner's to make.
 DEFAULT_ROUTES = (
-    CloudRoute("reason", "anthropic/claude-opus-4.1", 15.0, 75.0),
-    CloudRoute("code", "anthropic/claude-sonnet-4.5", 3.0, 15.0),
-    CloudRoute("long-context", "google/gemini-2.5-pro", 1.25, 10.0),
-    CloudRoute("cheap", "openai/gpt-4.1-mini", 0.40, 1.60),
+    CloudRoute("reason", "deepseek/deepseek-v4-flash", 0.14, 0.28),
+    CloudRoute("code", "qwen/qwen3-coder", 0.22, 1.80),
+    CloudRoute("long-context", "z-ai/glm-4.6", 0.60, 2.20),
+    CloudRoute("cheap", "deepseek/deepseek-v4-flash", 0.14, 0.28),
     # `auto` picks its model after the request has left, so nothing here can name the
     # destination in advance: it is priced at the table's ceiling and the upstream's own
     # reported cost overrides that in the ledger.
