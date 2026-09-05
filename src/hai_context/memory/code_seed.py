@@ -1,0 +1,415 @@
+"""Seed the memoryfield tier with a descriptor page per code capability on this box.
+
+Sibling of `skill_seed`: same tier, same descriptor-page-plus-embedding
+machinery, a different corpus. Where `skill_seed` catalogs *skills* (things an
+agent can run), this catalogs *code* (things that already exist and could be
+reused instead of rebuilt) — local repos, installed tools, and the owner's own
+scripts. The rule is the same one memoryfield already enforces for skills:
+never hold the code itself, only a small page carrying its usefulness, its
+pointer, and whether that pointer still resolves. R4's "reuse existing" arm
+queries this catalog (`query`) the same way it queries the skill library,
+before deciding build-vs-reuse-vs-mix.
+
+Corpus is enumerated from what is actually on this machine, never guessed:
+`~/Documents/GitHub` (git repos only — a stray report or installer file at
+that top level is not a capability), `~/.local/bin` and `~/.bun/bin`
+(installed tools), `~/.claude/scripts` (the owner's own wrapper scripts), and
+the hand-written shelf pages under hai-research's `seed/shelf/` — each of
+those already names a crystallized pathway and where it lives, so seeding
+turns that page into the same descriptor shape instead of leaving it in a
+different format only a human reads.
+
+Hard boundary: this module never crawls GitHub. `add_external_candidate` is
+the *only* way an `external-repo` entry is created, and `seed()` never calls
+it — an external candidate reaches the field from R2/R3 research output or an
+explicit owner add, always `model_inferred` and low priority, and nothing
+here promotes one to a used/owned capability.
+
+Every page this module writes carries `generated_by: code_library_seed` in
+its frontmatter, the idempotency key: re-running `seed()` deletes exactly the
+pages carrying that marker (refreshing `verified` along with everything else)
+and rewrites them from the current inventory. A hand-authored page — no
+marker — is never read for deletion and never overwritten.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from .memoryfield import MemoryField, Page, Provenance
+
+GENERATED_BY = "code_library_seed"
+
+DEFAULT_GITHUB_DIR = Path.home() / "Documents" / "GitHub"
+DEFAULT_TOOL_DIRS = (Path.home() / ".local" / "bin", Path.home() / ".bun" / "bin")
+DEFAULT_CLAUDE_SCRIPTS_DIR = Path.home() / ".claude" / "scripts"
+DEFAULT_SHELF_DIR = Path.home() / "Documents" / "GitHub" / "hai-research" / "seed" / "shelf"
+
+#: RULES.md / CLAUDE.md's own curation: repos on this box the owner cloned and
+#: is never credited for, never his own work. Everything else under
+#: `~/Documents/GitHub` defaults to authored-by-owner — the common case for a
+#: personal GitHub directory — rather than guessing per repo from its remote.
+KNOWN_CLONES = frozenset({"Agent-Reach", "OpenJarvis", "llmfit", "libcamera", "endless-sky"})
+
+#: Installed tools the owner authored himself (Levain project); every other
+#: installed binary is third-party, origin "external", even when used daily.
+OWNER_AUTHORED_TOOLS = frozenset({"anneal-memory", "levain"})
+
+#: Short usefulness notes for tools named explicitly in the seeding brief —
+#: known ground truth, not invented. Anything else installed gets a generic
+#: descriptor rather than a guessed one.
+KNOWN_TOOL_NOTES = {
+    "anneal-memory": "Owner's cross-session self-model memory (Levain project): "
+    "record/recall episodes, wrap continuity between sessions.",
+    "codegraph": "Local code-graph indexer/query tool for a repo carrying a "
+    "`.codegraph/` directory — symbol and reference lookups without grep.",
+    "dsh": "DeepSeek CLI shell wrapper.",
+    "graphify": "Local graph-building CLI/MCP tool (`graphify` and `graphify-mcp`).",
+    "levain": "Owner's own tool (Levain project), companion to anneal-memory.",
+    "opencode": "OpenCode AI coding agent CLI.",
+    "omp": "oh-my-pi coding agent CLI (`@oh-my-pi/pi-coding-agent`), invoked as `omp acp`.",
+    "uv": "Astral's Python package/venv manager — `uv sync --locked` / `uv run` "
+    "is how every hai-* sidecar's own gate runs.",
+    "lyria-music.sh": "Wrapper invoking Google Lyria 3 for local music generation "
+    "(clip ~30s / pro full song); billing linked.",
+}
+
+#: Bytes: keep a generated page comfortably under `memoryfield.PAGE_SOFT_CAP`.
+USEFULNESS_LIMIT = 1200
+SELF_CHECK_LIMIT = 400
+
+
+@dataclass(frozen=True)
+class CodeCapability:
+    """One discovered capability: never the code, only how to find and judge it."""
+
+    name: str
+    kind: str  # local-repo | local-script | installed-tool | external-repo
+    pointer: str  # absolute path (local) or URL (external)
+    usefulness: str
+    origin: str  # authored-by-owner | cloned | external
+    provenance: Provenance
+    priority: str  # high | low
+    self_check: str = ""
+    verified: bool = False
+
+
+@dataclass(frozen=True)
+class SeedResult:
+    written: list[Page]
+    removed_stale: list[str]
+
+
+def _readme_paragraph(repo_dir: Path, limit: int = USEFULNESS_LIMIT) -> str | None:
+    """The first real paragraph of a repo's README, skipping a title/badge line."""
+    for candidate in ("README.md", "README", "readme.md", "Readme.md"):
+        readme = repo_dir / candidate
+        if readme.is_file():
+            break
+    else:
+        return None
+    try:
+        text = readme.read_text(errors="replace")
+    except OSError:
+        return None
+    for para in re.split(r"\n\s*\n", text.strip()):
+        para = para.strip()
+        if not para or para.startswith("#") or para.startswith(("[![", "![")):
+            continue
+        return " ".join(para.split())[:limit]
+    return None
+
+
+def _section(text: str, heading: str, limit: int) -> str:
+    """The paragraph following a Markdown `## heading`, up to the next heading."""
+    match = re.search(rf"^##\s+{re.escape(heading)}\s*$", text, re.MULTILINE)
+    if not match:
+        return ""
+    rest = text[match.end() :]
+    rest = re.split(r"\n##\s", rest, maxsplit=1)[0]
+    for para in re.split(r"\n\s*\n", rest.strip()):
+        para = para.strip()
+        if para:
+            return " ".join(para.split())[:limit]
+    return ""
+
+
+def discover_local_repos(github_dir: Path = DEFAULT_GITHUB_DIR) -> list[CodeCapability]:
+    """Every git repo directly under `github_dir` — a stray file or dotdir is not one."""
+    capabilities = []
+    for entry in sorted(github_dir.iterdir()) if github_dir.is_dir() else []:
+        if not entry.is_dir() or entry.name.startswith("."):
+            continue
+        if not (entry / ".git").exists():
+            continue
+        origin = "cloned" if entry.name in KNOWN_CLONES else "authored-by-owner"
+        usefulness = _readme_paragraph(entry) or (
+            f"Local git repository at {entry}; no README present to summarize."
+        )
+        self_check = ".conductor-check present" if (entry / ".conductor-check").is_file() else ""
+        capabilities.append(
+            CodeCapability(
+                name=entry.name,
+                kind="local-repo",
+                pointer=str(entry),
+                usefulness=usefulness,
+                origin=origin,
+                provenance=Provenance.OWNER_DECISION,
+                priority="high",
+                self_check=self_check,
+                verified=entry.exists(),
+            )
+        )
+    return capabilities
+
+
+def discover_local_tools(tool_dirs: tuple[Path, ...] = DEFAULT_TOOL_DIRS) -> list[CodeCapability]:
+    """Every executable directly under the given bin dirs (`~/.local/bin`, `~/.bun/bin`)."""
+    capabilities = []
+    seen: set[str] = set()
+    for tool_dir in tool_dirs:
+        if not tool_dir.is_dir():
+            continue
+        for entry in sorted(tool_dir.iterdir()):
+            if entry.name in seen or not entry.is_file() or not os.access(entry, os.X_OK):
+                continue
+            seen.add(entry.name)
+            origin = "authored-by-owner" if entry.name in OWNER_AUTHORED_TOOLS else "external"
+            usefulness = KNOWN_TOOL_NOTES.get(
+                entry.name,
+                f"Installed executable at {entry}; run `{entry.name} --help` "
+                "to learn its interface.",
+            )
+            capabilities.append(
+                CodeCapability(
+                    name=entry.name,
+                    kind="installed-tool",
+                    pointer=str(entry),
+                    usefulness=usefulness,
+                    origin=origin,
+                    provenance=Provenance.TOOL_OBSERVED,
+                    priority="high",
+                    verified=entry.exists(),
+                )
+            )
+    return capabilities
+
+
+def discover_claude_scripts(
+    claude_scripts_dir: Path = DEFAULT_CLAUDE_SCRIPTS_DIR,
+) -> list[CodeCapability]:
+    """The owner's own wrapper scripts directly under `~/.claude/scripts`."""
+    capabilities = []
+    if not claude_scripts_dir.is_dir():
+        return capabilities
+    for entry in sorted(claude_scripts_dir.iterdir()):
+        if not entry.is_file() or entry.suffix not in {".sh", ".py"}:
+            continue
+        usefulness = KNOWN_TOOL_NOTES.get(
+            entry.name, f"Owner's own script at {entry}; no description recorded."
+        )
+        capabilities.append(
+            CodeCapability(
+                name=entry.name,
+                kind="local-script",
+                pointer=str(entry),
+                usefulness=usefulness,
+                origin="authored-by-owner",
+                provenance=Provenance.OWNER_DECISION,
+                priority="high",
+                verified=entry.exists(),
+            )
+        )
+    return capabilities
+
+
+def _shelf_table_descriptions(shelf_dir: Path) -> dict[str, str]:
+    """`{page filename: one-line description}` from `README.md`'s own table.
+
+    The README is still never turned into a page — it is the index — but its
+    table already carries the one line a human would use to recall why a page
+    exists, and a shelf page's own body does not always repeat it verbatim, so
+    read it as data for the pages it indexes rather than let the words be
+    written twice by hand.
+    """
+    readme = shelf_dir / "README.md"
+    if not readme.is_file():
+        return {}
+    descriptions = {}
+    for match in re.finditer(
+        r"^\|\s*\[[^\]]+\]\(([^)]+)\)\s*\|\s*(.+?)\s*\|\s*$", readme.read_text(errors="replace"),
+        re.MULTILINE,
+    ):
+        descriptions[match.group(1)] = match.group(2).strip()
+    return descriptions
+
+
+def discover_shelf_pages(shelf_dir: Path = DEFAULT_SHELF_DIR) -> list[CodeCapability]:
+    """Upgrade hai-research's hand-written shelf pages into the descriptor shape.
+
+    Each page already names the one thing that was crystallized and the path
+    it lives at (`README.md`'s own line: "the repos are not copied here, each
+    page names where the thing lives") — this reads that back rather than
+    re-deriving it, so `README.md` itself is skipped, it is the index, not an
+    entry.
+    """
+    capabilities = []
+    if not shelf_dir.is_dir():
+        return capabilities
+    table_descriptions = _shelf_table_descriptions(shelf_dir)
+    for entry in sorted(shelf_dir.glob("*.md")):
+        if entry.name == "README.md":
+            continue
+        text = entry.read_text(errors="replace")
+        title_match = re.search(r"^#\s+(.+)$", text, re.MULTILINE)
+        name = title_match.group(1).strip() if title_match else entry.stem
+        pointer_match = re.search(r"`(~[^`\n]+|/home[^`\n]+)`", text)
+        pointer = str(Path(pointer_match.group(1)).expanduser()) if pointer_match else str(entry)
+        section = _section(text, "What it crystallized", USEFULNESS_LIMIT)
+        one_liner = table_descriptions.get(entry.name, "")
+        if one_liner and section:
+            usefulness = f"{one_liner}. {section}"
+        else:
+            usefulness = one_liner or section or f"Crystallized pathway documented at {entry}."
+        self_check = _section(text, "Its self-check", SELF_CHECK_LIMIT)
+        capabilities.append(
+            CodeCapability(
+                name=name,
+                kind="local-script",
+                pointer=pointer,
+                usefulness=usefulness,
+                origin="authored-by-owner",
+                provenance=Provenance.OWNER_DECISION,
+                priority="high",
+                self_check=self_check,
+                verified=Path(pointer).exists(),
+            )
+        )
+    return capabilities
+
+
+def add_external_candidate(
+    name: str,
+    url: str,
+    usefulness: str,
+    *,
+    source: str = "",
+) -> CodeCapability:
+    """The only path that creates an `external-repo` entry.
+
+    `seed()` never calls this and never reaches the network itself — a
+    candidate enters only when R2/R3 research names one, or the owner adds it
+    by hand. Always `model_inferred`, always low priority, never verified
+    (there is no local pointer to stat): nothing here can graduate an
+    unvetted candidate into a used/owned capability.
+    """
+    return CodeCapability(
+        name=name,
+        kind="external-repo",
+        pointer=url,
+        usefulness=usefulness,
+        origin="external",
+        provenance=Provenance.MODEL_INFERRED,
+        priority="low",
+        verified=False,
+    )
+
+
+def _stale_generated_page_ids(field: MemoryField) -> list[str]:
+    stale = []
+    for page_id in field.page_ids():
+        page = field.read(page_id)
+        if page is not None and page.frontmatter.get("generated_by") == GENERATED_BY:
+            stale.append(page_id)
+    return stale
+
+
+def _write_capability(field: MemoryField, capability: CodeCapability) -> Page:
+    body = capability.usefulness
+    if capability.self_check:
+        body = f"{body}\n\nSelf-check: {capability.self_check}"
+    return field.write(
+        body,
+        provenance=capability.provenance,
+        source=capability.pointer,
+        metadata={
+            "title": f"code: {capability.name}",
+            "capability_name": capability.name,
+            "kind": capability.kind,
+            "pointer": capability.pointer,
+            "origin": capability.origin,
+            "priority": capability.priority,
+            "verified": capability.verified,
+            "generated_by": GENERATED_BY,
+        },
+    )
+
+
+def seed(
+    field: MemoryField,
+    *,
+    github_dir: Path = DEFAULT_GITHUB_DIR,
+    tool_dirs: tuple[Path, ...] = DEFAULT_TOOL_DIRS,
+    claude_scripts_dir: Path = DEFAULT_CLAUDE_SCRIPTS_DIR,
+    shelf_dir: Path = DEFAULT_SHELF_DIR,
+) -> SeedResult:
+    """Rewrite every generated code-capability page from the current inventory.
+
+    Deletes stale generated pages first so a removed repo or tool leaves no
+    orphan behind, then writes one page per discovered capability. Never
+    touches a hand-authored page, and never adds an `external-repo` entry —
+    that only ever comes from `add_external_candidate`.
+    """
+    removed_stale = _stale_generated_page_ids(field)
+    for page_id in removed_stale:
+        field.delete(page_id)
+
+    capabilities = [
+        *discover_local_repos(github_dir),
+        *discover_local_tools(tool_dirs),
+        *discover_claude_scripts(claude_scripts_dir),
+        *discover_shelf_pages(shelf_dir),
+    ]
+    written = [_write_capability(field, capability) for capability in capabilities]
+    return SeedResult(written=written, removed_stale=removed_stale)
+
+
+def query(field: MemoryField, need: str, top_k: int = 5) -> list[dict]:
+    """R4's reuse-before-build entrypoint: rank cataloged capabilities against a need.
+
+    Search-then-read like every memoryfield recall — no separate index format
+    for R4 to learn. Returns plain dicts (name/kind/pointer/origin/priority/
+    verified/usefulness/score) rather than `Page` objects, so a caller in
+    another repo (R4's own lane) never needs to import `memoryfield` types to
+    read the answer.
+    """
+    return [
+        {
+            "name": page.frontmatter.get("capability_name", page.frontmatter.get("title", "")),
+            "kind": page.frontmatter.get("kind", ""),
+            "pointer": page.frontmatter.get("pointer", ""),
+            "origin": page.frontmatter.get("origin", ""),
+            "priority": page.frontmatter.get("priority", ""),
+            "verified": page.frontmatter.get("verified", False),
+            "usefulness": page.body,
+            "score": score,
+        }
+        for page, score in field.search(need, top_k)
+    ]
+
+
+__all__ = [
+    "GENERATED_BY",
+    "CodeCapability",
+    "SeedResult",
+    "add_external_candidate",
+    "discover_claude_scripts",
+    "discover_local_repos",
+    "discover_local_tools",
+    "discover_shelf_pages",
+    "query",
+    "seed",
+]
