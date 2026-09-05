@@ -275,6 +275,22 @@ async def test_the_daily_cap_is_a_hard_stop_before_the_call_leaves(client, upstr
     assert "daily cloud budget exhausted" in row["detail"]
 
 
+@pytest.mark.parametrize("cloud", [CloudConfig(api_key=CLOUD_KEY, per_month_usd=0.0001)])
+async def test_the_monthly_cap_is_a_hard_stop_even_with_day_and_task_under_theirs(
+    client, upstream, app
+):
+    # day (5.0 default) and task (1.0 default) both clear this $0.0123 call; only the
+    # month cap, mirroring spent_today()'s window, is tight enough to refuse it.
+    response = await escalated(client)
+
+    assert response.status_code == 402
+    assert response.json()["error"]["code"] == "budget_exhausted"
+    assert upstream.cloud_requests == []
+    (row,) = app.state.ledger.entries()
+    assert (row["status"], row["cost_usd"]) == (BLOCKED, 0.0)
+    assert "monthly cloud budget exhausted" in row["detail"]
+
+
 @pytest.mark.parametrize("cloud", [CloudConfig(api_key=CLOUD_KEY, per_task_usd=0.011)])
 async def test_the_task_cap_stops_the_next_call_of_that_task_only(client, upstream, app):
     # `cheap` prices the preflight at ~$0.0016; one answer then costs the fake upstream's
