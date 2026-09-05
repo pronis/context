@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 
 import httpx
 import pytest
 
+from hai_context.app import BUDGET_HEADER, create_app
+from hai_context.tokens import estimate
 from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"
@@ -177,3 +180,45 @@ async def test_healthz_needs_no_token(client):
     response = await client.get("/healthz")
 
     assert response.status_code == 200
+
+
+async def _client_for(config, upstream) -> httpx.AsyncClient:
+    app = create_app(config, httpx.AsyncClient(transport=upstream))
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://ctx")
+
+
+async def test_over_budget_forwarded_response_carries_the_warning_header(config, upstream):
+    """REPORTED-ONLY: the proxy never refuses or edits the body over budget (its own count
+    can lag the real upstream window) — it only tells a caller who reads headers that its
+    own tracking already disagreed with what shipped."""
+    long_content = "x" * 400
+    tracked = estimate(long_content)
+    tiny = replace(config, window_tokens=tracked - 1)
+    upstream.headers = {"content-type": "application/json"}
+    upstream.chunks = [json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode()]
+
+    async with await _client_for(tiny, upstream) as client:
+        response = await client.post(
+            CHAT,
+            json={"model": "qwen3", "messages": [{"role": "user", "content": long_content}]},
+            headers={"x-hai-token": TOKEN},
+        )
+
+    assert response.status_code == 200
+    assert response.headers[BUDGET_HEADER] == f"tracked={tracked} configured={tiny.window_tokens}"
+
+
+async def test_under_budget_forwarded_response_carries_no_warning_header(config, upstream):
+    roomy = replace(config, window_tokens=estimate("hi") + 1)
+    upstream.headers = {"content-type": "application/json"}
+    upstream.chunks = [json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode()]
+
+    async with await _client_for(roomy, upstream) as client:
+        response = await client.post(
+            CHAT,
+            json={"model": "qwen3", "messages": [{"role": "user", "content": "hi"}]},
+            headers={"x-hai-token": TOKEN},
+        )
+
+    assert response.status_code == 200
+    assert BUDGET_HEADER not in response.headers

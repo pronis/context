@@ -129,6 +129,21 @@ def _returned_response_headers(response: httpx.Response) -> dict[str, str]:
     return {k: v for k, v in response.headers.items() if k.lower() not in HOP_BY_HOP}
 
 
+# REPORTED-ONLY (2026-09-05 decision): the proxy cannot know the upstream's real window —
+# a live session measured 8192 configured against a 16384 real server, all 200 the whole
+# way — so it never refuses or edits the forwarded body over budget. It only tells whoever
+# reads response headers that the local tracking already disagreed with what shipped.
+BUDGET_HEADER = "X-HAI-Context-Over-Budget"
+
+
+def _with_budget_header(
+    headers: dict[str, str], tracked: int | None, configured: int
+) -> dict[str, str]:
+    if tracked is None or tracked <= configured:
+        return headers
+    return {**headers, BUDGET_HEADER: f"tracked={tracked} configured={configured}"}
+
+
 def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None) -> Starlette:
     # Privacy mode refuses to construct, never merely to call: both upstreams are checked
     # here, at boot, and the error names the service and the config line that enables it.
@@ -484,10 +499,14 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
 
         messages = chat_messages(request, body)
         key = None
+        tracked_tokens = None
         if messages is not None:
             key = session_key(request.headers, messages)
             for turn in scroll.unrecorded(key, messages):
                 await record(key, turn.role, turn.content, turn.section, turn.provenance)
+            # What we are about to forward, by our own count — the header below compares
+            # this against the configured window, never against what the upstream actually has.
+            tracked_tokens = scroll.live_tokens(key)
             purpose = request.headers.get(ESCALATE_HEADER, "").strip()
             if purpose:
                 return await escalate(request, key, purpose)
@@ -533,7 +552,7 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
                 return Response(
                     first_body,
                     status_code=response.status_code,
-                    headers=headers,
+                    headers=_with_budget_header(headers, tracked_tokens, config.window_tokens),
                     media_type=response.headers.get("content-type"),
                 )
 
@@ -577,7 +596,7 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
                 return Response(
                     retry_answer,
                     status_code=retry_response.status_code,
-                    headers=headers,
+                    headers=_with_budget_header(headers, tracked_tokens, config.window_tokens),
                     media_type=retry_response.headers.get("content-type"),
                 )
 
@@ -642,7 +661,7 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
         return StreamingResponse(
             stream(),
             status_code=response.status_code,
-            headers=response_headers,
+            headers=_with_budget_header(response_headers, tracked_tokens, config.window_tokens),
             media_type=response.headers.get("content-type"),
         )
 
