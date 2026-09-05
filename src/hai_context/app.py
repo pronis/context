@@ -15,7 +15,7 @@ from starlette.routing import Route
 
 from hai_context.auth import CREDENTIAL_HEADERS, is_authorized, redact
 from hai_context.cloud import RESERVED_COMPLETION_TOKENS, CloudUpstream, usage_of
-from hai_context.config import Config
+from hai_context.config import DOUBLESHOT_EVERY_TURN, DOUBLESHOT_FIRST_TURN, DOUBLESHOT_OFF, Config
 from hai_context.egress import (
     AUTO,
     CLOUD_EXCLUDED_PROVENANCE,
@@ -37,8 +37,9 @@ from hai_context.ledger import (
     Ledger,
 )
 from hai_context.policy import HISTORY, RETRIEVED
+from hai_context.refine import CloudRefiner, Refiner
 from hai_context.retry import CONTEXT_LENGTH_STATUSES, compact_body, is_context_length_error
-from hai_context.scroll import ScrollStore, Turn, session_key
+from hai_context.scroll import ScrollStore, Turn, message_text, session_key
 from hai_context.slots import SlotClient, slot_filename
 from hai_context.store import TranscriptStore
 from hai_context.tokenjuice import JuiceStash, parse_range, squeeze
@@ -79,6 +80,35 @@ def chat_messages(request: Request, body: bytes) -> list[dict] | None:
     if not isinstance(messages, list):
         return None
     return [m for m in messages if isinstance(m, dict)]
+
+
+def doubleshot_fires(when: str, prior_turns: int) -> bool:
+    """WHEN the double shot runs, for a request that is turn number `prior_turns + 1`
+    of its session. `prior_turns` is the scroll's live turn count before this request's
+    own messages are recorded — 0 means this is the session's first turn."""
+    if when == DOUBLESHOT_EVERY_TURN:
+        return True
+    if when == DOUBLESHOT_FIRST_TURN:
+        return prior_turns == 0
+    return False
+
+
+def refine_outgoing_prompt(payload: dict, refiner: Refiner) -> bool:
+    """Replaces the latest user message of an outgoing request with the refiner's
+    condensation of it — a "double shot" on what the model is about to read, distinct
+    from refine.py's eviction-headline seam. Returns whether it changed anything."""
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        return False
+    for message in reversed(messages):
+        if isinstance(message, dict) and message.get("role") == "user":
+            content = message_text(message)
+            if not content:
+                return False
+            row = {"role": "user", "content": content, "tokens": estimate(content)}
+            message["content"] = refiner.refine([row])
+            return True
+    return False
 
 
 def assistant_reply(body: bytes, content_type: str) -> str:
@@ -144,7 +174,11 @@ def _with_budget_header(
     return {**headers, BUDGET_HEADER: f"tracked={tracked} configured={configured}"}
 
 
-def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None) -> Starlette:
+def create_app(
+    config: Config,
+    upstream_client: httpx.AsyncClient | None = None,
+    doubleshot_refiner: Refiner | None = None,
+) -> Starlette:
     # Privacy mode refuses to construct, never merely to call: both upstreams are checked
     # here, at boot, and the error names the service and the config line that enables it.
     if not is_local(config.upstream):
@@ -165,6 +199,13 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
     cloud = CloudUpstream(client, cloud_config) if cloud_config.configured else None
     caps = Caps(config.cloud.per_day_usd, config.cloud.per_task_usd, config.cloud.per_month_usd)
     events = EventHub()
+    # Same Refiner seam as the scroll's eviction headlines (refine.py) — no second model
+    # seam, just a second call site. Off unless the caller passed one in (tests: StubRefiner)
+    # or the policy is on and cloud is configured; either way it only ever runs when
+    # `config.doubleshot_when` says to fire for this turn.
+    doubleshot = doubleshot_refiner
+    if doubleshot is None and config.doubleshot_when != DOUBLESHOT_OFF and cloud_config.configured:
+        doubleshot = CloudRefiner(cloud_config)
 
     async def health(_: Request) -> PlainTextResponse:
         return PlainTextResponse("ok")
@@ -502,6 +543,9 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
         tracked_tokens = None
         if messages is not None:
             key = session_key(request.headers, messages)
+            # Before this request's own turns are recorded, so "0" means this request is
+            # the session's first turn (doubleshot_fires' first-turn policy).
+            prior_turns = len(scroll.live_turns(key)) if doubleshot is not None else 0
             for turn in scroll.unrecorded(key, messages):
                 await record(key, turn.role, turn.content, turn.section, turn.provenance)
             # What we are about to forward, by our own count — the header below compares
@@ -512,12 +556,25 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
                 return await escalate(request, key, purpose)
             # Progressive tool schemas (B2): every request naming tools gets only the
             # matched or already-used ones in full — the rest, a name and one line.
+            # The double shot (opt-in, see config.doubleshot_when) rewrites the same parsed
+            # payload's outgoing user prompt; the scroll above already recorded the verbatim
+            # original, so only what is forwarded from here changes.
             try:
                 payload = json.loads(body)
             except ValueError:
                 payload = None
+            payload_changed = False
             if isinstance(payload, dict) and payload.get("tools"):
                 payload["tools"] = compact_tools(payload["tools"], messages)
+                payload_changed = True
+            if (
+                doubleshot is not None
+                and isinstance(payload, dict)
+                and doubleshot_fires(config.doubleshot_when, prior_turns)
+                and refine_outgoing_prompt(payload, doubleshot)
+            ):
+                payload_changed = True
+            if payload_changed:
                 body = json.dumps(payload).encode()
 
         query = request.url.query

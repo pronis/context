@@ -16,6 +16,12 @@ DEFAULT_TOKEN_FILE = "~/.config/hai/token"
 DEFAULT_DB = "~/.local/share/hai/context/transcripts.sqlite3"
 # The context the upstream model serves; eviction starts at 80% of it (scroll.EVICT_AT).
 DEFAULT_WINDOW_TOKENS = 8192
+# refine.py's seam applied to the OUTGOING prompt instead of an evicted span's headline —
+# opt-in and off by default because it edits caller intent, unlike eviction-condensation.
+DOUBLESHOT_OFF = "off"
+DOUBLESHOT_FIRST_TURN = "first-turn"
+DOUBLESHOT_EVERY_TURN = "every-turn"
+DOUBLESHOT_WHEN_VALUES = (DOUBLESHOT_OFF, DOUBLESHOT_FIRST_TURN, DOUBLESHOT_EVERY_TURN)
 
 
 class ConfigError(RuntimeError):
@@ -39,6 +45,15 @@ class Config:
     cloud: CloudConfig = CloudConfig()
     # Privacy mode: with local_only on, no non-local upstream may even be constructed.
     privacy: Privacy = Privacy()
+    # WHEN the outgoing-prompt "double shot" fires: off (default), first-turn, every-turn.
+    doubleshot_when: str = DOUBLESHOT_OFF
+
+    def __post_init__(self) -> None:
+        if self.doubleshot_when not in DOUBLESHOT_WHEN_VALUES:
+            raise ConfigError(
+                f"HAI_DOUBLESHOT_WHEN={self.doubleshot_when!r} is not one of"
+                f" {DOUBLESHOT_WHEN_VALUES}"
+            )
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Config:
@@ -56,6 +71,7 @@ class Config:
             artifact_floor_bytes=int(env.get("HAI_CONTEXT_ARTIFACT_FLOOR", str(FLOOR_BYTES))),
             cloud=CloudConfig.from_env(env),
             privacy=Privacy.from_env(env),
+            doubleshot_when=env.get("HAI_DOUBLESHOT_WHEN", DOUBLESHOT_OFF),
         )
 
 
