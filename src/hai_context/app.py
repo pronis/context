@@ -15,7 +15,13 @@ from starlette.routing import Route
 
 from hai_context.auth import CREDENTIAL_HEADERS, is_authorized, redact
 from hai_context.cloud import RESERVED_COMPLETION_TOKENS, CloudUpstream, usage_of
-from hai_context.config import DOUBLESHOT_EVERY_TURN, DOUBLESHOT_FIRST_TURN, DOUBLESHOT_OFF, Config
+from hai_context.config import (
+    DOUBLESHOT_EVERY_TURN,
+    DOUBLESHOT_FIRST_TURN,
+    DOUBLESHOT_OFF,
+    INSTRUCTION_TIER_OFF,
+    Config,
+)
 from hai_context.egress import (
     AUTO,
     CLOUD_EXCLUDED_PROVENANCE,
@@ -26,6 +32,7 @@ from hai_context.egress import (
     service_of,
 )
 from hai_context.events import EventHub
+from hai_context.instructions import compact_instructions
 from hai_context.ledger import (
     BLOCKED,
     ESTIMATE,
@@ -585,16 +592,27 @@ def create_app(
             purpose = request.headers.get(ESCALATE_HEADER, "").strip()
             if purpose:
                 return await escalate(request, key, purpose)
-            # Progressive tool schemas (B2): every request naming tools gets only the
-            # matched or already-used ones in full — the rest, a name and one line.
-            # The double shot (opt-in, see config.doubleshot_when) rewrites the same parsed
-            # payload's outgoing user prompt; the scroll above already recorded the verbatim
-            # original, so only what is forwarded from here changes.
+            # Three additive rewrites of the same parsed payload, none touching the scroll
+            # above (which already recorded the verbatim original): instruction tiering
+            # (opt-in, config.instruction_tier) renders every caller-marked block at the
+            # tier this request's model resolves to; progressive tool schemas (B2) send
+            # only matched or already-used tools in full, the rest a name and one line;
+            # the double shot (opt-in, config.doubleshot_when) rewrites the outgoing user
+            # prompt. Only what is forwarded from here changes.
             try:
                 payload = json.loads(body)
             except ValueError:
                 payload = None
             payload_changed = False
+            if (
+                config.instruction_tier != INSTRUCTION_TIER_OFF
+                and isinstance(payload, dict)
+                and isinstance(payload.get("messages"), list)
+            ):
+                compacted = compact_instructions(payload["messages"], model)
+                if compacted is not payload["messages"]:
+                    payload["messages"] = compacted
+                    payload_changed = True
             if isinstance(payload, dict) and payload.get("tools"):
                 payload["tools"] = compact_tools(payload["tools"], messages)
                 payload_changed = True

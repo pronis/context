@@ -22,6 +22,11 @@ DOUBLESHOT_OFF = "off"
 DOUBLESHOT_FIRST_TURN = "first-turn"
 DOUBLESHOT_EVERY_TURN = "every-turn"
 DOUBLESHOT_WHEN_VALUES = (DOUBLESHOT_OFF, DOUBLESHOT_FIRST_TURN, DOUBLESHOT_EVERY_TURN)
+# instructions.py's tier swap: off by default because, like the double shot, it edits
+# what the caller marked as an instruction block rather than merely evicting.
+INSTRUCTION_TIER_OFF = "off"
+INSTRUCTION_TIER_ON = "on"
+INSTRUCTION_TIER_VALUES = (INSTRUCTION_TIER_OFF, INSTRUCTION_TIER_ON)
 
 
 class ConfigError(RuntimeError):
@@ -47,12 +52,20 @@ class Config:
     privacy: Privacy = Privacy()
     # WHEN the outgoing-prompt "double shot" fires: off (default), first-turn, every-turn.
     doubleshot_when: str = DOUBLESHOT_OFF
+    # Whether instruction blocks render at the model's resolved detail tier: off (default,
+    # byte-identical to today) or on.
+    instruction_tier: str = INSTRUCTION_TIER_OFF
 
     def __post_init__(self) -> None:
         if self.doubleshot_when not in DOUBLESHOT_WHEN_VALUES:
             raise ConfigError(
                 f"HAI_DOUBLESHOT_WHEN={self.doubleshot_when!r} is not one of"
                 f" {DOUBLESHOT_WHEN_VALUES}"
+            )
+        if self.instruction_tier not in INSTRUCTION_TIER_VALUES:
+            raise ConfigError(
+                f"HAI_INSTRUCTION_TIER={self.instruction_tier!r} is not one of"
+                f" {INSTRUCTION_TIER_VALUES}"
             )
 
     @classmethod
@@ -72,6 +85,7 @@ class Config:
             cloud=CloudConfig.from_env(env),
             privacy=Privacy.from_env(env),
             doubleshot_when=env.get("HAI_DOUBLESHOT_WHEN", DOUBLESHOT_OFF),
+            instruction_tier=env.get("HAI_INSTRUCTION_TIER", INSTRUCTION_TIER_OFF),
         )
 
 
