@@ -20,9 +20,15 @@ CREATE TABLE IF NOT EXISTS exchanges (
     status           INTEGER,
     response_headers TEXT,
     response_body    BLOB,
-    error            TEXT
+    error            TEXT,
+    concept_sources  TEXT
 );
 """
+# `concept_sources` (concepts.py): which composition source named each concept added
+# to this exchange, `"none"` if composition ran and found nothing, NULL if it never
+# ran. Migrated in rather than added to CREATE TABLE alone, so a store opened against
+# an existing db (scroll.py's own ADDED_COLUMNS pattern) still gets the column.
+ADDED_COLUMNS = (("exchanges", "concept_sources", "TEXT"),)
 
 
 def _now() -> str:
@@ -38,6 +44,10 @@ class TranscriptStore:
         self._db = sqlite3.connect(path, check_same_thread=False)
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(SCHEMA)
+        for table, column, definition in ADDED_COLUMNS:
+            present = {row[1] for row in self._db.execute(f"PRAGMA table_info({table})")}
+            if column not in present:
+                self._db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
         self._db.commit()
 
     def close(self) -> None:
@@ -51,11 +61,12 @@ class TranscriptStore:
         upstream: str,
         headers: dict[str, str],
         body: bytes,
+        concept_sources: str | None = None,
     ) -> int:
         cur = self._db.execute(
             "INSERT INTO exchanges (started_at, method, path, upstream, request_headers,"
-            " request_body) VALUES (?, ?, ?, ?, ?, ?)",
-            (_now(), method, path, upstream, json.dumps(headers), body),
+            " request_body, concept_sources) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (_now(), method, path, upstream, json.dumps(headers), body, concept_sources),
         )
         self._db.commit()
         return int(cur.lastrowid)

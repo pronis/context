@@ -27,6 +27,11 @@ DOUBLESHOT_WHEN_VALUES = (DOUBLESHOT_OFF, DOUBLESHOT_FIRST_TURN, DOUBLESHOT_EVER
 INSTRUCTION_TIER_OFF = "off"
 INSTRUCTION_TIER_ON = "on"
 INSTRUCTION_TIER_VALUES = (INSTRUCTION_TIER_OFF, INSTRUCTION_TIER_ON)
+# concepts.py's composition seam: which independent evidence sources may add a
+# concept that is not yet resident in the request. Empty (default) touches nothing,
+# reproducing today's behaviour byte for byte, like every other opt-in rewrite here.
+CONCEPT_LEXICAL = "lexical"
+KNOWN_CONCEPT_SOURCES = (CONCEPT_LEXICAL,)
 
 
 class ConfigError(RuntimeError):
@@ -55,6 +60,9 @@ class Config:
     # Whether instruction blocks render at the model's resolved detail tier: off (default,
     # byte-identical to today) or on.
     instruction_tier: str = INSTRUCTION_TIER_OFF
+    # Which concept-composition sources are enabled, by name (concepts.py). Empty by
+    # default: composition never runs, so it never touches the forwarded body.
+    concept_sources: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         if self.doubleshot_when not in DOUBLESHOT_WHEN_VALUES:
@@ -66,6 +74,12 @@ class Config:
             raise ConfigError(
                 f"HAI_INSTRUCTION_TIER={self.instruction_tier!r} is not one of"
                 f" {INSTRUCTION_TIER_VALUES}"
+            )
+        unknown = self.concept_sources - set(KNOWN_CONCEPT_SOURCES)
+        if unknown:
+            raise ConfigError(
+                f"HAI_CONCEPT_SOURCES names unknown source(s) {sorted(unknown)}, known:"
+                f" {KNOWN_CONCEPT_SOURCES}"
             )
 
     @classmethod
@@ -86,6 +100,9 @@ class Config:
             privacy=Privacy.from_env(env),
             doubleshot_when=env.get("HAI_DOUBLESHOT_WHEN", DOUBLESHOT_OFF),
             instruction_tier=env.get("HAI_INSTRUCTION_TIER", INSTRUCTION_TIER_OFF),
+            concept_sources=frozenset(
+                s.strip() for s in env.get("HAI_CONCEPT_SOURCES", "").split(",") if s.strip()
+            ),
         )
 
 

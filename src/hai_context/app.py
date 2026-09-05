@@ -15,6 +15,9 @@ from starlette.routing import Route
 
 from hai_context.auth import CREDENTIAL_HEADERS, is_authorized, redact
 from hai_context.cloud import RESERVED_COMPLETION_TOKENS, CloudUpstream, usage_of
+from hai_context.concepts import SOURCES as CONCEPT_SOURCES
+from hai_context.concepts import compose_concepts
+from hai_context.concepts import summarize as summarize_concepts
 from hai_context.config import (
     DOUBLESHOT_EVERY_TURN,
     DOUBLESHOT_FIRST_TURN,
@@ -198,6 +201,7 @@ def create_app(
     config: Config,
     upstream_client: httpx.AsyncClient | None = None,
     doubleshot_refiner: Refiner | None = None,
+    concept_catalog: dict[str, str] | None = None,
 ) -> Starlette:
     # Privacy mode refuses to construct, never merely to call: both upstreams are checked
     # here, at boot, and the error names the service and the config line that enables it.
@@ -227,6 +231,13 @@ def create_app(
     doubleshot = doubleshot_refiner
     if doubleshot is None and config.doubleshot_when != DOUBLESHOT_OFF and cloud_config.configured:
         doubleshot = CloudRefiner(cloud_config)
+    # concepts.py's composition seam: which sources are enabled is config, the concepts
+    # themselves are data a caller supplies (no corpus reader lives in this sidecar).
+    # Empty either way reproduces today's behaviour byte for byte.
+    catalog = concept_catalog or {}
+    concept_sources = {
+        name: source for name, source in CONCEPT_SOURCES.items() if name in config.concept_sources
+    }
 
     async def health(_: Request) -> PlainTextResponse:
         return PlainTextResponse("ok")
@@ -578,6 +589,7 @@ def create_app(
         key = None
         tracked_tokens = None
         model = None
+        concept_summary = None
         if messages is not None:
             key = session_key(request.headers, messages)
             model = request_model(body)
@@ -592,18 +604,30 @@ def create_app(
             purpose = request.headers.get(ESCALATE_HEADER, "").strip()
             if purpose:
                 return await escalate(request, key, purpose)
-            # Three additive rewrites of the same parsed payload, none touching the scroll
-            # above (which already recorded the verbatim original): instruction tiering
-            # (opt-in, config.instruction_tier) renders every caller-marked block at the
-            # tier this request's model resolves to; progressive tool schemas (B2) send
-            # only matched or already-used tools in full, the rest a name and one line;
-            # the double shot (opt-in, config.doubleshot_when) rewrites the outgoing user
-            # prompt. Only what is forwarded from here changes.
+            # Four additive rewrites of the same parsed payload, none touching the scroll
+            # above (which already recorded the verbatim original): concept composition
+            # (opt-in, config.concept_sources) adds a concept block an enabled evidence
+            # source says this request needs; instruction tiering (opt-in,
+            # config.instruction_tier) renders every caller-marked block at the tier this
+            # request's model resolves to; progressive tool schemas (B2) send only matched
+            # or already-used tools in full, the rest a name and one line; the double shot
+            # (opt-in, config.doubleshot_when) rewrites the outgoing user prompt. Only what
+            # is forwarded from here changes.
             try:
                 payload = json.loads(body)
             except ValueError:
                 payload = None
             payload_changed = False
+            if (
+                concept_sources
+                and isinstance(payload, dict)
+                and isinstance(payload.get("messages"), list)
+            ):
+                added, decisions = compose_concepts(payload["messages"], catalog, concept_sources)
+                concept_summary = summarize_concepts(decisions)
+                if added:
+                    payload["messages"] = payload["messages"] + added
+                    payload_changed = True
             if (
                 config.instruction_tier != INSTRUCTION_TIER_OFF
                 and isinstance(payload, dict)
@@ -634,6 +658,7 @@ def create_app(
             upstream=str(url),
             headers=recorded_headers,
             body=body,
+            concept_sources=concept_summary,
         )
 
         upstream_request = client.build_request(
