@@ -1,0 +1,194 @@
+"""Skill-library seeding for the memoryfield tier.
+
+Synthetic fixture skill dirs only — never the owner's real `~/.claude/skills`
+(machine-specific, would make the suite flaky elsewhere) and never anything
+under a vault or `Data Mining/`. Embeddings come from
+tests/support/fake_embedder.py, never a real Ollama.
+"""
+
+from __future__ import annotations
+
+import json
+import textwrap
+
+import pytest
+
+from hai_context.memory import memoryfield, skill_seed
+from tests.support.fake_embedder import embed
+
+
+def _write_skill(
+    root, name: str, description: str, body: str, *, plugin: str | None = None
+) -> None:
+    skills_dir = root / "plugin" / plugin / "skills" if plugin else root / "skills"
+    skill_dir = skills_dir / name
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        f'---\nname: {name}\ndescription: "{description}"\n---\n\n{body.strip()}\n'
+    )
+
+
+@pytest.fixture
+def claude_dir(tmp_path):
+    root = tmp_path / "claude_home"
+    _write_skill(
+        root,
+        "systematic-debugging",
+        "Use when encountering any bug before proposing fixes",
+        "# Systematic Debugging\n\nFind root cause before attempting fixes.\n\n"
+        "## Phase 1\nMore detail.",
+    )
+    _write_skill(
+        root,
+        "verification-before-completion",
+        "Verify a claim before stating it; evidence before assertions always",
+        "# Verification\n\nRun the command, read the output, then claim.",
+        plugin="superpowers",
+    )
+    (root / "plugins").mkdir()
+    (root / "plugins" / "installed_plugins.json").write_text(
+        json.dumps(
+            {
+                "plugins": {
+                    "superpowers@superpowers-marketplace": [
+                        {"installPath": str(root / "plugin" / "superpowers")}
+                    ]
+                }
+            }
+        )
+    )
+    return root
+
+
+@pytest.fixture
+def field(tmp_path):
+    mf = memoryfield.MemoryField(tmp_path / "memoryfield", embed)
+    yield mf
+    mf.close()
+
+
+def test_discovers_personal_and_plugin_skills(claude_dir):
+    docs, skipped = skill_seed.discover_skills(claude_dir)
+
+    names = {doc.name for doc in docs}
+    assert names == {"systematic-debugging", "verification-before-completion"}
+    assert skipped == []
+    plugin_doc = next(doc for doc in docs if doc.name == "verification-before-completion")
+    assert plugin_doc.source == (
+        "skill:superpowers@superpowers-marketplace:verification-before-completion"
+    )
+
+
+def test_a_skill_md_without_frontmatter_fields_is_skipped_not_invented(tmp_path):
+    root = tmp_path / "claude_home"
+    skill_dir = root / "skills" / "broken"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("no frontmatter here, just a paragraph.\n")
+
+    docs, skipped = skill_seed.discover_skills(root)
+
+    assert docs == []
+    assert skipped == [skill_dir / "SKILL.md"]
+
+
+def test_seed_writes_one_retrievable_page_per_skill(field, claude_dir):
+    result = skill_seed.seed(field, claude_dir)
+
+    assert len(result.written) == 2
+    assert result.removed_stale == []
+    [top, *_] = field.search("find root cause before proposing a fix", top_k=2)
+    page, score = top
+    assert page.frontmatter["skill_name"] == "systematic-debugging"
+    assert page.frontmatter["generated_by"] == skill_seed.GENERATED_BY
+    assert page.frontmatter["provenance"] == "owner_decision"
+    assert "Use when encountering any bug" in page.body
+    assert score > 0
+
+
+def test_page_body_never_exceeds_the_soft_cap(field, claude_dir):
+    long_body = "# huge\n\n" + ("filler line that repeats.\n" * 2000)
+    _write_skill(claude_dir, "oversized", "A skill with an enormous body", long_body)
+
+    skill_seed.seed(field, claude_dir)
+
+    pages = (field.read(pid) for pid in field.page_ids())
+    page = next(p for p in pages if p.frontmatter["skill_name"] == "oversized")
+    assert len(page.render().encode()) <= memoryfield.PAGE_SOFT_CAP
+
+
+def test_rerunning_seed_overwrites_generated_pages_without_duplicating(field, claude_dir):
+    first = skill_seed.seed(field, claude_dir)
+    first_ids = {page.page_id for page in first.written}
+
+    second = skill_seed.seed(field, claude_dir)
+
+    assert set(second.removed_stale) == first_ids
+    assert len(field.page_ids()) == 2
+    names = {field.read(pid).frontmatter["skill_name"] for pid in field.page_ids()}
+    assert names == {"systematic-debugging", "verification-before-completion"}
+
+
+def test_rerunning_seed_drops_a_page_for_a_skill_that_no_longer_exists(field, claude_dir):
+    skill_seed.seed(field, claude_dir)
+    _write_skill(claude_dir, "new-skill", "Something new", "does a new thing")
+    import shutil
+
+    shutil.rmtree(claude_dir / "skills" / "systematic-debugging")
+
+    skill_seed.seed(field, claude_dir)
+
+    names = {field.read(pid).frontmatter["skill_name"] for pid in field.page_ids()}
+    assert names == {"verification-before-completion", "new-skill"}
+
+
+def test_seed_never_touches_a_hand_authored_page(field, claude_dir):
+    hand_written = field.write(
+        "The owner decided the standing rules for this project live here.",
+        provenance=memoryfield.Provenance.OWNER_DECISION,
+        metadata={"title": "hand-authored note"},
+    )
+
+    skill_seed.seed(field, claude_dir)
+    skill_seed.seed(field, claude_dir)
+
+    assert field.read(hand_written.page_id) is not None
+    assert "generated_by" not in field.read(hand_written.page_id).frontmatter
+
+
+def test_excerpt_falls_back_to_the_first_subsection_when_the_intro_is_empty(field, tmp_path):
+    root = tmp_path / "claude_home"
+    _write_skill(
+        root,
+        "no-intro",
+        "A skill whose body has no text between the title and its first heading",
+        "# No Intro\n\n## Overview\n\nThe iron law: no fixes without root cause investigation.",
+    )
+
+    skill_seed.seed(field, root)
+
+    [page] = [field.read(pid) for pid in field.page_ids()]
+    assert "iron law" in page.body.lower()
+
+
+def test_frontmatter_block_scalar_description_is_read(tmp_path):
+    root = tmp_path / "claude_home"
+    skill_dir = root / "skills" / "block-style"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        textwrap.dedent(
+            """\
+            ---
+            name: block-style
+            description: |
+              Line one of the description.
+              Line two continues it.
+            ---
+
+            Body text.
+            """
+        )
+    )
+
+    [doc] = skill_seed.discover_skills(root)[0]
+
+    assert doc.description == "Line one of the description. Line two continues it."
