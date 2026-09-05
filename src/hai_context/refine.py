@@ -7,11 +7,11 @@ the live window in place of `headline_for`'s mechanical, verbatim-or-arithmetic 
 shorter, model-written condensation a reader can skim instead. Off by default: `ScrollStore`
 with no refiner configured produces byte-identical headlines to today.
 
-The same seam could later refine an OUTGOING prompt before it leaves the box — squeezing the
-live window itself rather than only what falls off it (a "double shot"). That is NOT built
-here: refining what the model actually reads changes caller intent, which eviction-headline
-condensation does not, so it needs its own opt-in and its own review. v1 is
-eviction-condensation only.
+The same seam also refines an OUTGOING prompt before it leaves the box — squeezing the live
+window itself rather than only what falls off it (a "double shot"). That is built in app.py's
+`refine_outgoing_prompt`, called from `proxy()`: refining what the model actually reads changes
+caller intent, which eviction-headline condensation does not, so it has its own opt-in
+(`config.doubleshot_when`, off by default) distinct from this module's.
 """
 
 from __future__ import annotations

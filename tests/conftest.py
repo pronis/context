@@ -30,6 +30,10 @@ class FakeUpstream(httpx.AsyncBaseTransport):
         # llama-server has /tokenize; ollama and the cloud do not, so it is off by default.
         self.tokenizer = False
         self.tokenize_requests: list[httpx.Request] = []
+        # llama-server has /props with the real n_ctx; ollama and the cloud do not, so
+        # None (404, like /tokenize's off-by-default) is the default here too.
+        self.props: dict | None = None
+        self.props_requests: list[httpx.Request] = []
         self.slot_requests: list[httpx.Request] = []
         # A queue of (status, content) for chat/completions calls in order — the last
         # entry repeats once exhausted. Unset (None), the fixed status/chunks above answer
@@ -70,6 +74,11 @@ class FakeUpstream(httpx.AsyncBaseTransport):
                 return httpx.Response(404, json={"error": "not found"})
             text = json.loads(request.content)["content"]
             return httpx.Response(200, json={"tokens": list(range(len(text.split())))})
+        if request.url.path == "/props":
+            self.props_requests.append(request)
+            if self.props is None:
+                return httpx.Response(404, json={"error": "not found"})
+            return httpx.Response(200, json=self.props)
         if request.url.path.startswith("/slots/"):
             self.slot_requests.append(request)
             action = httpx.QueryParams(request.url.query)["action"]

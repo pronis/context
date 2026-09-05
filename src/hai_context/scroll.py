@@ -24,6 +24,7 @@ from pathlib import Path
 from hai_context.egress import LOCAL, excluded, provenance_of
 from hai_context.policy import HISTORY, POLICY, Policy, section_of
 from hai_context.refine import Refiner
+from hai_context.window import CONFIGURED
 
 DEFAULT_WINDOW_TOKENS = 8192
 EVICT_AT = POLICY.evict_at
@@ -59,18 +60,20 @@ CREATE TABLE IF NOT EXISTS spans (
     compaction_id INTEGER REFERENCES compactions (id)
 );
 CREATE TABLE IF NOT EXISTS turns (
-    id           INTEGER PRIMARY KEY,
-    session_key  TEXT NOT NULL,
-    seq          INTEGER NOT NULL,
-    role         TEXT NOT NULL,
-    section      TEXT NOT NULL DEFAULT 'history',
-    provenance   TEXT NOT NULL DEFAULT 'local',
-    content      TEXT NOT NULL,
-    digest       TEXT NOT NULL,
-    tokens       INTEGER NOT NULL,
-    token_source TEXT NOT NULL,
-    created_at   TEXT NOT NULL,
-    span_id      INTEGER REFERENCES spans (id),
+    id            INTEGER PRIMARY KEY,
+    session_key   TEXT NOT NULL,
+    seq           INTEGER NOT NULL,
+    role          TEXT NOT NULL,
+    section       TEXT NOT NULL DEFAULT 'history',
+    provenance    TEXT NOT NULL DEFAULT 'local',
+    content       TEXT NOT NULL,
+    digest        TEXT NOT NULL,
+    tokens        INTEGER NOT NULL,
+    token_source  TEXT NOT NULL,
+    model         TEXT,
+    window_source TEXT NOT NULL DEFAULT 'configured',
+    created_at    TEXT NOT NULL,
+    span_id       INTEGER REFERENCES spans (id),
     UNIQUE (session_key, seq)
 );
 CREATE INDEX IF NOT EXISTS turns_by_session ON turns (session_key, seq);
@@ -86,6 +89,8 @@ END;
 ADDED_COLUMNS = (
     ("turns", "section", "TEXT NOT NULL DEFAULT 'history'"),
     ("turns", "provenance", "TEXT NOT NULL DEFAULT 'local'"),
+    ("turns", "model", "TEXT"),
+    ("turns", "window_source", "TEXT NOT NULL DEFAULT 'configured'"),
     ("spans", "compaction_id", "INTEGER REFERENCES compactions (id)"),
 )
 
@@ -139,6 +144,11 @@ class Turn:
     # What a pre-prune squeeze started from, when `content` is a stashed preview of it —
     # dedup keys off what the client actually sent, not the shrunk form kept on the scroll.
     dedup_content: str | None = None
+    # The `model` field of the request this turn was recorded from — already on the wire
+    # of every OpenAI-compatible chat-completions body (window.py records the analogous
+    # fact for the window itself).
+    model: str | None = None
+    window_source: str = CONFIGURED
 
 
 def headline_for(rows: list[sqlite3.Row]) -> str:
@@ -207,7 +217,8 @@ class ScrollStore:
         dedup_content = turn.content if turn.dedup_content is None else turn.dedup_content
         self._db.execute(
             "INSERT INTO turns (session_key, seq, role, section, provenance, content, digest,"
-            " tokens, token_source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " tokens, token_source, model, window_source, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 session_key,
                 seq,
@@ -218,6 +229,8 @@ class ScrollStore:
                 digest(turn.role, dedup_content),
                 turn.tokens,
                 turn.token_source,
+                turn.model,
+                turn.window_source,
                 _now(),
             ),
         )
@@ -341,6 +354,8 @@ class ScrollStore:
                 "content": row["content"],
                 "tokens": row["tokens"],
                 "token_source": row["token_source"],
+                "model": row["model"],
+                "window_source": row["window_source"],
             }
             for row in self.live_turns(session_key)
         ]

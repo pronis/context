@@ -45,6 +45,7 @@ from hai_context.store import TranscriptStore
 from hai_context.tokenjuice import JuiceStash, parse_range, squeeze
 from hai_context.tokens import TokenCounter, estimate
 from hai_context.toolschemas import compact_tools
+from hai_context.window import WindowProbe
 
 # R4 decides to escalate and says so on these headers; this port only carries the verdict
 # (RULES, "one escalation contract"). No header, no cloud call — ever.
@@ -80,6 +81,17 @@ def chat_messages(request: Request, body: bytes) -> list[dict] | None:
     if not isinstance(messages, list):
         return None
     return [m for m in messages if isinstance(m, dict)]
+
+
+def request_model(body: bytes) -> str | None:
+    """The `model` field of an OpenAI-compatible chat-completions body — already on the
+    wire, so this is a second read of it, never a second upstream call."""
+    try:
+        payload = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    model = payload.get("model") if isinstance(payload, dict) else None
+    return model if isinstance(model, str) else None
 
 
 def doubleshot_fires(when: str, prior_turns: int) -> bool:
@@ -159,10 +171,11 @@ def _returned_response_headers(response: httpx.Response) -> dict[str, str]:
     return {k: v for k, v in response.headers.items() if k.lower() not in HOP_BY_HOP}
 
 
-# REPORTED-ONLY (2026-09-05 decision): the proxy cannot know the upstream's real window —
-# a live session measured 8192 configured against a 16384 real server, all 200 the whole
-# way — so it never refuses or edits the forwarded body over budget. It only tells whoever
-# reads response headers that the local tracking already disagreed with what shipped.
+# REPORTED-ONLY (2026-09-05 decision): a live session once measured 8192 configured against
+# a 16384 real server, all 200 the whole way, because the tracked window was never checked
+# against the upstream (window.py now does, where /props exists) — so this never refuses or
+# edits the forwarded body over budget. It only tells whoever reads response headers that the
+# local tracking already disagreed with what shipped.
 BUDGET_HEADER = "X-HAI-Context-Over-Budget"
 
 
@@ -191,6 +204,7 @@ def create_app(
     ledger = Ledger(config.db_path)
     client = upstream_client or httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10.0))
     counter = TokenCounter(client, config.upstream)
+    window_probe = WindowProbe(client, config.upstream, config.window_tokens)
     slots = SlotClient(client, config.upstream, n_parallel=config.slot_parallel)
     # The proxy-wide privacy mode governs; `CloudUpstream.__init__` is where it refuses. The
     # cloud upstream is built only when there is a key, so a private box with no cloud
@@ -211,7 +225,12 @@ def create_app(
         return PlainTextResponse("ok")
 
     async def record(
-        key: str, role: str, content: str, section: str = HISTORY, provenance: str = LOCAL
+        key: str,
+        role: str,
+        content: str,
+        section: str = HISTORY,
+        provenance: str = LOCAL,
+        model: str | None = None,
     ) -> None:
         # Pre-prune: a retrieved (tool-output) turn is squeezed before it is counted or
         # stored, so the token budget it lands in is the preview's, not the raw output's.
@@ -223,8 +242,16 @@ def create_app(
             dedup_content = content
             content = squeeze(content, juice, floor=config.artifact_floor_bytes)
         tokens, source = await counter.count(content)
+        # Cached after the first call (or the first success, if the upstream was down);
+        # this is what makes every budget in policy.py a share of the real window.
+        window_tokens, window_source = await window_probe.window()
+        scroll.window_tokens = window_tokens
         scroll.append(
-            key, Turn(role, content, tokens, source, section, provenance, dedup_content)
+            key,
+            Turn(
+                role, content, tokens, source, section, provenance, dedup_content,
+                model, window_source,
+            ),
         )
 
     def turn_json(row) -> dict:
@@ -235,6 +262,8 @@ def create_app(
             "content": row["content"],
             "tokens": row["tokens"],
             "token_source": row["token_source"],
+            "model": row["model"],
+            "window_source": row["window_source"],
         }
 
     def compaction_json(row) -> dict:
@@ -519,7 +548,7 @@ def create_app(
         if response.status_code == 200:
             reply = assistant_reply(response.content, response.headers.get("content-type", ""))
             if reply:
-                await record(key, "assistant", reply)
+                await record(key, "assistant", reply, model=route.model)
         return JSONResponse(payload, status_code=response.status_code)
 
     async def proxy(request: Request) -> StreamingResponse | JSONResponse:
@@ -541,13 +570,15 @@ def create_app(
         messages = chat_messages(request, body)
         key = None
         tracked_tokens = None
+        model = None
         if messages is not None:
             key = session_key(request.headers, messages)
+            model = request_model(body)
             # Before this request's own turns are recorded, so "0" means this request is
             # the session's first turn (doubleshot_fires' first-turn policy).
             prior_turns = len(scroll.live_turns(key)) if doubleshot is not None else 0
             for turn in scroll.unrecorded(key, messages):
-                await record(key, turn.role, turn.content, turn.section, turn.provenance)
+                await record(key, turn.role, turn.content, turn.section, turn.provenance, model)
             # What we are about to forward, by our own count — the header below compares
             # this against the configured window, never against what the upstream actually has.
             tracked_tokens = scroll.live_tokens(key)
@@ -609,7 +640,7 @@ def create_app(
                 return Response(
                     first_body,
                     status_code=response.status_code,
-                    headers=_with_budget_header(headers, tracked_tokens, config.window_tokens),
+                    headers=_with_budget_header(headers, tracked_tokens, scroll.window_tokens),
                     media_type=response.headers.get("content-type"),
                 )
 
@@ -644,7 +675,7 @@ def create_app(
                 if key is not None and retry_response.status_code == 200:
                     reply = assistant_reply(retry_answer, headers.get("content-type", ""))
                     if reply:
-                        await record(key, "assistant", reply)
+                        await record(key, "assistant", reply, model=model)
                     before = scroll.active_compaction(key)
                     scroll.evict_to_budget(key)
                     after = scroll.active_compaction(key)
@@ -653,7 +684,7 @@ def create_app(
                 return Response(
                     retry_answer,
                     status_code=retry_response.status_code,
-                    headers=_with_budget_header(headers, tracked_tokens, config.window_tokens),
+                    headers=_with_budget_header(headers, tracked_tokens, scroll.window_tokens),
                     media_type=retry_response.headers.get("content-type"),
                 )
 
@@ -708,7 +739,7 @@ def create_app(
                 if key is not None and response.status_code == 200:
                     reply = assistant_reply(answer, response_headers.get("content-type", ""))
                     if reply:
-                        await record(key, "assistant", reply)
+                        await record(key, "assistant", reply, model=model)
                     before = scroll.active_compaction(key)
                     scroll.evict_to_budget(key)
                     after = scroll.active_compaction(key)
@@ -718,7 +749,7 @@ def create_app(
         return StreamingResponse(
             stream(),
             status_code=response.status_code,
-            headers=_with_budget_header(response_headers, tracked_tokens, config.window_tokens),
+            headers=_with_budget_header(response_headers, tracked_tokens, scroll.window_tokens),
             media_type=response.headers.get("content-type"),
         )
 
