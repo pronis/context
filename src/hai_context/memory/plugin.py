@@ -19,6 +19,7 @@ import os
 import shlex
 
 from hai_context.memory.anneal_backend import register
+from hai_context.memory.memoryfield import register_from_env
 
 DEFAULT_COMMAND = "anneal-memory serve --stdio"
 
@@ -35,3 +36,7 @@ def _client() -> object:
 
 
 register(_client(), operator=os.environ.get("HAI_ANNEAL_OPERATOR", "sdk"))
+# The memoryfield tier rides the same plugin import: one module to name in
+# `[plugins] modules`, one key each in MemoryRegistry. Silently skipped when
+# HAI_MEMORYFIELD_ROOT is unset, so an anneal-only deployment is unaffected.
+register_from_env()

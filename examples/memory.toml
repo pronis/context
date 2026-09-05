@@ -49,3 +49,28 @@ context_from_memory = false
 #
 #   HAI_ANNEAL_MCP_COMMAND="anneal-memory serve --stdio"
 #   HAI_ANNEAL_OPERATOR="dream"        # default "sdk" if unset
+
+# ---------------------------------------------------------------------------
+# The fourth tier: memoryfield (calpaterson.com/memoryfields.html) — semantic
+# recall over the memory the AGENT wrote, which anneal's keyword retrieval does
+# not give and KnowledgeStore's connector index must not hold. Pages are
+# Markdown with YAML frontmatter under <root>/pages, ~8 KB apiece; the vector
+# index beside them (<root>/index.sqlite3) is disposable and rebuilt from the
+# pages, so this tier adds no database to back up.
+#
+# Registered by the same plugin module above, under its own key
+# ("memoryfield") — never default_backend, for the same reason as anneal.
+# Unset HAI_MEMORYFIELD_ROOT and the tier simply does not register:
+#
+#   HAI_MEMORYFIELD_ROOT="$HOME/.hai/memoryfield"
+#   HAI_MEMORYFIELD_EMBED_MODEL="nomic-embed-text"   # default
+#   HAI_OLLAMA_URL="http://127.0.0.1:11434"          # default
+#
+# Write boundary, enforced in code (src/hai_context/memory/memoryfield.py):
+# every write declares one of hai-os memory_policy's four provenance labels —
+# owner_decision, external_untrusted, tool_observed, model_inferred — and an
+# external_untrusted write is refused and staged as JSON under <root>/staged
+# for the owner, never written as a page. A memoryfield cannot tell a
+# legitimate page from an adversarial one, so connector output and message
+# exports stay in KnowledgeStore, which carries provenance and is never
+# injected wholesale.

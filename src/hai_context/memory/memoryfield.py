@@ -1,0 +1,544 @@
+"""Memoryfield: semantic recall over agent-written memory (Blueprint slot 4, fourth tier).
+
+The format is calpaterson.com/memoryfields.html — agent-written Markdown pages
+with YAML frontmatter, a soft cap near 8 KB a page, and a *disposable* vector
+index beside them. Recall is at most two steps: search the index, then read the
+hits. No graph walk, no extraction pipeline, and no fourth database to back up —
+the pages are the store, the index is derived and can be deleted at any time
+(`MemoryFieldIndex.drop`) and rebuilt from the pages alone.
+
+Registered under its own key, `"memoryfield"`, **never** as
+`tools.storage.default_backend`, for the same reason as `anneal_backend`: the
+`MemoryBackend` ABC is a document-chunk store, so as the default it would turn
+`jarvis memory index` output into agent memory pages.
+
+Who may write here is the load-bearing boundary, and it is enforced in
+`store()` rather than documented: a memoryfield cannot tell a legitimate page
+from an adversarial one (the article says so itself), so externally authored
+text — connector output, message exports, anything a stranger wrote — never
+becomes a page. It is refused and staged instead. Externally authored text has
+a home already: KnowledgeStore, which carries provenance columns and is never
+injected wholesale.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import math
+import os
+import re
+import sqlite3
+import unicodedata
+from array import array
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+
+log = logging.getLogger(__name__)
+
+#: Soft, not enforced: the article's page budget, the size above which a page
+#: should have been two pages. Crossing it is logged, never refused — a
+#: truncated memory is worse than a long one.
+PAGE_SOFT_CAP = 8192
+
+#: The four provenance labels of hai-os `memory/memory_policy.py` (task Memory
+#: W2), which owns the shared version. Mirrored here as plain values rather
+#: than imported: hai-os is a separate repo, and lanes integrate over the
+#: contract at runtime, never over imports across lane directories (RULES.md).
+#: Keep the strings identical to W2's `Provenance` — they cross the wire.
+
+
+class Provenance(StrEnum):
+    OWNER_DECISION = "owner_decision"
+    EXTERNAL_UNTRUSTED = "external_untrusted"
+    TOOL_OBSERVED = "tool_observed"
+    MODEL_INFERRED = "model_inferred"
+
+
+#: This tier is agent-written or owner-written only. W2's policy refuses
+#: `external_untrusted` for instruction-grade targets; here the refusal is
+#: wider, covering every page, because a page is read back verbatim into a
+#: prompt and nothing downstream can re-establish who wrote it.
+REFUSED_PROVENANCE = frozenset({Provenance.EXTERNAL_UNTRUSTED})
+
+#: A write that declares nothing is treated as the model's own inference — the
+#: weakest label an agent write can honestly carry, never the owner's.
+DEFAULT_PROVENANCE = Provenance.MODEL_INFERRED
+
+#: `embed(texts) -> one vector per text`. Ollama's `nomic-embed-text` in a
+#: deployment (see `ollama_embedder`), a stand-in in tests.
+Embedder = Callable[[Sequence[str]], list[list[float]]]
+
+
+class ExternalWriteRefused(Exception):
+    """Raised after the write has been staged instead of becoming a page."""
+
+    def __init__(self, staged: StagedWrite) -> None:
+        super().__init__(staged.reason)
+        self.staged = staged
+
+
+@dataclass(frozen=True)
+class StagedWrite:
+    """A refused write, parked as JSON for the owner. Never a page, never indexed."""
+
+    content: str
+    provenance: str
+    reason: str
+    source: str
+    metadata: dict[str, Any]
+    staged_at: str
+    path: Path | None = None
+
+
+@dataclass(frozen=True)
+class Page:
+    """One memoryfield page: frontmatter plus the body the agent wrote."""
+
+    page_id: str
+    frontmatter: dict[str, Any]
+    body: str
+    path: Path | None = None
+
+    def render(self) -> str:
+        return f"---\n{_dump_frontmatter(self.frontmatter)}---\n\n{self.body.strip()}\n"
+
+
+def _slug(text: str, limit: int = 48) -> str:
+    ascii_text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
+    slug = re.sub(r"[^a-z0-9]+", "-", ascii_text.lower()).strip("-")
+    return slug[:limit].strip("-") or "page"
+
+
+def _dump_frontmatter(data: dict[str, Any]) -> str:
+    """Emit the flat scalar/list-of-scalars YAML subset a page needs.
+
+    Deliberately not a YAML library: pages carry a handful of known keys, and
+    the parser below reads back exactly what this writes. Anything richer
+    belongs in the body.
+    """
+    lines = []
+    for key, value in data.items():
+        if isinstance(value, (list, tuple)):
+            items = ", ".join(json.dumps(str(item)) for item in value)
+            lines.append(f"{key}: [{items}]")
+        else:
+            lines.append(f"{key}: {json.dumps(str(value))}")
+    return "".join(line + "\n" for line in lines)
+
+
+def _parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
+    """Split a page into (frontmatter, body). A page without frontmatter is all body."""
+    if not text.startswith("---\n"):
+        return {}, text.strip()
+    _, _, rest = text.partition("---\n")
+    block, sep, body = rest.partition("\n---")
+    if not sep:
+        return {}, text.strip()
+    data: dict[str, Any] = {}
+    for line in block.splitlines():
+        key, colon, raw = line.partition(":")
+        if not colon:
+            continue
+        raw = raw.strip()
+        if raw.startswith("[") and raw.endswith("]"):
+            inner = raw[1:-1].strip()
+            parts = [_scalar(part.strip()) for part in inner.split(",")] if inner else []
+            data[key.strip()] = parts
+        else:
+            data[key.strip()] = _scalar(raw)
+    return data, body.lstrip("\n").strip()
+
+
+def _scalar(raw: str) -> str:
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError:
+        return raw
+    return value if isinstance(value, str) else raw
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+INDEX_SCHEMA = """
+CREATE TABLE IF NOT EXISTS pages (
+    page_id   TEXT PRIMARY KEY,
+    path      TEXT NOT NULL,
+    dim       INTEGER NOT NULL,
+    embedding BLOB NOT NULL
+);
+"""
+
+
+class MemoryFieldIndex:
+    """The disposable half: one SQLite file of page vectors, rebuildable from the pages.
+
+    Brute-force cosine, like OpenJarvis's own KnowledgeStore — fine at the size
+    an agent's own memory reaches, and it keeps the index a single file with no
+    extension to load. Deleting the file loses nothing.
+    """
+
+    def __init__(self, path: Path, embed: Embedder) -> None:
+        self.path = path
+        self._embed = embed
+        if str(path) != ":memory:":
+            path.parent.mkdir(parents=True, exist_ok=True)
+        self._db = sqlite3.connect(path, check_same_thread=False)
+        self._db.executescript(INDEX_SCHEMA)
+        self._db.commit()
+
+    def close(self) -> None:
+        self._db.close()
+
+    def drop(self) -> None:
+        """Forget everything indexed. The pages on disk are untouched."""
+        self._db.execute("DELETE FROM pages")
+        self._db.commit()
+
+    def add(self, page_id: str, path: Path, text: str) -> None:
+        [vector] = self._embed([text])
+        self._db.execute(
+            "INSERT OR REPLACE INTO pages (page_id, path, dim, embedding) VALUES (?, ?, ?, ?)",
+            (page_id, str(path), len(vector), array("f", vector).tobytes()),
+        )
+        self._db.commit()
+
+    def remove(self, page_id: str) -> bool:
+        cur = self._db.execute("DELETE FROM pages WHERE page_id = ?", (page_id,))
+        self._db.commit()
+        return cur.rowcount > 0
+
+    def rebuild(self, pages: Iterable[tuple[str, Path, str]]) -> int:
+        pages = list(pages)
+        self.drop()
+        if not pages:
+            return 0
+        vectors = self._embed([text for _, _, text in pages])
+        self._db.executemany(
+            "INSERT OR REPLACE INTO pages (page_id, path, dim, embedding) VALUES (?, ?, ?, ?)",
+            [
+                (page_id, str(path), len(vector), array("f", vector).tobytes())
+                for (page_id, path, _), vector in zip(pages, vectors, strict=True)
+            ],
+        )
+        self._db.commit()
+        return len(pages)
+
+    def search(self, query: str, top_k: int) -> list[tuple[str, Path, float]]:
+        [vector] = self._embed([query])
+        norm = math.sqrt(sum(value * value for value in vector)) or 1.0
+        hits = []
+        for page_id, path, blob in self._db.execute("SELECT page_id, path, embedding FROM pages"):
+            stored = array("f")
+            stored.frombytes(blob)
+            if len(stored) != len(vector):
+                continue
+            stored_norm = math.sqrt(sum(value * value for value in stored)) or 1.0
+            score = sum(a * b for a, b in zip(vector, stored, strict=True)) / (norm * stored_norm)
+            hits.append((page_id, Path(path), score))
+        hits.sort(key=lambda hit: hit[2], reverse=True)
+        return hits[:top_k]
+
+
+@dataclass
+class MemoryField:
+    """Pages on disk plus their index — the tier itself, usable without OpenJarvis."""
+
+    root: Path
+    embed: Embedder
+    #: Where a refused write goes. Written as JSON beside the pages, never as
+    #: a page: it must not be indexed and must not read back as memory.
+    staged_dir: Path | None = None
+    index: MemoryFieldIndex = field(init=False)
+    staged: list[StagedWrite] = field(default_factory=list, init=False)
+
+    def __post_init__(self) -> None:
+        self.root = Path(self.root)
+        self.pages_dir = self.root / "pages"
+        self.pages_dir.mkdir(parents=True, exist_ok=True)
+        self.staged_dir = Path(self.staged_dir) if self.staged_dir else self.root / "staged"
+        self.index = MemoryFieldIndex(self.root / "index.sqlite3", self.embed)
+
+    def close(self) -> None:
+        self.index.close()
+
+    def page_path(self, page_id: str) -> Path:
+        return self.pages_dir / f"{page_id}.md"
+
+    def read(self, page_id: str) -> Page | None:
+        path = self.page_path(page_id)
+        if not path.exists():
+            return None
+        frontmatter, body = _parse_frontmatter(path.read_text())
+        return Page(page_id=page_id, frontmatter=frontmatter, body=body, path=path)
+
+    def page_ids(self) -> list[str]:
+        return sorted(path.stem for path in self.pages_dir.glob("*.md"))
+
+    def write(
+        self,
+        content: str,
+        *,
+        provenance: Provenance | str = DEFAULT_PROVENANCE,
+        source: str = "",
+        metadata: dict[str, Any] | None = None,
+    ) -> Page:
+        """Write one page, or stage the write and raise when its provenance forbids one."""
+        metadata = dict(metadata or {})
+        label = _provenance(provenance)
+        if label in REFUSED_PROVENANCE:
+            raise ExternalWriteRefused(
+                self.stage(
+                    content,
+                    label,
+                    f"{label.value} text is never a memoryfield page — a page cannot be told "
+                    "apart from an adversarial one once written; staged for the owner instead",
+                    source=source,
+                    metadata=metadata,
+                )
+            )
+
+        title = str(metadata.pop("title", "")) or content.strip().splitlines()[0][:80]
+        page_id = f"{_slug(title)}-{hashlib.sha256(content.encode()).hexdigest()[:8]}"
+        frontmatter: dict[str, Any] = {
+            "title": title,
+            "provenance": label.value,
+            "written_at": _now(),
+        }
+        if source:
+            frontmatter["source"] = source
+        frontmatter.update(metadata)
+        page = Page(page_id, frontmatter, content, self.page_path(page_id))
+        rendered = page.render()
+        if len(rendered.encode()) > PAGE_SOFT_CAP:
+            log.warning(
+                "memoryfield page %s is %d bytes, over the %d-byte soft cap — split it",
+                page_id,
+                len(rendered.encode()),
+                PAGE_SOFT_CAP,
+            )
+        page.path.write_text(rendered)
+        self.index.add(page_id, page.path, f"{title}\n\n{content}")
+        return page
+
+    def stage(
+        self,
+        content: str,
+        provenance: Provenance,
+        reason: str,
+        *,
+        source: str = "",
+        metadata: dict[str, Any] | None = None,
+    ) -> StagedWrite:
+        staged_at = _now()
+        self.staged_dir.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha256(content.encode()).hexdigest()[:8]
+        path = self.staged_dir / f"{staged_at.replace(':', '')}-{digest}.json"
+        staged = StagedWrite(
+            content=content,
+            provenance=provenance.value,
+            reason=reason,
+            source=source,
+            metadata=dict(metadata or {}),
+            staged_at=staged_at,
+            path=path,
+        )
+        path.write_text(
+            json.dumps(
+                {
+                    "content": staged.content,
+                    "provenance": staged.provenance,
+                    "reason": staged.reason,
+                    "source": staged.source,
+                    "metadata": staged.metadata,
+                    "staged_at": staged.staged_at,
+                },
+                indent=2,
+            )
+            + "\n"
+        )
+        self.staged.append(staged)
+        return staged
+
+    def search(self, query: str, top_k: int = 5) -> list[tuple[Page, float]]:
+        hits = []
+        for page_id, _, score in self.index.search(query, top_k):
+            page = self.read(page_id)
+            if page is not None:
+                hits.append((page, score))
+        return hits
+
+    def delete(self, page_id: str) -> bool:
+        path = self.page_path(page_id)
+        existed = path.exists()
+        path.unlink(missing_ok=True)
+        self.index.remove(page_id)
+        return existed
+
+    def reindex(self) -> int:
+        """Rebuild the index from the pages — the recovery path when it is thrown away."""
+        pages = []
+        for page_id in self.page_ids():
+            page = self.read(page_id)
+            if page is not None:
+                title = str(page.frontmatter.get("title", ""))
+                pages.append((page_id, page.path, f"{title}\n\n{page.body}"))
+        return self.index.rebuild(pages)
+
+
+def _provenance(value: Provenance | str) -> Provenance:
+    if isinstance(value, Provenance):
+        return value
+    try:
+        return Provenance(value)
+    except ValueError:
+        raise ValueError(
+            f"unknown provenance {value!r}; hai-os memory_policy defines "
+            f"{', '.join(p.value for p in Provenance)}"
+        ) from None
+
+
+def ollama_embedder(
+    *,
+    model: str = "nomic-embed-text",
+    url: str = "http://127.0.0.1:11434",
+    timeout: float = 30.0,
+) -> Embedder:
+    """The deployment embedder: the same local model KnowledgeStore already uses."""
+
+    def embed(texts: Sequence[str]) -> list[list[float]]:
+        import httpx
+
+        with httpx.Client(base_url=url, timeout=timeout) as client:
+            response = client.post("/api/embed", json={"model": model, "input": list(texts)})
+            response.raise_for_status()
+            return response.json()["embeddings"]
+
+    return embed
+
+
+def build_backend_class() -> type:
+    """Build `MemoryFieldBackend`, importing OpenJarvis's ABC lazily."""
+    from openjarvis.tools.storage._stubs import MemoryBackend, RetrievalResult
+
+    class MemoryFieldBackend(MemoryBackend):
+        """Routes the `MemoryBackend` ABC to a memoryfield.
+
+        `store` refuses `external_untrusted` writes and stages them; `clear` is
+        unsupported, because the generic document-chunk contract must not be
+        able to wipe the agent's own memory. Throwing away the *index* is free
+        and is what `MemoryFieldIndex.drop` is for.
+        """
+
+        backend_id = "memoryfield"
+
+        def __init__(self, memoryfield: MemoryField) -> None:
+            self.memoryfield = memoryfield
+
+        def store(
+            self,
+            content: str,
+            *,
+            source: str = "",
+            metadata: dict[str, Any] | None = None,
+        ) -> str:
+            metadata = dict(metadata or {})
+            provenance = metadata.pop("provenance", DEFAULT_PROVENANCE)
+            page = self.memoryfield.write(
+                content, provenance=provenance, source=source, metadata=metadata
+            )
+            return page.page_id
+
+        def retrieve(
+            self,
+            query: str,
+            *,
+            top_k: int = 5,
+            **kwargs: Any,
+        ) -> list[RetrievalResult]:
+            return [
+                RetrievalResult(
+                    content=page.body,
+                    score=score,
+                    source=str(page.frontmatter.get("source", "") or f"memoryfield:{page.page_id}"),
+                    metadata=dict(page.frontmatter),
+                )
+                for page, score in self.memoryfield.search(query, top_k)
+            ]
+
+        def delete(self, doc_id: str) -> bool:
+            return self.memoryfield.delete(doc_id)
+
+        def clear(self) -> None:
+            raise NotImplementedError(
+                "memoryfield pages are the agent's own memory; the document-chunk contract "
+                "never wipes them — drop the index instead"
+            )
+
+    return MemoryFieldBackend
+
+
+def register(memoryfield: MemoryField) -> None:
+    """Register the memoryfield under the fixed key `"memoryfield"`.
+
+    The key is not a parameter, and `tools.storage.default_backend` is never
+    touched: a document-chunk indexer pointed here would fill the tier with
+    text no agent wrote, which is the one thing it must not hold.
+    """
+    from openjarvis.core.registry import MemoryRegistry
+
+    if MemoryRegistry.contains("memoryfield"):
+        return
+    backend_cls = build_backend_class()
+    MemoryRegistry.register_value("memoryfield", lambda **_: backend_cls(memoryfield))
+
+
+def open_field(root: Path | str, embed: Embedder | None = None) -> MemoryField:
+    return MemoryField(Path(root), embed or ollama_embedder())
+
+
+def register_from_env() -> MemoryField | None:
+    """Register the tier when `HAI_MEMORYFIELD_ROOT` names one; a no-op when it does not.
+
+    A deployment that has not chosen where its pages live gets no backend,
+    rather than a default directory nobody asked for. Nothing is embedded
+    here: the Ollama call happens on the first write or search.
+    """
+    root = os.environ.get("HAI_MEMORYFIELD_ROOT")
+    if not root:
+        return None
+    memoryfield = open_field(
+        root,
+        ollama_embedder(
+            model=os.environ.get("HAI_MEMORYFIELD_EMBED_MODEL", "nomic-embed-text"),
+            url=os.environ.get("HAI_OLLAMA_URL", "http://127.0.0.1:11434"),
+        ),
+    )
+    register(memoryfield)
+    return memoryfield
+
+
+__all__ = [
+    "DEFAULT_PROVENANCE",
+    "PAGE_SOFT_CAP",
+    "REFUSED_PROVENANCE",
+    "Embedder",
+    "ExternalWriteRefused",
+    "MemoryField",
+    "MemoryFieldIndex",
+    "Page",
+    "Provenance",
+    "StagedWrite",
+    "build_backend_class",
+    "ollama_embedder",
+    "open_field",
+    "register",
+    "register_from_env",
+]
