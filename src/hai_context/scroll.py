@@ -5,6 +5,10 @@ numbers as evicted and leaves one headline in its place. The rows stay where the
 so `span_turns` gives the span back byte for byte. Which turns may go, in what order,
 and when loose headlines fold into one compaction marker is the policy table's call
 (`policy.POLICY`); a compaction keeps every span and turn under it and restores in one call.
+
+An optional `Refiner` (refine.py) may supply that headline's text instead of the mechanical
+`headline_for`; either way the rows it describes are untouched and `span_turns` still hands
+them back verbatim. See refine.py for what that seam is and is not for.
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ from pathlib import Path
 
 from hai_context.egress import LOCAL, excluded, provenance_of
 from hai_context.policy import HISTORY, POLICY, Policy, section_of
+from hai_context.refine import Refiner
 
 DEFAULT_WINDOW_TOKENS = 8192
 EVICT_AT = POLICY.evict_at
@@ -163,9 +168,14 @@ class ScrollStore:
         path: Path,
         window_tokens: int = DEFAULT_WINDOW_TOKENS,
         policy: Policy = POLICY,
+        refiner: Refiner | None = None,
     ) -> None:
         self.window_tokens = window_tokens
         self.policy = policy
+        # None (the default) reproduces today's behaviour byte for byte: the headline
+        # stays exactly `headline_for(rows)`. See refine.py for what setting this changes
+        # and, just as deliberately, what it does not.
+        self.refiner = refiner
         if str(path) != ":memory:":
             path.parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(path, check_same_thread=False)
@@ -368,6 +378,7 @@ class ScrollStore:
         return span_id
 
     def _cut_span(self, session_key: str, rows: list[sqlite3.Row]) -> int:
+        headline = headline_for(rows) if self.refiner is None else self.refiner.refine(rows)
         cursor = self._db.execute(
             "INSERT INTO spans (session_key, first_seq, last_seq, tokens, headline, evicted_at)"
             " VALUES (?, ?, ?, ?, ?, ?)",
@@ -376,7 +387,7 @@ class ScrollStore:
                 rows[0]["seq"],
                 rows[-1]["seq"],
                 sum(row["tokens"] for row in rows),
-                headline_for(rows),
+                headline,
                 _now(),
             ),
         )
