@@ -53,7 +53,7 @@ async def test_the_descriptor_is_on_the_ledger_before_the_upstream_is_called(
     assert at_send, "the cloud upstream was never called"
     (row,) = at_send[0]
     assert row["service"] == "openrouter.ai"
-    assert row["model_requested"] == "anthropic/claude-opus-4.1"
+    assert row["model_requested"] == "deepseek/deepseek-v4-flash"
     assert row["model_selection"] == "pinned"
     assert row["reason"] == "3 tool failures"
     assert row["risk"] == "medium"
@@ -185,7 +185,7 @@ async def test_the_model_that_answered_is_recorded_and_matched(client, app):
     await escalated(client)
 
     (row,) = app.state.ledger.egress_entries()
-    assert row["model_answered"] == "anthropic/claude-opus-4.1"
+    assert row["model_answered"] == "deepseek/deepseek-v4-flash"
     assert row["model_match"] == MATCH
 
 
@@ -218,7 +218,7 @@ async def test_the_ledger_endpoint_carries_the_descriptors_for_the_cockpit(clien
 
     assert body["local_only"] is False
     (row,) = body["egress"]
-    assert row["model_requested"] == "anthropic/claude-opus-4.1"
+    assert row["model_requested"] == "deepseek/deepseek-v4-flash"
 
 
 async def test_a_refused_call_never_gets_a_descriptor(client, app):
@@ -232,7 +232,7 @@ async def test_a_refused_call_never_gets_a_descriptor(client, app):
 def test_describe_needs_no_proxy_to_be_read(tmp_path):
     descriptor = describe(
         service="openrouter.ai",
-        model_requested="anthropic/claude-opus-4.1",
+        model_requested="deepseek/deepseek-v4-flash",
         auto=False,
         turns=[{"section": "identity", "provenance": "local"}],
         reason="unstated",
