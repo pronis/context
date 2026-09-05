@@ -95,6 +95,7 @@ class CloudCall:
 class Caps:
     per_day_usd: float
     per_task_usd: float
+    per_month_usd: float
 
 
 class Ledger:
@@ -200,6 +201,9 @@ class Ledger:
     def spent_today(self) -> float:
         return self._sum("day = ?", (_now().date().isoformat(),))
 
+    def spent_this_month(self) -> float:
+        return self._sum("day LIKE ?", (_now().strftime("%Y-%m") + "-%",))
+
     def spent_on_task(self, task: str) -> float:
         return self._sum("task = ?", (task,))
 
@@ -220,6 +224,12 @@ class Ledger:
             return (
                 f"daily cloud budget exhausted: ${day:.4f} spent today, this call is worth"
                 f" ${estimate:.4f}, cap is ${caps.per_day_usd:.2f}"
+            )
+        month = self.spent_this_month()
+        if month + estimate > caps.per_month_usd:
+            return (
+                f"monthly cloud budget exhausted: ${month:.4f} spent this month, this call is"
+                f" worth ${estimate:.4f}, cap is ${caps.per_month_usd:.2f}"
             )
         on_task = self.spent_on_task(task)
         if on_task + estimate > caps.per_task_usd:

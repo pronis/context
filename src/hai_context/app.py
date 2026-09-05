@@ -148,7 +148,7 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
     # configured has nothing to refuse and boots.
     cloud_config = replace(config.cloud, privacy=config.privacy)
     cloud = CloudUpstream(client, cloud_config) if cloud_config.configured else None
-    caps = Caps(config.cloud.per_day_usd, config.cloud.per_task_usd)
+    caps = Caps(config.cloud.per_day_usd, config.cloud.per_task_usd, config.cloud.per_month_usd)
     events = EventHub()
 
     async def health(_: Request) -> PlainTextResponse:
@@ -287,8 +287,13 @@ def create_app(config: Config, upstream_client: httpx.AsyncClient | None = None)
             return _error(401, "shared local token missing or wrong", "invalid_api_key")
         return JSONResponse(
             {
-                "caps": {"per_day_usd": caps.per_day_usd, "per_task_usd": caps.per_task_usd},
+                "caps": {
+                    "per_day_usd": caps.per_day_usd,
+                    "per_task_usd": caps.per_task_usd,
+                    "per_month_usd": caps.per_month_usd,
+                },
                 "spent_today_usd": ledger.spent_today(),
+                "spent_this_month_usd": ledger.spent_this_month(),
                 "configured": config.cloud.configured,
                 "allow_auto": config.cloud.allow_auto,
                 "routes": [

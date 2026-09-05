@@ -31,8 +31,10 @@ AUTO_MODEL = "openrouter/auto"
 DEFAULT_CREDENTIAL = "openrouter"
 # Preflight budget arithmetic needs an answer length before there is one.
 RESERVED_COMPLETION_TOKENS = 1024
-DEFAULT_PER_DAY_USD = 2.0
-DEFAULT_PER_TASK_USD = 0.50
+DEFAULT_PER_DAY_USD = 5.0
+DEFAULT_PER_TASK_USD = 1.0
+# The real ceiling for now; day/task are throttles under it.
+DEFAULT_PER_MONTH_USD = 50.0
 
 
 @dataclass(frozen=True)
@@ -88,6 +90,7 @@ class CloudConfig:
     allow_auto: bool = False
     per_day_usd: float = DEFAULT_PER_DAY_USD
     per_task_usd: float = DEFAULT_PER_TASK_USD
+    per_month_usd: float = DEFAULT_PER_MONTH_USD
     privacy: Privacy = Privacy()
 
     @property
@@ -126,6 +129,7 @@ class CloudConfig:
             allow_auto=env.get("HAI_CLOUD_ALLOW_AUTO", "") == "1",
             per_day_usd=float(env.get("HAI_CLOUD_DAY_USD", DEFAULT_PER_DAY_USD)),
             per_task_usd=float(env.get("HAI_CLOUD_TASK_USD", DEFAULT_PER_TASK_USD)),
+            per_month_usd=float(env.get("HAI_CLOUD_MONTH_USD", DEFAULT_PER_MONTH_USD)),
             privacy=Privacy.from_env(env),
         )
 
