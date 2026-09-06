@@ -18,20 +18,27 @@ def estimate(text: str) -> int:
 
 
 class TokenCounter:
-    """Asks `POST {upstream}/tokenize` once; if that upstream has no tokenizer, stops asking."""
+    """Asks `POST {upstream}/tokenize`.
+
+    A 404 means this upstream has no tokenizer at all (ollama) — it stops asking and
+    keeps falling back to the estimate. Any other failure (upstream down, bad JSON) is
+    not cached, so the next call tries again — the momentary hiccup a live session
+    actually hit should not mislabel every turn afterward as an estimate.
+    """
 
     def __init__(self, client: httpx.AsyncClient, upstream: str) -> None:
         self._client = client
         self._upstream = upstream
         self.available: bool | None = None
+        self._absent = False
 
     async def count(self, text: str) -> tuple[int, str]:
-        if self.available is not False:
+        if not self._absent:
             tokens = await self._upstream_count(text)
             if tokens is not None:
                 self.available = True
                 return tokens, UPSTREAM
-            self.available = False
+        self.available = False
         return estimate(text), ESTIMATE
 
     async def _upstream_count(self, text: str) -> int | None:
@@ -40,6 +47,9 @@ class TokenCounter:
                 f"{self._upstream}/tokenize", json={"content": text}
             )
         except httpx.HTTPError:
+            return None
+        if response.status_code == 404:
+            self._absent = True
             return None
         if response.status_code != 200:
             return None

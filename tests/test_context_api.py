@@ -109,6 +109,20 @@ async def test_the_upstream_tokenizer_is_used_when_it_has_one(client, upstream, 
     assert (first["token_source"], first["tokens"]) == ("upstream", 3)
 
 
+async def test_a_dropped_tokenize_call_is_retried_not_latched_off(client, upstream, app):
+    """A connection drop on the first /tokenize call must not read like the 404 that means
+    'this upstream has no tokenizer' — it should not stop the counter from asking again."""
+    upstream.tokenizer = True
+    upstream.tokenize_error = httpx.ConnectError("dropped")
+
+    await client.post(CHAT, json=payload("one"), headers=AUTH)
+
+    turns = app.state.scroll.turns("chat-1")
+    assert turns[0]["token_source"] == "estimate"
+    assert turns[1]["token_source"] == "upstream"
+    assert len(upstream.tokenize_requests) == 2
+
+
 async def test_a_session_without_a_header_is_keyed_by_its_opening(client, app):
     await client.post(CHAT, json=payload("hello there"), headers={"x-hai-token": TOKEN})
 

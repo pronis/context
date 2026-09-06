@@ -30,6 +30,9 @@ class FakeUpstream(httpx.AsyncBaseTransport):
         # llama-server has /tokenize; ollama and the cloud do not, so it is off by default.
         self.tokenizer = False
         self.tokenize_requests: list[httpx.Request] = []
+        # Raised on the next /tokenize call only, then cleared — a dropped connection on
+        # a single request, not a permanently missing tokenizer (that's `tokenizer = False`).
+        self.tokenize_error: Exception | None = None
         # llama-server has /props with the real n_ctx; ollama and the cloud do not, so
         # None (404, like /tokenize's off-by-default) is the default here too.
         self.props: dict | None = None
@@ -70,6 +73,9 @@ class FakeUpstream(httpx.AsyncBaseTransport):
             return httpx.Response(self.cloud_status, json=payload)
         if request.url.path == "/tokenize":
             self.tokenize_requests.append(request)
+            if self.tokenize_error is not None:
+                error, self.tokenize_error = self.tokenize_error, None
+                raise error
             if not self.tokenizer:
                 return httpx.Response(404, json={"error": "not found"})
             text = json.loads(request.content)["content"]
