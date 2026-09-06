@@ -2,10 +2,31 @@
 
 from __future__ import annotations
 
-from hai_context.refine import StubRefiner
+import pytest
+
+from hai_context.cloud import CloudConfig
+from hai_context.egress import LocalOnlyError, Privacy
+from hai_context.refine import CloudRefiner, StubRefiner
 from hai_context.scroll import ScrollStore, Turn, headline_for
 
 SESSION = "s1"
+
+
+def test_privacy_mode_refuses_to_construct_a_cloud_refiner():
+    """Same rule as CloudUpstream (cloud.py): privacy mode refuses at construction, never
+    merely at call time, so a private box fails at boot rather than at the first refine."""
+    config = CloudConfig(api_key="sk-or-v1-fake", privacy=Privacy(local_only=True))
+
+    with pytest.raises(LocalOnlyError):
+        CloudRefiner(config)
+
+
+def test_privacy_mode_exempting_the_service_still_constructs():
+    config = CloudConfig(
+        api_key="sk-or-v1-fake", privacy=Privacy(local_only=True, exempt=("openrouter.ai",))
+    )
+
+    CloudRefiner(config)
 
 
 def fill(scroll: ScrollStore, count: int, tokens: int = 100) -> None:

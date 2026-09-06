@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
@@ -15,7 +16,7 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response, Strea
 from starlette.routing import Route
 
 from hai_context.auth import CREDENTIAL_HEADERS, is_authorized, redact
-from hai_context.cloud import RESERVED_COMPLETION_TOKENS, CloudUpstream, usage_of
+from hai_context.cloud import RESERVED_COMPLETION_TOKENS, CloudConfig, CloudUpstream, usage_of
 from hai_context.concepts import SOURCES as CONCEPT_SOURCES
 from hai_context.concepts import compose_concepts
 from hai_context.concepts import summarize as summarize_concepts
@@ -31,7 +32,9 @@ from hai_context.egress import (
     CLOUD_EXCLUDED_PROVENANCE,
     LOCAL,
     describe,
+    excluded,
     is_local,
+    provenance_of,
     redact_secrets,
     service_of,
 )
@@ -118,22 +121,84 @@ def doubleshot_fires(when: str, prior_turns: int) -> bool:
     return False
 
 
-def refine_outgoing_prompt(payload: dict, refiner: Refiner) -> bool:
+# The double shot has no purpose header of its own (it is not an escalation the caller
+# asked for by name); it always spends against the same pinned "cheap" route CloudRefiner
+# defaults to, so the cap check below prices it the way it will actually be billed.
+DOUBLESHOT_PURPOSE = "cheap"
+DOUBLESHOT_REASON = "doubleshot"
+
+
+async def refine_outgoing_prompt(
+    payload: dict,
+    refiner: Refiner,
+    cloud_config: CloudConfig,
+    ledger: Ledger,
+    caps: Caps,
+    key: str,
+    task: str,
+) -> bool:
     """Replaces the latest user message of an outgoing request with the refiner's
     condensation of it — a "double shot" on what the model is about to read, distinct
-    from refine.py's eviction-headline seam. Returns whether it changed anything."""
+    from refine.py's eviction-headline seam. This is a cloud call like any escalation, so
+    it goes through the same egress fence: the provenance filter, secret redaction, the
+    spend cap, and one ledger row per attempt (RULES, "one escalation contract" — no lane
+    invents its own accounting). Returns whether it changed anything."""
     messages = payload.get("messages")
     if not isinstance(messages, list):
         return False
-    for message in reversed(messages):
-        if isinstance(message, dict) and message.get("role") == "user":
-            content = message_text(message)
-            if not content:
-                return False
-            row = {"role": "user", "content": content, "tokens": estimate(content)}
-            message["content"] = refiner.refine([row])
-            return True
-    return False
+    message = next(
+        (m for m in reversed(messages) if isinstance(m, dict) and m.get("role") == "user"), None
+    )
+    if message is None:
+        return False
+    content = message_text(message)
+    if not content:
+        return False
+    if excluded(provenance_of(message), CLOUD_EXCLUDED_PROVENANCE):
+        return False
+    content, redactions = redact_secrets(content)
+    route = cloud_config.route_for(getattr(refiner, "purpose", DOUBLESHOT_PURPOSE))
+    if route is None:
+        return False
+    prompt_tokens = estimate(content)
+
+    def entry(status: str, **fields) -> CloudCall:
+        return CloudCall(
+            session_key=key,
+            task=task,
+            purpose=route.purpose,
+            model=route.model,
+            reason=DOUBLESHOT_REASON,
+            status=status,
+            redactions=redactions,
+            **fields,
+        )
+
+    stop = ledger.over_cap(caps, task, route.cost(prompt_tokens, RESERVED_COMPLETION_TOKENS))
+    if stop is not None:
+        ledger.record(entry(BLOCKED, prompt_tokens=prompt_tokens, detail=stop))
+        return False
+    row = {"role": "user", "content": content, "tokens": prompt_tokens}
+    try:
+        # refiner.refine (CloudRefiner) is a synchronous httpx.Client call; run it off
+        # the event loop so one double shot cannot stall every concurrent stream on the
+        # port for the length of the round trip.
+        refined = await asyncio.to_thread(refiner.refine, [row])
+    except Exception as exc:
+        ledger.record(
+            entry(FAILED, prompt_tokens=prompt_tokens, detail=f"{type(exc).__name__}: {exc}")
+        )
+        return False
+    ledger.record(
+        entry(
+            SENT,
+            prompt_tokens=prompt_tokens,
+            cost_usd=route.cost(prompt_tokens, RESERVED_COMPLETION_TOKENS),
+            cost_source=ESTIMATE,
+        )
+    )
+    message["content"] = refined
+    return True
 
 
 def assistant_reply(body: bytes, content_type: str) -> str:
@@ -627,8 +692,9 @@ def create_app(
             # config.instruction_tier) renders every caller-marked block at the tier this
             # request's model resolves to; progressive tool schemas (B2) send only matched
             # or already-used tools in full, the rest a name and one line; the double shot
-            # (opt-in, config.doubleshot_when) rewrites the outgoing user prompt. Only what
-            # is forwarded from here changes.
+            # (opt-in, config.doubleshot_when) rewrites the outgoing user prompt — through
+            # the same egress fence as an escalation, since it is one. Only what is
+            # forwarded from here changes.
             try:
                 payload = json.loads(body)
             except ValueError:
@@ -660,7 +726,15 @@ def create_app(
                 doubleshot is not None
                 and isinstance(payload, dict)
                 and doubleshot_fires(config.doubleshot_when, prior_turns)
-                and refine_outgoing_prompt(payload, doubleshot)
+                and await refine_outgoing_prompt(
+                    payload,
+                    doubleshot,
+                    cloud_config,
+                    ledger,
+                    caps,
+                    key,
+                    request.headers.get(TASK_HEADER, "").strip() or key,
+                )
             ):
                 payload_changed = True
             if payload_changed:

@@ -11,7 +11,10 @@ The same seam also refines an OUTGOING prompt before it leaves the box — squee
 window itself rather than only what falls off it (a "double shot"). That is built in app.py's
 `refine_outgoing_prompt`, called from `proxy()`: refining what the model actually reads changes
 caller intent, which eviction-headline condensation does not, so it has its own opt-in
-(`config.doubleshot_when`, off by default) distinct from this module's.
+(`config.doubleshot_when`, off by default) distinct from this module's. Because it is a cloud
+call like any escalation, `refine_outgoing_prompt` puts it through the same egress fence —
+provenance filter, redaction, spend cap, one ledger row per attempt — rather than a second
+copy of that accounting.
 """
 
 from __future__ import annotations
@@ -59,12 +62,17 @@ class CloudRefiner:
         purpose: str = "cheap",
         client: httpx.Client | None = None,
     ) -> None:
+        # Same rule as CloudUpstream (cloud.py): privacy mode refuses to construct, never
+        # merely to call, so a private box fails at boot rather than at the first refine.
+        config.privacy.refuse(
+            config.service, "the outgoing-prompt double shot (HAI_DOUBLESHOT_WHEN)"
+        )
         self._config = config
-        self._purpose = purpose
+        self.purpose = purpose
         self._client = client or httpx.Client()
 
     def refine(self, rows: list[sqlite3.Row]) -> str:
-        route = self._config.route_for(self._purpose)
+        route = self._config.route_for(self.purpose)
         if route is None:
             raise RuntimeError(f"no cloud route configured for purpose {self._purpose!r}")
         transcript = "\n".join(f"{row['role']}: {row['content']}" for row in rows)
