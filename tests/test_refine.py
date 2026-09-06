@@ -29,6 +29,14 @@ def test_privacy_mode_exempting_the_service_still_constructs():
     CloudRefiner(config)
 
 
+def test_refine_with_no_route_for_the_purpose_names_it_in_the_error():
+    config = CloudConfig(api_key="sk-or-v1-fake", routes=())
+    refiner = CloudRefiner(config, purpose="reason")
+
+    with pytest.raises(RuntimeError, match="reason"):
+        refiner.refine([])
+
+
 def fill(scroll: ScrollStore, count: int, tokens: int = 100) -> None:
     for i in range(1, count + 1):
         scroll.append(

@@ -74,7 +74,7 @@ class CloudRefiner:
     def refine(self, rows: list[sqlite3.Row]) -> str:
         route = self._config.route_for(self.purpose)
         if route is None:
-            raise RuntimeError(f"no cloud route configured for purpose {self._purpose!r}")
+            raise RuntimeError(f"no cloud route configured for purpose {self.purpose!r}")
         transcript = "\n".join(f"{row['role']}: {row['content']}" for row in rows)
         response = self._client.post(
             f"{self._config.base_url}/chat/completions",
