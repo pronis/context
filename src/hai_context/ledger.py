@@ -3,6 +3,20 @@
 One row per attempted escalation — sent or refused — carrying model, tokens, cost, and the
 reason R4 gave for leaving the box. The caps are read from the same rows: spend for today and
 spend for one task, both hard stops, checked before the request is built rather than after.
+Because the caps are enforced from these same rows (`spent_today`, `spent_this_month`,
+`spent_on_task`, `over_cap`), a deleted or edited row does not just hide a call — it hands
+back budget. `cloud_calls` rows are hash-chained (`prev_hash`, `row_hash`) so a targeted edit
+or deletion no longer passes `verify()` unnoticed.
+
+This is tamper-EVIDENCE, not tamper-proofing: anything that can write the sqlite file can
+recompute the whole chain from scratch. What the chain buys is that a quiet edit or deletion
+of one row — a component trimming its own spend — no longer passes silently; it does not
+defend against an attacker with the discipline to rewrite everything after the point they
+touch.
+
+`egress_events` is deliberately NOT chained: `resolve_egress` mutates a row after insert by
+design (the answering model arrives later), and chaining a row that is meant to change is how
+a verifier ends up crying wolf on every ordinary use.
 
 The second table holds the egress descriptors: one row written *before* each non-local
 request is sent, resolved afterwards with the model that actually answered. The two halves
@@ -12,6 +26,7 @@ the failure this mechanism exists to catch.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from dataclasses import dataclass
@@ -42,7 +57,9 @@ CREATE TABLE IF NOT EXISTS cloud_calls (
     cost_usd          REAL NOT NULL,
     cost_source       TEXT NOT NULL,
     redactions        INTEGER NOT NULL,
-    detail            TEXT
+    detail            TEXT,
+    prev_hash         TEXT,
+    row_hash          TEXT
 );
 CREATE INDEX IF NOT EXISTS cloud_calls_by_day ON cloud_calls (day);
 
@@ -73,6 +90,51 @@ UNREPORTED = "unreported"
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+# The fixed, documented field order the row hash is computed over. Changing this order
+# changes every future hash and breaks `verify()` against rows written before the change.
+_ROW_HASH_FIELDS = (
+    "at",
+    "day",
+    "session_key",
+    "task",
+    "purpose",
+    "model",
+    "reason",
+    "status",
+    "prompt_tokens",
+    "completion_tokens",
+    "cost_usd",
+    "cost_source",
+    "redactions",
+    "detail",
+)
+
+
+def _row_hash(prev_hash: str, values: tuple) -> str:
+    """sha256 over the previous row's hash followed by this row's own fields, in
+    `_ROW_HASH_FIELDS` order, NUL-separated so no field's text can bleed into the next."""
+    digest = hashlib.sha256()
+    digest.update(prev_hash.encode("utf-8"))
+    for value in values:
+        digest.update(b"\x00")
+        digest.update(str(value).encode("utf-8"))
+    return digest.hexdigest()
+
+
+@dataclass(frozen=True)
+class ChainStatus:
+    """The result of walking the `cloud_calls` hash chain once.
+
+    `tampered_id` is the id of the first row whose stored hash no longer matches what its
+    fields and the previous row's hash recompute to, or None when the chain is whole.
+    `unchained` counts rows written before this mechanism existed (NULL `row_hash`) — those
+    are old, not forged, so they are reported separately rather than folded into tampering.
+    """
+
+    tampered_id: int | None
+    unchained: int
 
 
 @dataclass(frozen=True)
@@ -106,36 +168,80 @@ class Ledger:
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(SCHEMA)
+        self._migrate_row_hash_columns()
         self._db.commit()
+
+    def _migrate_row_hash_columns(self) -> None:
+        """A database created before the hash chain existed has `cloud_calls` without
+        `prev_hash`/`row_hash`. Add them in place so it keeps opening and its old rows are
+        read back as unchained (see `ChainStatus`), not as tampered."""
+        columns = {row["name"] for row in self._db.execute("PRAGMA table_info(cloud_calls)")}
+        if "prev_hash" not in columns:
+            self._db.execute("ALTER TABLE cloud_calls ADD COLUMN prev_hash TEXT")
+        if "row_hash" not in columns:
+            self._db.execute("ALTER TABLE cloud_calls ADD COLUMN row_hash TEXT")
 
     def close(self) -> None:
         self._db.close()
 
     def record(self, call: CloudCall) -> int:
         now = _now()
+        values = (
+            now.isoformat(),
+            now.date().isoformat(),
+            call.session_key,
+            call.task,
+            call.purpose,
+            call.model,
+            call.reason,
+            call.status,
+            call.prompt_tokens,
+            call.completion_tokens,
+            call.cost_usd,
+            call.cost_source,
+            call.redactions,
+            call.detail,
+        )
+        last = self._db.execute(
+            "SELECT row_hash FROM cloud_calls ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        prev_hash = (last["row_hash"] or "") if last is not None else ""
+        row_hash = _row_hash(prev_hash, values)
         cursor = self._db.execute(
             "INSERT INTO cloud_calls (at, day, session_key, task, purpose, model, reason,"
             " status, prompt_tokens, completion_tokens, cost_usd, cost_source, redactions,"
-            " detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                now.isoformat(),
-                now.date().isoformat(),
-                call.session_key,
-                call.task,
-                call.purpose,
-                call.model,
-                call.reason,
-                call.status,
-                call.prompt_tokens,
-                call.completion_tokens,
-                call.cost_usd,
-                call.cost_source,
-                call.redactions,
-                call.detail,
-            ),
+            " detail, prev_hash, row_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
+            " ?, ?)",
+            values + (prev_hash, row_hash),
         )
         self._db.commit()
         return int(cursor.lastrowid)
+
+    def verify(self) -> ChainStatus:
+        """Walk `cloud_calls` in id order, recomputing each row's hash from its own fields
+        and the previous row's hash. Stops at the first row that doesn't recompute — an
+        edited field, a deleted row breaking the link, or a stored `prev_hash` that no
+        longer matches the row actually before it — and reports its id. A NULL `row_hash`
+        (a row written before this mechanism existed) resets the chain and is tallied in
+        `unchained` instead of being treated as tampering.
+        """
+        prev_hash = ""
+        unchained = 0
+        for row in self._db.execute(
+            "SELECT id, prev_hash, row_hash, "
+            + ", ".join(_ROW_HASH_FIELDS)
+            + " FROM cloud_calls ORDER BY id"
+        ):
+            if row["row_hash"] is None:
+                unchained += 1
+                prev_hash = ""
+                continue
+            values = tuple(row[field] for field in _ROW_HASH_FIELDS)
+            expected = _row_hash(prev_hash, values)
+            if row["prev_hash"] != prev_hash or row["row_hash"] != expected:
+                return ChainStatus(tampered_id=row["id"], unchained=unchained)
+            prev_hash = row["row_hash"]
+        return ChainStatus(tampered_id=None, unchained=unchained)
 
     def entries(self, limit: int = 100) -> list[dict]:
         return [
@@ -251,6 +357,7 @@ __all__ = [
     "UNREPORTED",
     "UPSTREAM",
     "Caps",
+    "ChainStatus",
     "CloudCall",
     "Ledger",
 ]
