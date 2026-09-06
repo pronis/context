@@ -3,7 +3,7 @@
 # ~/.openjarvis/config.toml (docs/architecture/engine.md, "nested per-engine
 # sub-sections") — everything else in a real config is unaffected.
 #
-# The hop is: OpenJarvis -> hai-context (:18701) -> llama-server (:8080).
+# The hop is: OpenJarvis -> hai-context (:18701) -> llama-server (:18703).
 # hai-context is the OpenAI-compatible port in between: it authenticates the
 # call, records the exchange verbatim, keeps the scroll and its eviction/
 # compaction/pre-prune bookkeeping, then forwards to the real model server.
@@ -17,7 +17,7 @@ host = "http://127.0.0.1:18701"
 # file — it is a sidecar process OpenJarvis does not launch:
 #
 #   HAI_TOKEN_FILE=~/.config/hai/token \
-#   HAI_CONTEXT_UPSTREAM=http://127.0.0.1:8080 \
+#   HAI_CONTEXT_UPSTREAM=http://127.0.0.1:18703 \
 #   HAI_CONTEXT_DB=~/.local/share/hai/context/transcripts.sqlite3 \
 #     uv run hai-context
 #

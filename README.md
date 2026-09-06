@@ -18,7 +18,7 @@ as `<redacted>`.
 
 ```
 HAI_TOKEN_FILE=~/.config/hai/token \
-HAI_CONTEXT_UPSTREAM=http://127.0.0.1:8080 \
+HAI_CONTEXT_UPSTREAM=http://127.0.0.1:18703 \
 HAI_CONTEXT_DB=~/.local/share/hai/context/transcripts.sqlite3 \
   uv run hai-context
 ```

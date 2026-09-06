@@ -11,7 +11,10 @@ from hai_context.egress import Privacy
 from hai_context.tokenjuice import FLOOR_BYTES
 
 DEFAULT_PORT = 18701
-DEFAULT_UPSTREAM = "http://127.0.0.1:8080"
+# Not 8080: that's the conventional llama.cpp port, and a backend listening there gets
+# picked up by jarvis serve's engine auto-discovery under the same model id this proxy
+# advertises, which silently bypasses the proxy instead of routing through it.
+DEFAULT_UPSTREAM = "http://127.0.0.1:18703"
 DEFAULT_TOKEN_FILE = "~/.config/hai/token"
 DEFAULT_DB = "~/.local/share/hai/context/transcripts.sqlite3"
 # The context the upstream model serves; eviction starts at 80% of it (scroll.EVICT_AT).
