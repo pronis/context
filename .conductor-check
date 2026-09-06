@@ -14,11 +14,17 @@ if [ ! -f uv.lock ]; then
 fi
 "$UV" sync --locked --all-extras -q
 "$UV" run --no-sync ruff check .
+if [ ! -d tests ]; then
+  echo "OK: ruff; no tests directory yet — nothing to gate"; exit 0
+fi
 set +e
 "$UV" run --no-sync pytest -q -p no:cacheprovider tests
 rc=$?
 set -e
-if [ "$rc" = 5 ]; then echo "OK: ruff; no tests collected yet"; exit 0; fi
+if [ "$rc" = 5 ]; then
+  echo "FAIL: pytest collected 0 tests from tests/ (exit 5) — a broken import or a bad conftest.py (e.g. a stray collect_ignore) is silently zeroing out an existing suite"
+  exit 1
+fi
 [ "$rc" = 0 ] || exit "$rc"
 # A task's sandbox bind-mounts /dev/null over denied dotfiles, so `git status`
 # inside one reports untracked entries the runner never sees. Drop char devices,
