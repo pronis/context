@@ -26,7 +26,6 @@ Usage:
 from __future__ import annotations
 
 import asyncio
-import os
 import sqlite3
 import sys
 import tempfile
@@ -37,7 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 import httpx  # noqa: E402
 
 from hai_context.cloud import CloudConfig, CloudUpstream, usage_of  # noqa: E402
-from hai_context.ledger import SENT, UPSTREAM, ESTIMATE, CloudCall, Ledger  # noqa: E402
+from hai_context.ledger import ESTIMATE, SENT, UPSTREAM, CloudCall, Ledger  # noqa: E402
 
 PURPOSE = "cheap"
 # Short enough that the answer cannot run away with the budget, and specific enough
@@ -66,7 +65,10 @@ async def main() -> None:
     route = config.route_for(PURPOSE)
     if route is None:
         fail("route", f"no route for purpose {PURPOSE!r}")
-    print(f"ok    {PURPOSE} -> {route.model} (${route.usd_per_mtok_in}/M in, ${route.usd_per_mtok_out}/M out)")
+    print(
+        f"ok    {PURPOSE} -> {route.model}"
+        f" (${route.usd_per_mtok_in}/M in, ${route.usd_per_mtok_out}/M out)"
+    )
 
     print("== 3. live completion ==")
     async with httpx.AsyncClient(timeout=60.0) as client:
