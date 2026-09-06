@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import inspect
 import json
+import logging
+import sqlite3
 from dataclasses import replace
 from pathlib import Path
 
@@ -76,6 +78,36 @@ async def test_the_ledger_endpoint_reports_the_calls_the_caps_and_the_pinned_tab
 
 async def test_the_ledger_endpoint_needs_the_shared_local_token(client):
     assert (await client.get("/v1/cloud/ledger")).status_code == 401
+
+
+async def test_the_ledger_endpoint_reports_a_clean_chain(client):
+    await escalated(client)
+
+    body = (await client.get("/v1/cloud/ledger", headers=AUTH)).json()
+
+    assert body["chain"] == {"tampered_id": None, "unchained": 0}
+
+
+async def test_the_ledger_endpoint_reports_a_tampered_row_and_the_call_still_succeeds(
+    client, app, config, caplog
+):
+    await escalated(client)
+    (row,) = app.state.ledger.entries()
+
+    raw = sqlite3.connect(config.db_path)
+    raw.execute("UPDATE cloud_calls SET reason = 'forged' WHERE id = ?", (row["id"],))
+    raw.commit()
+    raw.close()
+
+    with caplog.at_level(logging.WARNING):
+        body = (await client.get("/v1/cloud/ledger", headers=AUTH)).json()
+
+    assert body["chain"] == {"tampered_id": row["id"], "unchained": 0}
+    assert any(str(row["id"]) in message for message in caplog.messages)
+    # Report, not refuse: a tampered ledger never blocks a later cloud call (RULES,
+    # "one escalation contract" — verify() is not R4's verdict).
+    response = await escalated(client)
+    assert response.status_code == 200
 
 
 async def test_a_cloud_error_status_is_passed_back_and_still_ledgered(client, app, upstream):

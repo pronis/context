@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -56,6 +57,8 @@ from hai_context.tokenjuice import JuiceStash, parse_range, squeeze
 from hai_context.tokens import TokenCounter, estimate
 from hai_context.toolschemas import compact_tools
 from hai_context.window import WindowProbe
+
+logger = logging.getLogger(__name__)
 
 # R4 decides to escalate and says so on these headers; this port only carries the verdict
 # (RULES, "one escalation contract"). No header, no cloud call — ever.
@@ -385,9 +388,18 @@ def create_app(
         )
 
     async def cloud_ledger(request: Request) -> JSONResponse:
-        """R8's cockpit row: what left the box, what it cost, what is left to spend today."""
+        """R8's cockpit row: what left the box, what it cost, what is left to spend today.
+
+        Walks the whole hash chain (`Ledger.verify`, O(rows)) on every call to this route —
+        deliberately not on `escalate`'s hot path, since that would make every cloud call as
+        slow as the ledger is long. Report only: a tampered chain still appears here, it
+        never blocks a call (RULES, "one escalation contract" — this route is not R4's
+        verdict, and a false positive here must not be able to jam escalation shut)."""
         if not is_authorized(request.headers, config.token):
             return _error(401, "shared local token missing or wrong", "invalid_api_key")
+        chain = ledger.verify()
+        if chain.tampered_id is not None:
+            logger.warning("cloud_calls ledger chain broken at row id=%s", chain.tampered_id)
         return JSONResponse(
             {
                 "caps": {
@@ -405,6 +417,10 @@ def create_app(
                 "local_only": config.privacy.local_only,
                 "calls": ledger.entries(),
                 "egress": ledger.egress_entries(),
+                "chain": {
+                    "tampered_id": chain.tampered_id,
+                    "unchained": chain.unchained,
+                },
             }
         )
 
