@@ -8,6 +8,7 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 
 import httpx
 from starlette.applications import Starlette
@@ -274,6 +275,19 @@ def assistant_reply(body: bytes, content_type: str) -> str:
     return (choices[0].get("message") or {}).get("content") or ""
 
 
+def local_day_bounds() -> tuple[str, str]:
+    """Today, in the machine's own local timezone, as the UTC ISO strings
+    `TranscriptStore.tokens_spent` compares `started_at` against. A daily token budget
+    (hai-os R9) means the owner's day, not UTC's, so the boundary is drawn here rather
+    than left implicit in whatever timezone the caller happens to be in. Always "now",
+    never an arbitrary named day: a fixed offset taken from the current moment is only
+    correct for today — a day picked across a DST change would need the offset that
+    applied on that day, not this one."""
+    start_local = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+    end_local = start_local + timedelta(days=1)
+    return start_local.astimezone(UTC).isoformat(), end_local.astimezone(UTC).isoformat()
+
+
 def _error(status: int, message: str, code: str) -> JSONResponse:
     return JSONResponse(
         {"error": {"message": message, "type": "invalid_request_error", "code": code}},
@@ -535,6 +549,21 @@ def create_app(
                     "unchained": chain.unchained,
                     "truncated": chain.truncated,
                 },
+            }
+        )
+
+    async def tokens_spent(request: Request) -> JSONResponse:
+        """R9's meter: today's `usage.total_tokens` summed out of recorded exchanges —
+        read off disk, never estimated."""
+        if not is_authorized(request.headers, config.token):
+            return _error(401, "shared local token missing or wrong", "invalid_api_key")
+        start, end = local_day_bounds()
+        return JSONResponse(
+            {
+                "day": datetime.now().astimezone().date().isoformat(),
+                "since": start,
+                "until": end,
+                "tokens_spent": store.tokens_spent(start=start, end=end),
             }
         )
 
@@ -958,6 +987,7 @@ def create_app(
             Route("/v1/context/juice/{digest}", juice_retrieve),
             Route("/v1/cloud/ledger", cloud_ledger),
             Route("/v1/cloud/egress", egress_stream),
+            Route("/v1/tokens/spent", tokens_spent),
             Route("/v1/{rest:path}", proxy, methods=["GET", "POST", "DELETE"]),
         ],
         lifespan=lifespan,

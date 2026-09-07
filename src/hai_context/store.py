@@ -100,3 +100,31 @@ class TranscriptStore:
             return self._db.execute("SELECT * FROM exchanges ORDER BY id").fetchall()
         finally:
             self._db.row_factory = None
+
+    def tokens_spent(self, *, start: str, end: str) -> int:
+        """Sum of `usage.total_tokens` over exchanges with `started_at` in `[start, end)`
+        (UTC ISO strings, the same format `started_at` is written in — the caller converts
+        whatever boundary it means into that format before calling).
+
+        `response_body` is a BLOB holding plain JSON text, not something SQLite can filter
+        with `LIKE`, so every candidate row is decoded and parsed here rather than at the
+        query. A row with no `usage` object at all — a `/v1/models` listing, a failed
+        exchange, a streamed reply with no final usage frame — is normal, not corrupt: it
+        contributes zero and is never allowed to raise.
+        """
+        total = 0
+        for (body,) in self._db.execute(
+            "SELECT response_body FROM exchanges WHERE started_at >= ? AND started_at < ?",
+            (start, end),
+        ):
+            if not body:
+                continue
+            try:
+                payload = json.loads(body)
+            except (ValueError, UnicodeDecodeError):
+                continue
+            usage = payload.get("usage") if isinstance(payload, dict) else None
+            tokens = usage.get("total_tokens") if isinstance(usage, dict) else None
+            if isinstance(tokens, int):
+                total += tokens
+        return total
