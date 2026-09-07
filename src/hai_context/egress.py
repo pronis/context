@@ -31,8 +31,12 @@ from hai_context.policy import IDENTITY, RETRIEVED, TASK
 
 LOCAL = "local"
 # Prefixes, matched against a turn's provenance tag. `texting:whatsapp`, `texting:discord`,
-# … are all one rule; `vault:private` is the owner's own vault.
-CLOUD_EXCLUDED_PROVENANCE = ("texting:", "vault:private")
+# … are all one rule. `vault:` excludes the whole vault, not just `vault:private`: retrieval
+# is the last place that still knows which folder a chunk came from, a missed folder sends
+# the owner's own notes to a cloud provider, and the only cost of excluding one that turns
+# out to be shareable is that the cloud sees less context — an asymmetric bet that always
+# favors the wider prefix. `hai_texting.cloud_fence` made the same call for its own tags.
+CLOUD_EXCLUDED_PROVENANCE = ("texting:", "vault:")
 
 # Ordered: the longest, most specific shapes first, so a key is redacted as a key rather
 # than half-eaten by a looser pattern.

@@ -233,6 +233,28 @@ async def test_excluded_provenance_never_reaches_the_cloud(client, upstream, pro
     assert "what did we agree" in sent
 
 
+@pytest.mark.parametrize("provenance", ["vault:Journal"])
+async def test_vault_family_excluded_from_cloud(client, upstream, provenance):
+    payload = {
+        "model": "qwen3",
+        "messages": [
+            {"role": "user", "content": "what did we agree"},
+            {
+                "role": "tool",
+                "name": "retrieved",
+                "provenance": provenance,
+                "content": "sam: meet me at the usual place",
+            },
+        ],
+    }
+
+    await escalated(client, payload=payload)
+
+    sent = json.dumps(upstream.cloud_bodies()[0])
+    assert "usual place" not in sent
+    assert "what did we agree" in sent
+
+
 async def test_local_provenance_still_goes(client, upstream):
     payload = {
         "model": "qwen3",
