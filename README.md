@@ -251,7 +251,7 @@ price table, in the `token_source` idiom used elsewhere here).
 **The egress fence, in the two halves Spec 4 rule 2 puts it in.** Provenance is
 enforced *at retrieval*: the cloud-bound prompt is assembled from
 `ScrollStore.retrieve(session, exclude_provenance=…)`, which excludes `texting:*` and
-`vault:private` turns and has **no default** for that argument — an unfiltered
+`vault:*` turns and has **no default** for that argument — an unfiltered
 cloud-bound retrieval raises rather than sending the texts. A message tags itself with
 a `provenance` field; anything silent is the owner's own words. Secrets and PII are
 then caught by a regex pass at the exit (`egress.PATTERNS`): the backstop a
