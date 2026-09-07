@@ -207,11 +207,19 @@ destination we cannot name does not leave.
 
 | purpose | pinned model | override |
 | --- | --- | --- |
-| `reason` | `anthropic/claude-opus-4.1` | `HAI_CLOUD_MODEL_REASON` |
-| `code` | `anthropic/claude-sonnet-4.5` | `HAI_CLOUD_MODEL_CODE` |
-| `long-context` | `google/gemini-2.5-pro` | `HAI_CLOUD_MODEL_LONG_CONTEXT` |
-| `cheap` | `openai/gpt-4.1-mini` | `HAI_CLOUD_MODEL_CHEAP` |
+| `reason` | `deepseek/deepseek-v4-flash` | `HAI_CLOUD_MODEL_REASON` |
+| `code` | `qwen/qwen3-coder` | `HAI_CLOUD_MODEL_CODE` |
+| `long-context` | `z-ai/glm-4.6` | `HAI_CLOUD_MODEL_LONG_CONTEXT` |
+| `cheap` | `deepseek/deepseek-v4-flash` | `HAI_CLOUD_MODEL_CHEAP` |
 | `auto` | `openrouter/auto` | opt-in only: `HAI_CLOUD_ALLOW_AUTO=1` |
+
+Interim picks favoring cost over the prior top-tier pins (the owner 2026-09-05): these
+OpenRouter slugs and prices are unverified against the live API (no network reaches
+OpenRouter from this sandboxed process) and are corrected at the first real call — via
+the env override above — which is the owner's to make. `auto` picks its model after the
+request has left, so nothing in the table can name that destination in advance; it is
+priced at the table's ceiling and the upstream's own reported cost overrides that in the
+ledger.
 
 The table is fed by the Router's skill→model binding where one exists; until then
 these are the defaults. LiteLLM Router is deliberately absent: it earns its place
