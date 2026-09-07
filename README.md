@@ -121,6 +121,23 @@ Same content stashed twice lands on the same row — a `Range` header follows RF
 §14.1.2 (`start-end`, `start-`, `-suffix`); anything else, or past the end, is `416`.
 Needs the shared local token, like everything else on this port.
 
+## The token meter
+
+`TranscriptStore.tokens_spent` sums `usage.total_tokens` over recorded exchanges in a
+window, skipping rows with no parseable usage — read off disk, never estimated. hai-os
+R9's daily token budget gate reads it: an unknown spend must read as infinity, so the
+gate needs a real number or nothing at all. Nothing in hai-os calls it yet; that wiring
+is a separate decision.
+
+| endpoint | answer |
+| --- | --- |
+| `GET /v1/tokens/spent` | `{day, since, until, tokens_spent}` for today |
+
+`since`/`until` bracket the owner's local calendar day, not UTC's, converted to the UTC
+bounds `started_at` is stored in — drawn proxy-side so every caller gets the same day
+regardless of its own timezone. Needs the shared local token, like everything else on
+this port.
+
 ## Artifacts, progressive tool schemas, and the compacted retry
 
 A field survey of context-management mechanisms (PRD P1) named three more, beside
