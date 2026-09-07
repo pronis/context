@@ -441,3 +441,11 @@ def test_the_pinned_table_favors_cheap_models_over_the_prior_top_tier_pins():
 
     assert config.route_for("code").model == "qwen/qwen3-coder"
     assert config.route_for("reason").model == "deepseek/deepseek-v4-flash"
+
+
+def test_the_readme_table_matches_default_routes_so_the_two_cannot_drift():
+    root = Path(__file__).resolve().parents[1]
+    readme = (root / "README.md").read_text(encoding="utf-8")
+
+    missing = [route.model for route in DEFAULT_ROUTES if route.model not in readme]
+    assert missing == []
