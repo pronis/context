@@ -110,3 +110,8 @@ async def test_a_fired_double_shot_leaves_one_sent_ledger_row(config, upstream):
     assert row["status"] == "sent"
     assert row["purpose"] == "cheap"
     assert row["model"] == "deepseek/deepseek-v4-flash"
+
+    (egress_row,) = app.state.ledger.egress_entries()
+    assert egress_row["service"] == "openrouter.ai"
+    assert egress_row["model_requested"] == "deepseek/deepseek-v4-flash"
+    assert egress_row["purpose"] == "cheap"

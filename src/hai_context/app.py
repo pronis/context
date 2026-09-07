@@ -133,6 +133,7 @@ async def refine_outgoing_prompt(
     refiner: Refiner,
     cloud_config: CloudConfig,
     ledger: Ledger,
+    events: EventHub,
     caps: Caps,
     key: str,
     task: str,
@@ -141,8 +142,9 @@ async def refine_outgoing_prompt(
     condensation of it — a "double shot" on what the model is about to read, distinct
     from refine.py's eviction-headline seam. This is a cloud call like any escalation, so
     it goes through the same egress fence: the provenance filter, secret redaction, the
-    spend cap, and one ledger row per attempt (RULES, "one escalation contract" — no lane
-    invents its own accounting). Returns whether it changed anything."""
+    spend cap, the announced-before-it-leaves descriptor, and one ledger row per attempt
+    (RULES, "one escalation contract" — no lane invents its own accounting). Returns
+    whether it changed anything."""
     messages = payload.get("messages")
     if not isinstance(messages, list):
         return False
@@ -178,6 +180,48 @@ async def refine_outgoing_prompt(
     if stop is not None:
         ledger.record(entry(BLOCKED, prompt_tokens=prompt_tokens, detail=stop))
         return False
+
+    # Announced before it leaves, same as escalate() (egress.py) — the double shot is a
+    # cloud-bound prompt like any other, not a lane exempt from being shown on the wire.
+    # The one live turn being sent is the owner's own words (excluded provenance already
+    # returned above), so it carries HISTORY's section, not a retrieved or pinned one.
+    descriptor = describe(
+        service=cloud_config.service,
+        model_requested=route.model,
+        auto=route.purpose == AUTO,
+        turns=[{"section": HISTORY, "provenance": provenance_of(message)}],
+        reason=DOUBLESHOT_REASON,
+    )
+    event_id = ledger.record_egress(
+        session_key=key, task=task, purpose=route.purpose, descriptor=descriptor
+    )
+    events.publish(
+        "egress",
+        {
+            "id": event_id,
+            "session": key,
+            "task": task,
+            "purpose": route.purpose,
+            **descriptor.asdict(),
+        },
+    )
+
+    def resolve(model_answered: str | None) -> None:
+        # CloudRefiner.refine returns only the condensed text, not the response envelope,
+        # so the model that actually answered is never known here — resolved UNREPORTED,
+        # same as an escalation whose payload names no model.
+        verdict = ledger.resolve_egress(event_id, model_answered)
+        events.publish(
+            "egress_result",
+            {
+                "id": event_id,
+                "model_requested": descriptor.model_requested,
+                "model_answered": model_answered,
+                "model_match": verdict,
+                "status": None,
+            },
+        )
+
     row = {"role": "user", "content": content, "tokens": prompt_tokens}
     try:
         # refiner.refine (CloudRefiner) is a synchronous httpx.Client call; run it off
@@ -188,6 +232,7 @@ async def refine_outgoing_prompt(
         ledger.record(
             entry(FAILED, prompt_tokens=prompt_tokens, detail=f"{type(exc).__name__}: {exc}")
         )
+        resolve(None)
         return False
     ledger.record(
         entry(
@@ -197,6 +242,7 @@ async def refine_outgoing_prompt(
             cost_source=ESTIMATE,
         )
     )
+    resolve(None)
     message["content"] = refined
     return True
 
@@ -734,6 +780,7 @@ def create_app(
                     doubleshot,
                     cloud_config,
                     ledger,
+                    events,
                     caps,
                     key,
                     request.headers.get(TASK_HEADER, "").strip() or key,
