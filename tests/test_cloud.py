@@ -85,7 +85,7 @@ async def test_the_ledger_endpoint_reports_a_clean_chain(client):
 
     body = (await client.get("/v1/cloud/ledger", headers=AUTH)).json()
 
-    assert body["chain"] == {"tampered_id": None, "unchained": 0}
+    assert body["chain"] == {"tampered_id": None, "unchained": 0, "truncated": False}
 
 
 async def test_the_ledger_endpoint_reports_a_tampered_row_and_the_call_still_succeeds(
@@ -102,7 +102,7 @@ async def test_the_ledger_endpoint_reports_a_tampered_row_and_the_call_still_suc
     with caplog.at_level(logging.WARNING):
         body = (await client.get("/v1/cloud/ledger", headers=AUTH)).json()
 
-    assert body["chain"] == {"tampered_id": row["id"], "unchained": 0}
+    assert body["chain"] == {"tampered_id": row["id"], "unchained": 0, "truncated": False}
     assert any(str(row["id"]) in message for message in caplog.messages)
     # Report, not refuse: a tampered ledger never blocks a later cloud call (RULES,
     # "one escalation contract" — verify() is not R4's verdict).

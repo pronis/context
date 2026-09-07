@@ -1,9 +1,13 @@
-"""The cloud_calls hash chain: an edit or deletion must surface through verify(), and a
-database written before the chain existed must keep opening and recording."""
+"""The cloud_calls hash chain: an edit or deletion must surface through verify(), a
+deletion of the newest rows must surface as truncation rather than reading clean, and a
+database written before the chain (or before the chain_head fix) existed must keep opening
+and recording."""
 
 from __future__ import annotations
 
 import sqlite3
+
+import pytest
 
 from hai_context.ledger import SENT, CloudCall, Ledger
 
@@ -34,6 +38,36 @@ def test_clean_chain_verifies(tmp_path):
 
     assert status.tampered_id is None
     assert status.unchained == 0
+    assert status.truncated is False
+    ledger.close()
+
+
+def test_deleting_the_newest_rows_is_caught_as_truncation(tmp_path):
+    """MEASURED 2026-09-06: before chain_head, this exact sequence — four calls costing
+    0.10, 0.20, 4.00, 0.50, then deleting id >= 3 — took spent_today() from 4.8 to 0.30
+    while verify() still returned ChainStatus(tampered_id=None, unchained=0). The survivors
+    (rows 1-2) still linked correctly to each other, so nothing recorded that the chain used
+    to be four rows long."""
+    db_path = tmp_path / "ledger.db"
+    ledger = Ledger(db_path)
+    ledger.record(_call(cost_usd=0.10))
+    ledger.record(_call(cost_usd=0.20))
+    ledger.record(_call(cost_usd=4.00))
+    ledger.record(_call(cost_usd=0.50))
+    assert ledger.spent_today() == 4.8
+    ledger.close()
+
+    raw = sqlite3.connect(db_path)
+    raw.execute("DELETE FROM cloud_calls WHERE id >= 3")
+    raw.commit()
+    raw.close()
+
+    ledger = Ledger(db_path)
+    assert ledger.spent_today() == pytest.approx(0.3)  # the budget handed back, undetected
+    status = ledger.verify()
+
+    assert status.tampered_id is None
+    assert status.truncated is True
     ledger.close()
 
 
@@ -54,6 +88,7 @@ def test_deleting_middle_row_is_caught(tmp_path):
     status = ledger.verify()
 
     assert status.tampered_id == id3
+    assert status.truncated is False
     ledger.close()
 
 
@@ -73,6 +108,7 @@ def test_rewriting_a_field_is_caught(tmp_path):
     status = ledger.verify()
 
     assert status.tampered_id == id1
+    assert status.truncated is False
     ledger.close()
 
 
@@ -101,11 +137,13 @@ def test_pre_existing_database_opens_and_reports_unchained(tmp_path):
     status_before = ledger.verify()
     assert status_before.tampered_id is None
     assert status_before.unchained == 1
+    assert status_before.truncated is False  # no chain_head row yet: old, not truncated
 
     new_id = ledger.record(_call())
 
     status_after = ledger.verify()
     assert status_after.tampered_id is None
     assert status_after.unchained == 1
+    assert status_after.truncated is False
     assert ledger.entries(limit=1)[0]["id"] == new_id
     ledger.close()

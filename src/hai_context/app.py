@@ -465,6 +465,8 @@ def create_app(
         chain = ledger.verify()
         if chain.tampered_id is not None:
             logger.warning("cloud_calls ledger chain broken at row id=%s", chain.tampered_id)
+        elif chain.truncated:
+            logger.warning("cloud_calls ledger chain truncated: newest rows are missing")
         return JSONResponse(
             {
                 "caps": {
@@ -485,6 +487,7 @@ def create_app(
                 "chain": {
                     "tampered_id": chain.tampered_id,
                     "unchained": chain.unchained,
+                    "truncated": chain.truncated,
                 },
             }
         )

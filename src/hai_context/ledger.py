@@ -14,6 +14,16 @@ of one row — a component trimming its own spend — no longer passes silently;
 defend against an attacker with the discipline to rewrite everything after the point they
 touch.
 
+A chain that only links neighbours has a blind spot: deleting the newest rows leaves the
+survivors linking correctly to each other, so a walk from row 1 finds nothing wrong — nothing
+records how long the chain is supposed to be. `chain_head` closes that: one row holding the
+last `row_hash` and the total row count, written in the same transaction as each `record()`
+so the two can never disagree through an ordinary crash. `verify()` compares it against the
+table's actual tail and reports a mismatch as truncation, distinct from a mid-chain edit. This
+narrows the blind spot, it does not close it: the head lives in the same sqlite file as the
+rows it watches, so whatever can truncate `cloud_calls` can also rewrite `chain_head` to match
+— what this buys is that truncation stops being free, not that it becomes impossible.
+
 `egress_events` is deliberately NOT chained: `resolve_egress` mutates a row after insert by
 design (the answering model arrives later), and chaining a row that is meant to change is how
 a verifier ends up crying wolf on every ordinary use.
@@ -62,6 +72,14 @@ CREATE TABLE IF NOT EXISTS cloud_calls (
     row_hash          TEXT
 );
 CREATE INDEX IF NOT EXISTS cloud_calls_by_day ON cloud_calls (day);
+
+-- The chain's expected tail, one row (id=1), kept current by record() so a deletion of the
+-- newest cloud_calls rows leaves a stale head behind instead of an unremarkable clean chain.
+CREATE TABLE IF NOT EXISTS chain_head (
+    id        INTEGER PRIMARY KEY CHECK (id = 1),
+    row_count INTEGER NOT NULL,
+    row_hash  TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS egress_events (
     id              INTEGER PRIMARY KEY,
@@ -131,10 +149,17 @@ class ChainStatus:
     fields and the previous row's hash recompute to, or None when the chain is whole.
     `unchained` counts rows written before this mechanism existed (NULL `row_hash`) — those
     are old, not forged, so they are reported separately rather than folded into tampering.
+    `truncated` is True when every surviving row links correctly but the table is shorter
+    than `chain_head` says it should be — the newest rows were deleted rather than one in the
+    middle edited. A missing `chain_head` row (a database that has never had `record()` called
+    against this fix) is reported as `unchained`, not truncated: old is not forged. `truncated`
+    and a non-None `tampered_id` are never both true — a mid-chain break is reported as
+    tampering even if the table is also short, since that already pins the point of tampering.
     """
 
     tampered_id: int | None
     unchained: int
+    truncated: bool = False
 
 
 @dataclass(frozen=True)
@@ -214,6 +239,13 @@ class Ledger:
             " ?, ?)",
             values + (prev_hash, row_hash),
         )
+        row_count = self._db.execute("SELECT COUNT(*) AS c FROM cloud_calls").fetchone()["c"]
+        self._db.execute(
+            "INSERT INTO chain_head (id, row_count, row_hash) VALUES (1, ?, ?)"
+            " ON CONFLICT(id) DO UPDATE SET row_count = excluded.row_count,"
+            " row_hash = excluded.row_hash",
+            (row_count, row_hash),
+        )
         self._db.commit()
         return int(cursor.lastrowid)
 
@@ -224,14 +256,26 @@ class Ledger:
         longer matches the row actually before it — and reports its id. A NULL `row_hash`
         (a row written before this mechanism existed) resets the chain and is tallied in
         `unchained` instead of being treated as tampering.
+
+        A chain that survives that walk intact can still be short: deleting the newest rows
+        leaves every surviving link correct, since nothing about them changed. So once the
+        walk finds no mid-chain break, the table's actual row count and last row hash are
+        compared against `chain_head` — the tail `record()` last wrote inside its own
+        transaction. A mismatch there is reported as `truncated`, not `tampered_id`, since no
+        single row is at fault. A database with no `chain_head` row has never had `record()`
+        run against this fix, so it is reported as `unchained` rather than truncated.
         """
         prev_hash = ""
         unchained = 0
+        rows_seen = 0
+        last_row = None
         for row in self._db.execute(
             "SELECT id, prev_hash, row_hash, "
             + ", ".join(_ROW_HASH_FIELDS)
             + " FROM cloud_calls ORDER BY id"
         ):
+            rows_seen += 1
+            last_row = row
             if row["row_hash"] is None:
                 unchained += 1
                 prev_hash = ""
@@ -241,6 +285,13 @@ class Ledger:
             if row["prev_hash"] != prev_hash or row["row_hash"] != expected:
                 return ChainStatus(tampered_id=row["id"], unchained=unchained)
             prev_hash = row["row_hash"]
+        head = self._db.execute(
+            "SELECT row_count, row_hash FROM chain_head WHERE id = 1"
+        ).fetchone()
+        if head is not None:
+            actual_hash = last_row["row_hash"] if last_row is not None else None
+            if head["row_count"] != rows_seen or head["row_hash"] != actual_hash:
+                return ChainStatus(tampered_id=None, unchained=unchained, truncated=True)
         return ChainStatus(tampered_id=None, unchained=unchained)
 
     def entries(self, limit: int = 100) -> list[dict]:
