@@ -1,7 +1,9 @@
 """TokenJuice: a tool output over the size floor is stashed verbatim under its own
-hash and replaced by a short preview carrying a ⟦tj:<hash>⟧ marker. Nothing under the
-floor is touched, and the marker always points at a byte-exact original — retrieved,
-ranged or whole, through `JuiceStash.get`.
+hash and replaced by a short preview carrying a ⟦tj:<hash>⟧ marker, but only when that
+preview is smaller than the original — the marker line has a fixed cost, so a short
+enough input comes back unchanged instead. Nothing under the floor is touched, and the
+marker always points at a byte-exact original — retrieved, ranged or whole, through
+`JuiceStash.get`.
 """
 
 from __future__ import annotations
@@ -95,10 +97,10 @@ def _preview(text: str, digest: str, raw_len: int) -> str:
 
 def squeeze(text: str, stash: JuiceStash, floor: int = FLOOR_BYTES) -> str:
     """Text at or under the floor comes back unchanged. Over it, the original is stashed
-    verbatim and a short preview with its retrieval marker comes back instead — always
-    smaller than what went in. `floor` defaults to the module's own, but a caller with a
-    configured size (B1's artifact floor) or a last-resort compaction (floor 0) passes
-    its own.
+    verbatim and a short preview with its retrieval marker comes back instead, but only
+    if that preview is actually smaller — never grows what went in. `floor` defaults to
+    the module's own, but a caller with a configured size (B1's artifact floor) or a
+    last-resort compaction (floor 0) passes its own.
     """
     raw = text.encode("utf-8")
     if len(raw) <= floor:
@@ -106,12 +108,11 @@ def squeeze(text: str, stash: JuiceStash, floor: int = FLOOR_BYTES) -> str:
     digest = stash.put(raw)
     preview = _preview(text, digest, len(raw))
     if len(preview.encode("utf-8")) >= len(raw):
-        # Pathological input (e.g. dense multi-byte text): fall back to the marker alone,
-        # which is fixed-size and far under any floor worth stashing at.
-        preview = (
-            f"{marker(digest)} {len(raw)} bytes stashed —"
-            f" GET /v1/context/juice/{digest}"
-        )
+        # The marker line itself is fixed-size (~180 bytes): for input this short,
+        # even the leanest preview would grow it. Stashing already happened above
+        # (harmless — content-addressed, and a caller can still fetch it by digest
+        # if it learns the hash some other way), but the window gets the original.
+        return text
     return preview
 
 

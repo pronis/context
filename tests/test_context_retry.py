@@ -64,10 +64,14 @@ def test_is_context_length_error_rejects_other_errors_and_statuses():
 
 def test_compact_body_squeezes_tool_messages_regardless_of_size(tmp_path):
     stash = JuiceStash(tmp_path / "juice.sqlite3")
-    body = json.dumps(chat_body("short tool output, well under any normal floor")).encode()
+    # Short of TokenJuice's own floor, but long enough that a squeezed preview is
+    # still smaller than the raw text — the case this retry path exists for.
+    tool_output = "short tool output, well under any normal floor. " * 15
+    body = json.dumps(chat_body(tool_output)).encode()
     out = json.loads(compact_body(body, stash))
     tool_message = next(m for m in out["messages"] if m["role"] == "tool")
     assert MARKER_RE.search(tool_message["content"])
+    assert len(tool_message["content"].encode()) < len(tool_output.encode())
 
 
 def test_compact_body_strips_tool_schemas_to_name_and_line(tmp_path):
@@ -81,7 +85,8 @@ def test_compact_body_strips_tool_schemas_to_name_and_line(tmp_path):
 
 def test_compact_body_offers_the_fetch_tool_once_something_was_squeezed(tmp_path):
     stash = JuiceStash(tmp_path / "juice.sqlite3")
-    body = json.dumps(chat_body("x")).encode()
+    tool_output = "short tool output, well under any normal floor. " * 15
+    body = json.dumps(chat_body(tool_output)).encode()
     out = json.loads(compact_body(body, stash))
     names = {t["function"]["name"] for t in out["tools"]}
     assert "fetch_artifact" in names
@@ -90,6 +95,16 @@ def test_compact_body_offers_the_fetch_tool_once_something_was_squeezed(tmp_path
 def test_compact_body_on_non_json_or_no_messages_is_a_no_op():
     assert compact_body(b"not json", None) == b"not json"
     assert json.loads(compact_body(b'{"model": "x"}', None)) == {"model": "x"}
+
+
+def test_compact_body_never_grows_a_body_of_short_tool_results(tmp_path):
+    stash = JuiceStash(tmp_path / "juice.sqlite3")
+    messages = [{"role": "tool", "content": f"short result {i}"} for i in range(20)]
+    body = json.dumps({"messages": messages}).encode()
+
+    out = compact_body(body, stash)
+
+    assert len(out) <= len(body)
 
 
 # --- through the real proxy against a fake upstream ---------------------------------
@@ -103,9 +118,11 @@ def upstream_with_queue(upstream):
 async def test_a_compacted_retry_that_fits_reaches_the_caller(client, upstream_with_queue):
     upstream_with_queue.headers = {"content-type": "application/json"}
     upstream_with_queue.chat_queue = [(400, CONTEXT_ERROR_BODY), (200, SUCCESS_BODY)]
+    # Short of TokenJuice's own floor, but long enough that squeezing it still shrinks it.
+    tool_output = "short tool output. " * 40
 
     response = await client.post(
-        CHAT, json=chat_body("short tool output"), headers={**AUTH, "x-hai-session": "retry-ok"}
+        CHAT, json=chat_body(tool_output), headers={**AUTH, "x-hai-session": "retry-ok"}
     )
 
     assert response.status_code == 200
@@ -116,7 +133,7 @@ async def test_a_compacted_retry_that_fits_reaches_the_caller(client, upstream_w
     retry_sent = json.loads(upstream_with_queue.requests[1].content)
     # The first attempt still carries the tool result verbatim; the retry forced it
     # into a stashed artifact even though it is nowhere near TokenJuice's own floor.
-    assert first_sent["messages"][1]["content"] == "short tool output"
+    assert first_sent["messages"][1]["content"] == tool_output
     assert MARKER_RE.search(retry_sent["messages"][1]["content"])
     assert "parameters" not in retry_sent["tools"][0]["function"]
 

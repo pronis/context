@@ -34,7 +34,8 @@ def test_only_tool_role_messages_are_candidates(tmp_path):
 
 def test_over_the_floor_is_stashed_and_replaced_with_a_marked_preview(tmp_path):
     js = _stash(tmp_path)
-    big = "line of output\n" * 20
+    # Big enough that the marker preview actually beats the raw size, not just the floor.
+    big = "line of output\n" * 50
     assert len(big.encode()) > 50
     out, changed = squeeze_tool_messages([{"role": "tool", "content": big}], js, floor=50)
     assert changed is True
@@ -46,7 +47,8 @@ def test_over_the_floor_is_stashed_and_replaced_with_a_marked_preview(tmp_path):
 
 def test_the_floor_is_configurable_not_fixed(tmp_path):
     js = _stash(tmp_path)
-    content = "y" * 500
+    # Big enough that squeezing it at the lower floor actually shrinks it.
+    content = "y" * 800
 
     kept, changed_kept = squeeze_tool_messages(
         [{"role": "tool", "content": content}], js, floor=2048
@@ -63,7 +65,7 @@ def test_the_floor_is_configurable_not_fixed(tmp_path):
 
 def test_same_content_stashed_twice_lands_on_the_same_digest(tmp_path):
     js = _stash(tmp_path)
-    big = "repeated tool output\n" * 20
+    big = "repeated tool output\n" * 40
     first, _ = squeeze_tool_messages([{"role": "tool", "content": big}], js, floor=10)
     second, _ = squeeze_tool_messages([{"role": "tool", "content": big}], js, floor=10)
     assert MARKER_RE.search(first[0]["content"]).group(1) == MARKER_RE.search(
