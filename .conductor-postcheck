@@ -1,0 +1,73 @@
+#!/bin/sh
+# conductor postcheck: runs once at the end of a pass, unsandboxed, after the
+# commits have landed. It grades nothing and reverts nothing — its job is to run
+# the checks that are too slow to pay for after every task, and put the result in
+# the rundown for a person to read.
+#
+# Both scripts here are live: they drive the real proxy end to end rather than
+# asserting against mocks. Neither costs a token. `batch1_integration.py` runs
+# in-process against the suite's own fake upstream; `r10_benchmark.py` starts a
+# real llama-server on CPU with a local GGUF fixture. The only lane in this repo
+# that would cost money is cloud escalation, and it is unreachable here because
+# no cloud key is configured — the fake upstream stands in for it.
+#
+# Why these are not pytest tests: a sandboxed test gets its own network
+# namespace, so it cannot reach a server started outside its own call. r10 has to
+# start the server and drive it in one process. conductor runs this file
+# unsandboxed, which is the only place that shape works.
+#
+# A missing fixture is reported as absent, not as a failure. A postcheck that
+# cries wolf because a GGUF was moved teaches its reader to skip the line, and
+# then the one real regression scrolls past unread.
+set -u
+unset DISPLAY WAYLAND_DISPLAY
+cd "$(dirname "$0")"
+UV="$HOME/.local/bin/uv"
+
+LLAMA="${LLAMA_SERVER_BIN:-$HOME/Documents/GitHub/llama.cpp/build/bin/llama-server}"
+MODEL="${HAI_R10_MODEL:-$HOME/Documents/models/Qwen3-0.6B-Q8_0.gguf}"
+
+failed=""
+absent=""
+
+echo "== batch1_integration: the proxy chain in one session, fake upstream =="
+if "$UV" run --no-sync python scripts/batch1_integration.py; then
+  echo "batch1_integration: passed"
+else
+  echo "batch1_integration: FAILED"
+  failed="$failed batch1_integration"
+fi
+
+echo
+echo "== r10_benchmark: token accounting against a real llama-server =="
+if [ ! -x "$LLAMA" ]; then
+  echo "r10_benchmark: absent — no llama-server at $LLAMA"
+  absent="$absent r10_benchmark"
+elif [ ! -f "$MODEL" ]; then
+  echo "r10_benchmark: absent — no model GGUF at $MODEL"
+  absent="$absent r10_benchmark"
+elif "$UV" run --no-sync python scripts/r10_benchmark.py; then
+  echo "r10_benchmark: passed"
+else
+  echo "r10_benchmark: FAILED"
+  failed="$failed r10_benchmark"
+fi
+
+# The tree must be clean afterwards: conductor skips a dirty repo, so a postcheck
+# that leaves a stray file kills every task in the next pass. Char devices are the
+# sandbox's own bind-mount litter, never a real edit.
+echo
+dirty=$(git status --porcelain -uall | while IFS= read -r line; do
+  p=${line#???}
+  [ -c "$p" ] || printf '%s\n' "$line"
+done)
+if [ -n "$dirty" ]; then
+  echo "POSTCHECK FAILED: left the tree dirty — $(printf '%s\n' "$dirty" | head -3 | tr '\n' ' ')"
+  exit 1
+fi
+
+if [ -n "$failed" ]; then
+  echo "POSTCHECK FAILED:$failed"
+  exit 1
+fi
+echo "POSTCHECK OK: batch1_integration r10_benchmark${absent:+ (absent:$absent)}"
