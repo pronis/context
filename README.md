@@ -341,8 +341,15 @@ compress vault text into identity on every wrap. `examples/memory.toml` is the s
 config: it also turns off OpenJarvis's own `FactStore` (`[memory] enabled = false`) and
 `context_from_memory`, so the only memory always loaded into a prompt is anneal's continuity
 file — sent once per session as this proxy's pinned `identity` section (`policy.py`,
-`POLICY.pinned`) — with everything else pulled on demand through the `record` /
-`retrieve_relevant` tools this backend wraps.
+`POLICY.pinned`) — with everything else pulled on demand through the `record` / `recall`
+tools this backend wraps.
+
+Which store it opens is `HAI_ANNEAL_MCP_COMMAND`, and that variable has no default: anneal
+keeps one store per `--db`, and left to itself it opens the one the owner's own editor
+usually has a server holding. Two servers on one SQLite file unlink each other's write-ahead
+log and both keep reporting success, so a deployment that has not named its store gets no
+anneal tier and a startup warning saying so. HAI OS names
+`~/.local/state/hai/anneal/memory.db` on `hai-gateway.service`.
 
 Every episode this backend writes is tagged with the source convention `openjarvis:<operator>`
 (`anneal_backend.tag_source`) unless the caller already gave it a namespaced one, so anneal's
@@ -353,5 +360,8 @@ are deferred into function bodies) and holds the logic; `plugin.py` is the thin 
 `[plugins] modules` should actually name — importing *it* is what launches anneal's MCP
 server and registers it. Tests exercise `anneal_backend.py` against a fake anneal MCP server
 (`tests/support/fake_mcp.py`, a real stdio JSON-RPC subprocess) and a fake `MemoryRegistry`
-(`tests/support/fake_openjarvis.py`) — the real anneal store/db/serve is never touched,
-started, or read.
+(`tests/support/fake_openjarvis.py`); the owner's anneal store is never touched, started, or
+read. One test does drive the real `anneal-memory` binary against a store in `tmp_path`, and
+it is why the rest can be trusted — the fake had been answering a `retrieve_relevant` tool
+anneal does not have, and accepting a `record` without the `episode_type` it requires, so
+every test passed while the backend could not write a single episode (found 2026-09-08).

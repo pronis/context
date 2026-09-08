@@ -1,12 +1,19 @@
 """A fake anneal MCP server, plus a minimal MCP stdio client to drive it.
 
-HARD RULE for the memory/ test suite: the real anneal store/db/serve is never
-touched, started, or read. Every test in test_memory_anneal_backend.py talks
+HARD RULE for the memory/ test suite: **the owner's anneal store is never
+touched, started, or read.** Every test in test_memory_anneal_backend.py talks
 to the subprocess launched here — a from-scratch stand-in that speaks the same
 JSON-RPC-over-stdio shape OpenJarvis's own MCP transport uses (newline-
 delimited JSON, an `initialize` handshake, `tools/call` returning a
-`{"content": [...], "isError": bool}` envelope) — never to anything named
-`anneal-memory` and never to a real MCP dependency.
+`{"content": [...], "isError": bool}` envelope) — or, in the one contract test,
+to the real `anneal-memory` binary against a store in `tmp_path`.
+
+The tool shapes below are anneal 0.9.9's own, read from its `tools/list`: a
+`record` that refuses an untyped episode, a `recall` that filters rather than
+ranks, and prose answers rather than JSON. This file said `retrieve_relevant`
+with a `query` and a JSON reply for a while — a tool that does not exist —
+and every test passed against the fiction while the backend could not write a
+single episode. Change a shape here only to match what the binary answers.
 """
 
 from __future__ import annotations
@@ -52,21 +59,28 @@ for line in sys.stdin:
         name = params.get("name")
         arguments = params.get("arguments") or {}
         if name == "record":
+            if not arguments.get("episode_type"):
+                respond(id_, tool_result("Error: episode_type is required", is_error=True))
+                continue
             episode = {
+                "id": "%08x" % next_id,
+                "type": arguments["episode_type"],
                 "content": arguments.get("content", ""),
                 "source": arguments.get("source", ""),
                 "metadata": arguments.get("metadata", {}),
             }
             episodes.append(episode)
-            respond(id_, tool_result(f"episode-{next_id}"))
+            respond(id_, tool_result(
+                "Recorded %s (%s) at 2026-01-01T00:00:00Z" % (episode["type"], episode["id"])))
             next_id += 1
-        elif name == "retrieve_relevant":
-            query = arguments.get("query", "")
-            top_k = arguments.get("top_k", 5)
-            matches = [e for e in episodes if query in e["content"]][:top_k]
-            for m in matches:
-                m.setdefault("score", 1.0)
-            respond(id_, tool_result(json.dumps(matches)))
+        elif name == "recall":
+            keyword = arguments.get("keyword", "")
+            limit = arguments.get("limit", 100)
+            matches = [e for e in reversed(episodes) if keyword in e["content"]][:limit]
+            lines = ["Found %d episodes (showing %d):" % (len(matches), len(matches))]
+            lines += ["- (%(id)s) [%(type)s] 2026-01-01T00:00:00Z [%(source)s]: %(content)s" % e
+                      for e in matches]
+            respond(id_, tool_result("\n".join(lines)))
         elif name == "boom":
             respond(id_, tool_result("simulated tool failure", is_error=True))
         else:
@@ -84,9 +98,11 @@ class FakeAnnealClient:
     teardown.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, argv: list[str] | None = None) -> None:
+        # `argv` is how the one contract test points this client at the real
+        # `anneal-memory` binary — same framing, a different server.
         self._process = subprocess.Popen(
-            [sys.executable, "-c", SERVER_SCRIPT],
+            argv or [sys.executable, "-c", SERVER_SCRIPT],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -125,7 +141,7 @@ class FakeAnnealClient:
         self._process.wait(timeout=5)
 
 
-def episodes_seen_by(client: FakeAnnealClient, query: str) -> list[dict[str, Any]]:
-    """Convenience for tests: retrieve() through the real tool round trip."""
-    result = client.call_tool("retrieve_relevant", {"query": query, "top_k": 10})
-    return json.loads(result["content"][0]["text"])
+def episodes_seen_by(client: FakeAnnealClient, keyword: str) -> list[str]:
+    """Convenience for tests: the recall lines matching a keyword, ids stripped."""
+    result = client.call_tool("recall", {"keyword": keyword, "limit": 10})
+    return [line for line in result["content"][0]["text"].splitlines() if line.startswith("- ")]

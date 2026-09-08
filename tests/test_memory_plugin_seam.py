@@ -39,7 +39,7 @@ with this same explanation instead of failing to collect.
 Even with a real `openjarvis` importable, `hai_context.memory.plugin` cannot
 be exercised end to end here as-is: its module-level code registers
 "anneal" *first*, unconditionally, by launching `HAI_ANNEAL_MCP_COMMAND`
-(default `anneal-memory serve --stdio`) and only afterwards registers
+and only afterwards registers
 "memoryfield" — a failure in the anneal leg aborts the whole module import,
 taking memoryfield down with it. hai-os's RULES.md is explicit: "anneal-memory
 → never touch it." So `HAI_ANNEAL_MCP_COMMAND` here points at
@@ -67,7 +67,18 @@ import pytest
 
 from tests.support.fake_mcp import SERVER_SCRIPT
 
-EVOLVEJARVIS_SRC = Path.home() / "Documents" / "GitHub" / "EvolveJarvis" / "src"
+#: The composition's own fork first — hai-os carries EvolveJarvis as a
+#: directory inside itself, and this list named only the standalone sibling
+#: checkout, so on the box that actually runs HAI OS the whole file skipped and
+#: the one test proving this seam proved nothing (found 2026-09-08).
+_EVOLVEJARVIS_CANDIDATES = (
+    Path.home() / "Documents" / "GitHub" / "hai-os" / "EvolveJarvis" / "src",
+    Path.home() / "Documents" / "GitHub" / "EvolveJarvis" / "src",
+)
+EVOLVEJARVIS_SRC = next(
+    (p for p in _EVOLVEJARVIS_CANDIDATES if (p / "openjarvis" / "system" / "plugins.py").is_file()),
+    _EVOLVEJARVIS_CANDIDATES[0],
+)
 HAI_CONTEXT_SRC = Path(__file__).resolve().parent.parent / "src"
 
 pytestmark = pytest.mark.skipif(
@@ -156,7 +167,7 @@ def test_naming_the_plugin_module_lands_both_registry_keys_and_they_work(tmp_pat
     assert "WARNINGS []" in result.stdout
     assert "ANNEAL True" in result.stdout
     assert "MEMORYFIELD True" in result.stdout
-    assert "ANNEAL_STORE episode-1" in result.stdout
+    assert "ANNEAL_STORE 00000001" in result.stdout
     assert "MEMORYFIELD_STORE" in result.stdout
     assert "MEMORYFIELD_RETRIEVE the plugin seam test wrote this page" in result.stdout
     assert "EXTERNAL_UNTRUSTED_REFUSED True ExternalWriteRefused" in result.stdout

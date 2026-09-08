@@ -27,9 +27,10 @@ Two ways, one live:
 
 - The engine's `[engine.llamacpp] host = "http://127.0.0.1:18701"` — the whole
   proxy integration, no upstream edit.
-- `hai_context.memory.plugin` registers anneal-memory under `MemoryRegistry` key
-  `anneal`. Held out of `[plugins] modules` until `DECISIONS.md` D.9
-  (store ownership) closes.
+- `hai_context.memory.plugin`, named in `[plugins] modules`, registers
+  anneal-memory under `MemoryRegistry` key `anneal` and the agent's own pages
+  under `memoryfield`. The store is whichever one `HAI_ANNEAL_MCP_COMMAND`
+  names — required, never guessed (`DECISIONS.md` D.9, closed 2026-09-08).
 
 ## Seams
 

@@ -24,8 +24,8 @@ default_backend = "sqlite"
 enabled = false
 
 # Do not auto-inject memory search results into every prompt. Anneal is
-# pulled on demand (the `record` / `retrieve_relevant` tools this backend
-# wraps), never a standing block added to every request.
+# pulled on demand (the `record` / `recall` tools this backend wraps), never a
+# standing block added to every request.
 [agent]
 context_from_memory = false
 
@@ -37,9 +37,8 @@ context_from_memory = false
 #
 #   {"role": "system", "name": "identity", "content": "<anneal continuity file text>"}
 #
-# Everything else this backend can reach — recall / retrieve_relevant /
-# crystal_recall — is a tool call the model makes on demand, not a standing
-# context block.
+# Everything else this backend can reach — recall / crystal_recall — is a tool
+# call the model makes on demand, not a standing context block.
 
 # ---------------------------------------------------------------------------
 # The plugin above launches anneal's MCP server itself (stdio transport) and
@@ -47,8 +46,18 @@ context_from_memory = false
 # (src/hai_context/memory/anneal_backend.py: tag_source), so anneal's own wrap
 # never mistakes machine-originated writes for something a human said:
 #
-#   HAI_ANNEAL_MCP_COMMAND="anneal-memory serve --stdio"
+# The command is required and has no default: left to itself anneal opens the
+# store it picks for itself, which is usually the one the owner's own editor
+# already has a server holding — two processes on one SQLite file unlink each
+# other's WAL. Name the store this deployment owns. `--db` is a global flag and
+# precedes the subcommand (anneal 0.9.9):
+#
+#   HAI_ANNEAL_MCP_COMMAND="anneal-memory --db $HOME/.local/state/hai/anneal/memory.db serve"
 #   HAI_ANNEAL_OPERATOR="dream"        # default "sdk" if unset
+#
+# Create that store once before the engine starts:
+#
+#   anneal-memory --db "$HOME/.local/state/hai/anneal/memory.db" init --project-name "HAI OS"
 
 # ---------------------------------------------------------------------------
 # The fourth tier: memoryfield (calpaterson.com/memoryfields.html) — semantic

@@ -22,10 +22,28 @@ a module that calls them — see `plugin.py`.
 
 from __future__ import annotations
 
-import json
+import re
 from typing import Any
 
 SOURCE_PREFIX = "openjarvis"
+
+#: anneal's `record` tool takes a typed episode and refuses an untyped one.
+#: The `MemoryBackend` contract has no such notion, so a write that arrives
+#: through it is an observation — the type anneal documents as
+#: "pattern/insight", which is what a machine-written memory is. A caller with
+#: a better answer passes `metadata["episode_type"]`.
+EPISODE_TYPES = ("observation", "decision", "tension", "question", "outcome", "context")
+DEFAULT_EPISODE_TYPE = "observation"
+
+#: anneal answers in prose, not JSON: `record` says "Recorded observation
+#: (8cd6c6a9) at <iso>", and `recall` lists "- (id) [type] <iso> [source]:
+#: content". Both are parsed here rather than asked for in another format —
+#: the MCP server has no JSON mode for them (0.9.9, verified on this box).
+RECORDED = re.compile(r"\(([0-9a-f]+)\)")
+EPISODE_LINE = re.compile(
+    r"^- \((?P<id>[0-9a-f]+)\) \[(?P<type>[a-z]+)\] (?P<at>\S+) "
+    r"\[(?P<source>[^\]]*)\]: (?P<content>.*)$"
+)
 
 
 def tag_source(source: str, *, operator: str) -> str:
@@ -69,10 +87,12 @@ def build_backend_class() -> type:
             *,
             operator: str = "sdk",
             record_tool: str = "record",
-            retrieve_tool: str = "retrieve_relevant",
+            retrieve_tool: str = "recall",
+            episode_type: str = DEFAULT_EPISODE_TYPE,
         ) -> None:
             self._client = client
             self._operator = operator
+            self._episode_type = episode_type
             self._record_tool = record_tool
             self._retrieve_tool = retrieve_tool
 
@@ -89,15 +109,25 @@ def build_backend_class() -> type:
             source: str = "",
             metadata: dict[str, Any] | None = None,
         ) -> str:
+            metadata = dict(metadata or {})
+            episode_type = metadata.pop("episode_type", self._episode_type)
+            if episode_type not in EPISODE_TYPES:
+                raise ValueError(f"episode_type {episode_type!r} is not one of {EPISODE_TYPES}")
             result = self._call(
                 self._record_tool,
                 {
                     "content": content,
+                    "episode_type": episode_type,
                     "source": tag_source(source, operator=self._operator),
-                    "metadata": metadata or {},
+                    "metadata": metadata,
                 },
             )
-            return _text(result)
+            text = _text(result)
+            found = RECORDED.search(text)
+            # The sentence is anneal's, the id is the document id this contract
+            # promised its caller — returning the sentence gives a caller a
+            # string it cannot look anything up with.
+            return found.group(1) if found else text
 
         def retrieve(
             self,
@@ -108,19 +138,27 @@ def build_backend_class() -> type:
         ) -> list[RetrievalResult]:
             result = self._call(
                 self._retrieve_tool,
-                {"query": query, "top_k": top_k, **kwargs},
+                {"keyword": query, "limit": top_k, **kwargs},
             )
-            raw = _text(result)
-            episodes = json.loads(raw) if raw else []
-            return [
-                RetrievalResult(
-                    content=episode.get("content", ""),
-                    score=episode.get("score", 0.0),
-                    source=episode.get("source", ""),
-                    metadata=episode.get("metadata", {}),
+            out = []
+            for rank, line in enumerate(_text(result).splitlines()):
+                match = EPISODE_LINE.match(line.strip())
+                if not match:
+                    continue
+                out.append(
+                    RetrievalResult(
+                        content=match["content"],
+                        # anneal's recall is a filter, not a ranking: it returns
+                        # matches newest first and quotes no relevance. The score
+                        # says that and nothing more, rather than inventing a
+                        # similarity the server never computed.
+                        score=1.0 / (rank + 1),
+                        source=match["source"],
+                        metadata={"episode_id": match["id"], "episode_type": match["type"],
+                                  "at": match["at"]},
+                    )
                 )
-                for episode in episodes
-            ]
+            return out
 
         def delete(self, doc_id: str) -> bool:
             raise NotImplementedError(
