@@ -31,6 +31,40 @@ CREATE TABLE IF NOT EXISTS exchanges (
 ADDED_COLUMNS = (("exchanges", "concept_sources", "TEXT"),)
 
 
+def _tokens_in(body: bytes | None) -> int:
+    """`usage.total_tokens` out of one recorded reply, whole or streamed.
+
+    Every real chat request through this proxy is streamed, and a streamed reply is
+    not JSON — it is `data: {...}` frames, so parsing the body as one object failed
+    on its first character and every such exchange counted as zero. The meter read
+    46 tokens on a day that actually spent thousands, and the trust dial reads that
+    number: a budget that is never approached is a budget that never fires.
+
+    The usage frame is the last one carrying it, so the frames are walked from the
+    end and the walk stops at the first hit rather than parsing 180 KB of deltas.
+    """
+    if not body:
+        return 0
+    try:
+        payload = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        payload = None
+    if payload is None:
+        for line in reversed(body.split(b"\n")):
+            if not line.startswith(b"data:") or b'"usage"' not in line:
+                continue
+            try:
+                frame = json.loads(line[5:].strip())
+            except (ValueError, UnicodeDecodeError):
+                continue
+            if isinstance(frame, dict) and isinstance(frame.get("usage"), dict):
+                payload = frame
+                break
+    usage = payload.get("usage") if isinstance(payload, dict) else None
+    tokens = usage.get("total_tokens") if isinstance(usage, dict) else None
+    return tokens if isinstance(tokens, int) else 0
+
+
 def _now() -> str:
     return datetime.now(UTC).isoformat()
 
@@ -106,25 +140,17 @@ class TranscriptStore:
         (UTC ISO strings, the same format `started_at` is written in — the caller converts
         whatever boundary it means into that format before calling).
 
-        `response_body` is a BLOB holding plain JSON text, not something SQLite can filter
-        with `LIKE`, so every candidate row is decoded and parsed here rather than at the
-        query. A row with no `usage` object at all — a `/v1/models` listing, a failed
-        exchange, a streamed reply with no final usage frame — is normal, not corrupt: it
-        contributes zero and is never allowed to raise.
+        `response_body` is a BLOB holding the reply exactly as it came back, not something
+        SQLite can filter with `LIKE`, so every candidate row is decoded here rather than
+        at the query. Two shapes, because the proxy records both: a whole JSON object, and
+        a stream of `data:` frames. A row with no `usage` object at all — a `/v1/models`
+        listing, a failed exchange, a stream the client cut off before the final frame —
+        is normal, not corrupt: it contributes zero and is never allowed to raise.
         """
         total = 0
         for (body,) in self._db.execute(
             "SELECT response_body FROM exchanges WHERE started_at >= ? AND started_at < ?",
             (start, end),
         ):
-            if not body:
-                continue
-            try:
-                payload = json.loads(body)
-            except (ValueError, UnicodeDecodeError):
-                continue
-            usage = payload.get("usage") if isinstance(payload, dict) else None
-            tokens = usage.get("total_tokens") if isinstance(usage, dict) else None
-            if isinstance(tokens, int):
-                total += tokens
+            total += _tokens_in(body)
         return total

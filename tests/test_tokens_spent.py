@@ -93,6 +93,54 @@ def test_tokens_spent_sums_only_rows_inside_the_window_and_skips_usage_less_rows
     assert total == sum(u["total_tokens"] for u in in_window_usages)
 
 
+def _write_streamed_exchange(store: TranscriptStore, *, started_at: str, total: int) -> None:
+    """What a real chat reply looks like on disk: `data:` frames, not one JSON object."""
+    exchange_id = store.begin(
+        method="POST",
+        path="/v1/chat/completions",
+        upstream="http://upstream.invalid:8080",
+        headers={},
+        body=b"{}",
+    )
+    frames = [
+        {"choices": [{"delta": {"content": "hel"}}]},
+        {"choices": [{"delta": {"content": "lo"}}]},
+        {"choices": [{"finish_reason": "stop", "delta": {}}]},
+        {"choices": [], "usage": {"prompt_tokens": 40, "completion_tokens": total - 40,
+                                  "total_tokens": total}},
+    ]
+    body = "".join(f"data: {json.dumps(f)}\n\n" for f in frames) + "data: [DONE]\n\n"
+    store.finish(exchange_id, status=200, headers={}, body=body.encode())
+    _backdate(store, exchange_id, started_at)
+
+
+def test_a_streamed_reply_is_metered_from_its_own_usage_frame(store):
+    """Every real chat request is streamed; parsing that body as one object read zero."""
+    window_start, window_end = "2026-01-02T00:00:00+00:00", "2026-01-03T00:00:00+00:00"
+    _write_streamed_exchange(store, started_at="2026-01-02T05:00:00+00:00", total=636)
+    _write_exchange(
+        store,
+        started_at="2026-01-02T06:00:00+00:00",
+        usage={"completion_tokens": 4, "prompt_tokens": 6, "total_tokens": 10},
+    )
+
+    assert store.tokens_spent(start=window_start, end=window_end) == 646
+
+
+def test_a_stream_that_never_reached_its_usage_frame_counts_zero(store):
+    """A client that hung up mid-reply is normal — it must not raise and must not guess."""
+    exchange_id = store.begin(
+        method="POST", path="/v1/chat/completions",
+        upstream="http://upstream.invalid:8080", headers={}, body=b"{}",
+    )
+    store.finish(exchange_id, status=200, headers={},
+                 body=b'data: {"choices": [{"delta": {"content": "hel"}}]}\n\n')
+    _backdate(store, exchange_id, "2026-01-02T05:00:00+00:00")
+
+    assert store.tokens_spent(
+        start="2026-01-02T00:00:00+00:00", end="2026-01-03T00:00:00+00:00") == 0
+
+
 def test_local_day_bounds_span_exactly_24_hours_bracketing_today():
     start, end = local_day_bounds()
 
