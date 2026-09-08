@@ -16,7 +16,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 from starlette.routing import Route
 
-from hai_context.auth import CREDENTIAL_HEADERS, is_authorized, redact
+from hai_context.auth import CREDENTIAL_HEADERS, GATEWAY, principal, redact
 from hai_context.cloud import RESERVED_COMPLETION_TOKENS, CloudConfig, CloudUpstream, usage_of
 from hai_context.concepts import SOURCES as CONCEPT_SOURCES
 from hai_context.concepts import compose_concepts
@@ -421,8 +421,8 @@ def create_app(
         }
 
     async def compaction(request: Request) -> JSONResponse:
-        if not is_authorized(request.headers, config.token):
-            return _error(401, "shared local token missing or wrong", "invalid_api_key")
+        if principal(request.headers, config.tokens) is None:
+            return _error(401, "local token missing or wrong", "invalid_api_key")
         row = scroll.compaction(int(request.path_params["compaction_id"]))
         if row is None:
             return _error(404, "no such compaction", "not_found")
@@ -430,8 +430,8 @@ def create_app(
 
     async def restore(request: Request) -> JSONResponse:
         """Undo a compaction: its headlines return to the view, its marker stays on record."""
-        if not is_authorized(request.headers, config.token):
-            return _error(401, "shared local token missing or wrong", "invalid_api_key")
+        if principal(request.headers, config.tokens) is None:
+            return _error(401, "local token missing or wrong", "invalid_api_key")
         row = scroll.restore_compaction(int(request.path_params["compaction_id"]))
         if row is None:
             return _error(404, "no such compaction", "not_found")
@@ -440,8 +440,8 @@ def create_app(
 
     async def recall(request: Request) -> JSONResponse:
         """Expand an evicted span back: the turns it holds, verbatim, in sequence order."""
-        if not is_authorized(request.headers, config.token):
-            return _error(401, "shared local token missing or wrong", "invalid_api_key")
+        if principal(request.headers, config.tokens) is None:
+            return _error(401, "local token missing or wrong", "invalid_api_key")
         span = scroll.span(int(request.path_params["span_id"]))
         if span is None:
             return _error(404, "no such span", "not_found")
@@ -451,8 +451,8 @@ def create_app(
 
     async def session_view(request: Request) -> JSONResponse:
         """The scroll as the window sees it: live turns, and one headline per evicted span."""
-        if not is_authorized(request.headers, config.token):
-            return _error(401, "shared local token missing or wrong", "invalid_api_key")
+        if principal(request.headers, config.tokens) is None:
+            return _error(401, "local token missing or wrong", "invalid_api_key")
         key = request.path_params["session"]
         sections = scroll.section_tokens(key)
         policy = scroll.policy
@@ -476,8 +476,8 @@ def create_app(
         )
 
     async def search(request: Request) -> JSONResponse:
-        if not is_authorized(request.headers, config.token):
-            return _error(401, "shared local token missing or wrong", "invalid_api_key")
+        if principal(request.headers, config.tokens) is None:
+            return _error(401, "local token missing or wrong", "invalid_api_key")
         query = request.query_params.get("q", "").strip()
         if not query:
             return _error(400, "search needs a ?q= query", "missing_query")
@@ -486,8 +486,8 @@ def create_app(
 
     async def juice_retrieve(request: Request) -> Response:
         """The verbatim original a ⟦tj:<hash>⟧ marker points at — whole, or a byte range."""
-        if not is_authorized(request.headers, config.token):
-            return _error(401, "shared local token missing or wrong", "invalid_api_key")
+        if principal(request.headers, config.tokens) is None:
+            return _error(401, "local token missing or wrong", "invalid_api_key")
         digest = request.path_params["digest"]
         length = juice.length(digest)
         if length is None:
@@ -520,8 +520,8 @@ def create_app(
         slow as the ledger is long. Report only: a tampered chain still appears here, it
         never blocks a call (RULES, "one escalation contract" — this route is not R4's
         verdict, and a false positive here must not be able to jam escalation shut)."""
-        if not is_authorized(request.headers, config.token):
-            return _error(401, "shared local token missing or wrong", "invalid_api_key")
+        if principal(request.headers, config.tokens) is None:
+            return _error(401, "local token missing or wrong", "invalid_api_key")
         chain = ledger.verify()
         if chain.tampered_id is not None:
             logger.warning("cloud_calls ledger chain broken at row id=%s", chain.tampered_id)
@@ -555,8 +555,8 @@ def create_app(
     async def tokens_spent(request: Request) -> JSONResponse:
         """R9's meter: today's `usage.total_tokens` summed out of recorded exchanges —
         read off disk, never estimated."""
-        if not is_authorized(request.headers, config.token):
-            return _error(401, "shared local token missing or wrong", "invalid_api_key")
+        if principal(request.headers, config.tokens) is None:
+            return _error(401, "local token missing or wrong", "invalid_api_key")
         start, end = local_day_bounds()
         return JSONResponse(
             {
@@ -570,8 +570,8 @@ def create_app(
     async def egress_stream(request: Request) -> Response:
         """The descriptors as they happen, SSE on this box's own port: the cockpit sees what
         is leaving while it leaves. History is the ledger's `egress` rows, not this stream."""
-        if not is_authorized(request.headers, config.token):
-            return _error(401, "shared local token missing or wrong", "invalid_api_key")
+        if principal(request.headers, config.tokens) is None:
+            return _error(401, "local token missing or wrong", "invalid_api_key")
 
         async def body() -> AsyncIterator[bytes]:
             async with events.subscribe() as queue:
@@ -584,9 +584,21 @@ def create_app(
             body(), media_type="text/event-stream", headers={"cache-control": "no-store"}
         )
 
-    async def escalate(request: Request, key: str, purpose: str) -> JSONResponse:
+    async def escalate(request: Request, key: str, purpose: str, who: str) -> JSONResponse:
         """The cloud lane. Our model from the pinned table, our budget, our fence — and one
-        ledger row whether the call left or was refused."""
+        ledger row whether the call left or was refused.
+
+        Only the gateway drives it. Every principal may use the proxy; spending the owner's
+        cloud budget is the engine's job alone, so a leaked non-gateway token cannot buy
+        tokens with it. The refusal is here, at the one door into the lane, rather than at
+        the call sites that reach it."""
+        if who != GATEWAY:
+            return _error(
+                403,
+                f"principal {who!r} may not escalate to the cloud: that lane is the"
+                f" {GATEWAY}'s alone",
+                "principal_forbidden",
+            )
         reason = request.headers.get(REASON_HEADER, "").strip() or "unstated"
         task = request.headers.get(TASK_HEADER, "").strip() or key
         if not config.cloud.configured:
@@ -733,7 +745,8 @@ def create_app(
         path = request.url.path
         recorded_headers = redact(request.headers)
 
-        if not is_authorized(request.headers, config.token):
+        who = principal(request.headers, config.tokens)
+        if who is None:
             exchange_id = store.begin(
                 method=request.method,
                 path=path,
@@ -742,7 +755,7 @@ def create_app(
                 body=body,
             )
             store.finish(exchange_id, status=401, error="unauthenticated")
-            return _error(401, "shared local token missing or wrong", "invalid_api_key")
+            return _error(401, "local token missing or wrong", "invalid_api_key")
 
         messages = chat_messages(request, body)
         key = None
@@ -762,7 +775,7 @@ def create_app(
             tracked_tokens = scroll.live_tokens(key)
             purpose = request.headers.get(ESCALATE_HEADER, "").strip()
             if purpose:
-                return await escalate(request, key, purpose)
+                return await escalate(request, key, purpose, who)
             # Four additive rewrites of the same parsed payload, none touching the scroll
             # above (which already recorded the verbatim original): concept composition
             # (opt-in, config.concept_sources) adds a concept block an enabled evidence

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from hai_context.auth import GATEWAY
 from hai_context.cloud import CloudConfig
 from hai_context.egress import Privacy
 from hai_context.tokenjuice import FLOOR_BYTES
@@ -16,6 +18,10 @@ DEFAULT_PORT = 18701
 # advertises, which silently bypasses the proxy instead of routing through it.
 DEFAULT_UPSTREAM = "http://127.0.0.1:18703"
 DEFAULT_TOKEN_FILE = "~/.config/hai/token"
+# One file per principal: `tokens/gateway`, `tokens/surface`, ... The directory is
+# what makes a caller nameable; the single file above is the pre-migration shape and
+# stays readable so a box that has not re-run install.sh keeps working (see read_tokens).
+DEFAULT_TOKEN_DIR = "~/.config/hai/tokens"
 DEFAULT_DB = "~/.local/share/hai/context/transcripts.sqlite3"
 # The context the upstream model serves; eviction starts at 80% of it (scroll.EVICT_AT).
 DEFAULT_WINDOW_TOKENS = 8192
@@ -44,7 +50,8 @@ class ConfigError(RuntimeError):
 @dataclass(frozen=True)
 class Config:
     upstream: str
-    token: str
+    # principal name -> that caller's own secret. Authorization reads the name.
+    tokens: Mapping[str, str]
     db_path: Path
     host: str = "127.0.0.1"
     port: int = DEFAULT_PORT
@@ -89,10 +96,11 @@ class Config:
     def from_env(cls, env: dict[str, str] | None = None) -> Config:
         env = os.environ if env is None else env
         token_file = Path(env.get("HAI_TOKEN_FILE", DEFAULT_TOKEN_FILE)).expanduser()
+        token_dir = Path(env.get("HAI_TOKEN_DIR", DEFAULT_TOKEN_DIR)).expanduser()
         db_path = Path(env.get("HAI_CONTEXT_DB", DEFAULT_DB)).expanduser()
         return cls(
             upstream=env.get("HAI_CONTEXT_UPSTREAM", DEFAULT_UPSTREAM).rstrip("/"),
-            token=read_token(token_file),
+            tokens=read_tokens(token_dir, token_file),
             db_path=db_path,
             host=env.get("HAI_CONTEXT_HOST", "127.0.0.1"),
             port=int(env.get("HAI_CONTEXT_PORT", DEFAULT_PORT)),
@@ -107,6 +115,40 @@ class Config:
                 s.strip() for s in env.get("HAI_CONCEPT_SOURCES", "").split(",") if s.strip()
             ),
         )
+
+
+def read_tokens(token_dir: Path, legacy_file: Path) -> dict[str, str]:
+    """The token store: principal name -> that principal's own secret.
+
+    `token_dir` holds one file per principal, named after it. A box that has not
+    re-run `install.sh` has no such directory, only the pre-migration shared file —
+    that secret is loaded as `gateway`, which is the authority every holder of that
+    file already has today, so nothing breaks on the next restart.
+    """
+    tokens: dict[str, str] = {}
+    if token_dir.is_dir():
+        for path in sorted(token_dir.iterdir()):
+            if not path.is_file():
+                continue
+            try:
+                secret = path.read_text(encoding="utf-8").strip()
+            except OSError as exc:
+                raise ConfigError(f"token for principal {path.name!r} unreadable: {exc}") from exc
+            if secret:
+                tokens[path.name] = secret
+    if tokens:
+        return tokens
+    return {GATEWAY: read_token(legacy_file)}
+
+
+def token_for(tokens: Mapping[str, str], principal: str) -> str:
+    """The secret this caller presents. Before migration the store holds only the one
+    shared secret, and every caller presents it — exactly today's behaviour."""
+    if principal in tokens:
+        return tokens[principal]
+    if set(tokens) == {GATEWAY}:
+        return tokens[GATEWAY]
+    raise ConfigError(f"no token for principal {principal!r} in the token store")
 
 
 def read_token(path: Path) -> str:

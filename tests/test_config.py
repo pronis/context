@@ -34,4 +34,4 @@ def test_env_defaults_to_the_context_port(tmp_path):
     )
 
     assert (config.port, config.host) == (DEFAULT_PORT, "127.0.0.1")
-    assert config.token == "s3cret"
+    assert config.tokens == {"gateway": "s3cret"}

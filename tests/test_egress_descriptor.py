@@ -249,7 +249,7 @@ def local_config(tmp_path, **overrides) -> Config:
     token_file.write_text(TOKEN + "\n")
     fields = {
         "upstream": "http://127.0.0.1:8080",
-        "token": TOKEN,
+        "tokens": {"gateway": TOKEN},
         "db_path": tmp_path / "transcripts.sqlite3",
         "privacy": Privacy(local_only=True),
     }

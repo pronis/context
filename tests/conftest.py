@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from hai_context.app import create_app
+from hai_context.auth import GATEWAY
 from hai_context.cloud import CloudConfig
 from hai_context.config import Config
 
@@ -121,7 +122,7 @@ def config(tmp_path, cloud: CloudConfig) -> Config:
     token_file.write_text(TOKEN + "\n")
     return Config(
         upstream="http://upstream.invalid:8080",
-        token=TOKEN,
+        tokens={GATEWAY: TOKEN},
         db_path=tmp_path / "transcripts.sqlite3",
         cloud=cloud,
     )

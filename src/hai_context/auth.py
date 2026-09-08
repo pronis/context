@@ -1,8 +1,16 @@
-"""Shared-local-token check (Spec 2 rule 5): every sidecar port authenticates."""
+"""Who is calling (Spec 2 rule 5): every sidecar port authenticates, by principal.
+
+One token per caller, not one for all: `auth` answers *which* caller, so a rule can
+depend on it (only `gateway` may drive the cloud escalation lane, app.escalate).
+"""
 
 from __future__ import annotations
 
 import hmac
+from collections.abc import Mapping
+
+# The engine (`jarvis serve`), the one principal allowed to escalate to the cloud.
+GATEWAY = "gateway"
 
 # An OpenAI client sends the key as a bearer; the sense adapters send a plain header.
 CREDENTIAL_HEADERS = ("authorization", "x-api-key", "api-key", "x-hai-token")
@@ -24,11 +32,15 @@ def presented_token(headers) -> str | None:
     return None
 
 
-def is_authorized(headers, token: str) -> bool:
+def principal(headers, tokens: Mapping[str, str]) -> str | None:
+    """The name of the caller whose token was presented, or None for no/unknown token."""
     presented = presented_token(headers)
     if presented is None:
-        return False
-    return hmac.compare_digest(presented, token)
+        return None
+    for name, secret in tokens.items():
+        if hmac.compare_digest(presented, secret):
+            return name
+    return None
 
 
 def redact(headers) -> dict[str, str]:
