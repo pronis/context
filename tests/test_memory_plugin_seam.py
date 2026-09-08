@@ -23,7 +23,7 @@ starlette/httpx/uvicorn; `uv sync --locked` never pulls it in), so this
 file's own venv can never `import openjarvis` directly.
 
 The real source IS on this machine, though, in the sibling EvolveJarvis
-checkout (`~/Documents/GitHub/EvolveJarvis/src`) — the fork hai-os actually
+checkout (`~/Documents/GitHub/hai-os/EvolveJarvis/src`) — the fork hai-os actually
 runs, and the only one of the two OpenJarvis checkouts on disk that even has
 `openjarvis/system/plugins.py` (plain upstream open-jarvis/OpenJarvis, at
 `~/Documents/GitHub/OpenJarvis`, has no plugin loader at all — verified by
