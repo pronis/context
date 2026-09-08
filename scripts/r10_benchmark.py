@@ -15,6 +15,13 @@ its own: a real model's context is often large enough to swallow the raw bytes e
 a policy budget inside those bytes is blown, so both checks run and are reported
 separately.
 
+A third, small-window session (its own llama-server, started with a small
+LLAMA_CTX_SIZE) makes the forwarded-body check itself falsifiable: against a small real
+window an ordinary body genuinely overflows on the first attempt, so the bytes
+`store.begin` recorded (app.py:824, before B3 ever runs) are honestly too big — see
+`build_small_window_request`'s docstring for why this, and not the B3 compacted-retry
+body, is what the check has to catch.
+
 What this benchmark is and is not: `Qwen3-0.6B-Q8_0.gguf` is a CI fixture, picked because
 it runs cheaply in a script — it is NOT the deployment target. The target is Qwen3.8 27B
 on the Tiiny AI Pocket Lab (arrived August 2026; `HAI OS PRD.md:206` cross-references
@@ -71,6 +78,9 @@ UPSTREAM = f"http://127.0.0.1:{PORT}"
 # reaches the model as a successful call (its point is the tracked-accounting check
 # failing loudly, not an upstream context-length error).
 LLAMA_CTX_SIZE = int(os.environ.get("LLAMA_CTX_SIZE", "16384"))
+# The small-window scenario's own server: small enough that an ordinary (not
+# purpose-oversized) body genuinely overflows it. See build_small_window_request.
+SMALL_CTX_SIZE = int(os.environ.get("LLAMA_R10_SMALL_CTX", "1024"))
 
 
 def identity_text() -> str:
@@ -204,7 +214,51 @@ def build_request(*, oversized: bool) -> dict:
     }
 
 
-def start_llama_server() -> subprocess.Popen:
+def build_small_window_request() -> dict:
+    """Third scenario: makes the *forwarded-body* check itself fail, honestly — run
+    against a llama-server started with SMALL_CTX_SIZE, not LLAMA_CTX_SIZE.
+
+    T1 measured that no scenario built for the real 16384-token window can ever blow
+    that check: the oversized scenario's raw body (7405 tokens) is *smaller* than
+    golden's (10959) by construction, and both fit. Two ways to make it falsifiable:
+
+      1. Assert on the B3 compacted-retry body instead of the original.
+      2. Run an ordinary (not purpose-oversized) body against a small real window, so
+         it overflows on the first attempt.
+
+    (1) doesn't work: `store.begin(body=body)` (app.py:824) runs before B3's retry
+    logic ever touches the request, so `store.exchanges()[-1]["request_body"]` always
+    holds the *first* attempt's bytes — there is no stored record of what the
+    compacted retry actually sent to assert against.
+
+    That is exactly what (2) needs, not a problem to route around: this scenario's
+    point is that the *first* forwarded body was genuinely too big for the real window
+    — that is *why* B3 fires — so the recorded bytes are honestly the ones to check.
+    The proxy's own answer to the caller still comes back 200 (B3's compacted retry
+    gets this request's squeezed-to-almost-nothing tool message under the small
+    window), proving the check can flag a first attempt that overflowed even when the
+    session it belongs to ultimately succeeds.
+    """
+    messages = [
+        {"role": "system", "content": identity_text()},
+        {"role": "system", "name": "task", "content": task_text()},
+        # All the bulk lives in one tool-role message on purpose: B3's compact_body
+        # squeezes only role=="tool" content (artifacts.py squeeze_tool_messages,
+        # floor=0) to a small stash marker — history messages are untouched by B3, so
+        # keeping them out of this request is what makes the compacted retry small.
+        {"role": "tool", "name": "retrieved", "content": tool_schemas() + (" filler" * 6000)},
+        {"role": "user", "content": "Give me the triage summary now."},
+    ]
+    return {
+        "model": "qwen3",
+        "session": "r10-small-window",
+        "max_tokens": 24,
+        "stream": False,
+        "messages": messages,
+    }
+
+
+def start_llama_server(ctx_size: int = LLAMA_CTX_SIZE) -> subprocess.Popen:
     if not LLAMA_SERVER.exists():
         sys.exit(f"FAIL: llama-server binary not found at {LLAMA_SERVER}")
     if not MODEL.exists():
@@ -220,7 +274,7 @@ def start_llama_server() -> subprocess.Popen:
             "--port",
             str(PORT),
             "-c",
-            str(LLAMA_CTX_SIZE),
+            str(ctx_size),
             "-np",
             "1",
             "--slots",
@@ -246,6 +300,14 @@ def start_llama_server() -> subprocess.Popen:
     sys.exit("FAIL: llama-server never became healthy within 120s")
 
 
+def stop_llama_server(proc: subprocess.Popen) -> None:
+    proc.terminate()
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+
+
 def breakdown_table(sections: dict[str, int], budgets: dict[str, int], window: int) -> str:
     lines = [f"{'section':<10} {'tokens':>8} {'budget':>8}"]
     for name in sorted(set(sections) | set(budgets)):
@@ -254,7 +316,9 @@ def breakdown_table(sections: dict[str, int], budgets: dict[str, int], window: i
     return "\n".join(lines)
 
 
-async def run_scenario(*, oversized: bool) -> tuple[bool, bool, str]:
+async def run_scenario(
+    *, oversized: bool = False, request: dict | None = None
+) -> tuple[bool, bool, str]:
     config = Config(
         upstream=UPSTREAM,
         token="r10-bench-token",
@@ -263,7 +327,7 @@ async def run_scenario(*, oversized: bool) -> tuple[bool, bool, str]:
     upstream_client = httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10.0))
     app = create_app(config, upstream_client)
     transport = httpx.ASGITransport(app=app)
-    request = build_request(oversized=oversized)
+    request = request or build_request(oversized=oversized)
     key = request.pop("session")
     async with httpx.AsyncClient(transport=transport, base_url="http://ctx") as talk:
         response = await talk.post(
@@ -316,6 +380,8 @@ async def run_scenario(*, oversized: bool) -> tuple[bool, bool, str]:
 
 
 async def main() -> int:
+    failed = False
+
     server = start_llama_server()
     try:
         golden_body_fits, golden_tracked_fits, golden_table = await run_scenario(oversized=False)
@@ -325,36 +391,52 @@ async def main() -> int:
         over_body_fits, over_tracked_fits, over_table = await run_scenario(oversized=True)
         print("\n== oversized session (tracked accounting must be rejected) ==")
         print(over_table)
-
-        failed = False
-        if not golden_body_fits or not golden_tracked_fits:
-            print("\nR10 BENCHMARK FAILED: the golden session does not fit the window.")
-            failed = True
-        if over_tracked_fits:
-            print(
-                "\nR10 BENCHMARK FAILED: the loud-failure path never fires — the oversized "
-                "pinned block was not flagged by the tracked accounting."
-            )
-            failed = True
-        if over_body_fits:
-            # Not a failure: the pinned block was sized to blow its policy budget, not
-            # necessarily the model's whole (often much larger) real window. Reported so
-            # a reader does not mistake this for the loud-failure check above.
-            print(
-                "\nNote: the oversized request's forwarded body still fit the upstream's "
-                "real window — expected when the window is honestly measured and large; "
-                "the tracked-accounting check above is what proves the loud failure fires."
-            )
-        if failed:
-            return 1
-        print("\nR10 BENCHMARK PASSED.")
-        return 0
     finally:
-        server.terminate()
-        try:
-            server.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            server.kill()
+        stop_llama_server(server)
+
+    if not golden_body_fits or not golden_tracked_fits:
+        print("\nR10 BENCHMARK FAILED: the golden session does not fit the window.")
+        failed = True
+    if over_tracked_fits:
+        print(
+            "\nR10 BENCHMARK FAILED: the loud-failure path never fires — the oversized "
+            "pinned block was not flagged by the tracked accounting."
+        )
+        failed = True
+    if over_body_fits:
+        # Not a failure: the pinned block was sized to blow its policy budget, not
+        # necessarily the model's whole (often much larger) real window. Reported so
+        # a reader does not mistake this for the loud-failure check above.
+        print(
+            "\nNote: the oversized request's forwarded body still fit the upstream's "
+            "real window — expected when the window is honestly measured and large; "
+            "the tracked-accounting check above is what proves the loud failure fires."
+        )
+
+    # Third scenario, its own small-context server — see build_small_window_request's
+    # docstring for why a small real window, not the B3 retry body, is what falsifies
+    # the forwarded-body check.
+    small_server = start_llama_server(ctx_size=SMALL_CTX_SIZE)
+    try:
+        small_body_fits, _small_tracked_fits, small_table = await run_scenario(
+            request=build_small_window_request()
+        )
+        print("\n== small-window session (forwarded-body check must be rejected) ==")
+        print(small_table)
+    finally:
+        stop_llama_server(small_server)
+
+    if small_body_fits:
+        print(
+            "\nR10 BENCHMARK FAILED: the forwarded-body check never fires — a first "
+            "attempt that genuinely overflowed the real window was not flagged."
+        )
+        failed = True
+
+    if failed:
+        return 1
+    print("\nR10 BENCHMARK PASSED.")
+    return 0
 
 
 if __name__ == "__main__":
