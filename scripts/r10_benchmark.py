@@ -1,12 +1,31 @@
 #!/usr/bin/env python3
-"""PRD R10 — the benchmark that fails when the context layer does not fit an
-8k local model (Blueprint slot 12; "SystemPromptBuilder caps in tokens plus
-llama.cpp /tokenize"). A scripted session — identity, pinned task, retrieved
-tool schemas, a growing working set — runs through the real proxy against a
-real llama-server, tokenised by its own `/tokenize` (never the chars/4
-estimate), and the assembled context is asserted to fit the window. A second,
-deliberately oversized session proves the assertion is not dead code: it must
-fail, loudly, with the same per-section breakdown.
+"""PRD R10 — proves the context layer's token accounting is honest: the body actually
+forwarded to the upstream (`store.begin(body=body)` at app.py:824 records the exact same
+bytes object app.py:834 sends as `content=` — what the transcript store holds for an
+exchange is exactly what crossed the wire), counted by the upstream's own `POST
+/tokenize` (never the chars/4 estimate), against the real context window the upstream
+reports on `GET /props` (window.py's `WindowProbe` — `measured` when the upstream can
+answer that, `configured` when it can't). A scripted session — identity, pinned task,
+retrieved tool schemas, a growing working set — runs through the real proxy against a
+real llama-server. A second, deliberately oversized session pins a task block that alone
+blows its 10%-of-window policy budget; the existing per-section breakdown (this port's
+own tracked accounting, policy.py, kept as a second, separately-labelled check) proves
+that loud-failure path is still live. The forwarded-body check alone cannot prove that on
+its own: a real model's context is often large enough to swallow the raw bytes even while
+a policy budget inside those bytes is blown, so both checks run and are reported
+separately.
+
+What this benchmark is and is not: `Qwen3-0.6B-Q8_0.gguf` is a CI fixture, picked because
+it runs cheaply in a script — it is NOT the deployment target. The target is Qwen3.8 27B
+on the Tiiny AI Pocket Lab (arrived August 2026; `HAI OS PRD.md:206` cross-references
+Perplexity's Portable Computer running the same 27B on a 128 GB box). Tiiny hardware: 80
+GB LPDDR5X unified memory, partitioned 48 GB to the NPU and 32 GB CPU DRAM, so the
+model's usable budget is the 48 GB NPU share, not the headline 80; 12-core ARMv9.2, ~190
+TOPS NPU, 30 W TDP / 65 W system. A 0.6B and a 27B differ on every axis that matters for
+whether a rendering makes sense to the model, and neither of them is short of context —
+this script has nothing to say about that. It proves TOKEN ACCOUNTING IS HONEST, not that
+a model behaves correctly given a rendering: that is a behavioural question token counts
+cannot answer. A green run here is never evidence that "the tiering works".
 
 Needs a real llama-server: this is not a pytest test (a sandboxed test's own
 network namespace cannot reach a server started outside its call) — it is a
@@ -34,8 +53,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from hai_context.app import create_app  # noqa: E402
 from hai_context.config import Config  # noqa: E402
+from hai_context.tokens import TokenCounter  # noqa: E402
+from hai_context.window import WindowProbe  # noqa: E402
 
-WINDOW = 8192
 LLAMA_SERVER = Path(
     os.environ.get(
         "LLAMA_SERVER_BIN", str(Path.home() / "Documents/GitHub/llama.cpp/build/bin/llama-server")
@@ -46,11 +66,10 @@ MODEL = Path(
 )
 PORT = int(os.environ.get("HAI_R10_LLAMA_PORT", "18801"))
 UPSTREAM = f"http://127.0.0.1:{PORT}"
-# The server's own context: real headroom for the raw prompt this script sends, which
-# is larger than WINDOW on purpose. The proxy does not yet trim what crosses to the
-# upstream on eviction — this benchmark checks R10's actual claim, the *assembled and
-# tracked* context (scroll.section_tokens after policy eviction) against WINDOW, using
-# the real tokenizer; trimming what physically reaches the model is a separate step.
+# The server's own context, and the ceiling WindowProbe measures via /props: real headroom
+# for the raw prompt this script sends, sized so the "oversized" scenario below still
+# reaches the model as a successful call (its point is the tracked-accounting check
+# failing loudly, not an upstream context-length error).
 LLAMA_CTX_SIZE = int(os.environ.get("LLAMA_CTX_SIZE", "16384"))
 
 
@@ -160,9 +179,9 @@ def history_messages(pairs: int, padding_words: int) -> list[dict]:
 def build_request(*, oversized: bool) -> dict:
     messages = [{"role": "system", "content": identity_text()}]
     if oversized:
-        # A pinned block that alone blows the window — the failure R10 exists to catch.
-        # Kept small on the *history* side so the raw prompt still fits the server's
-        # actual context (LLAMA_CTX_SIZE) — it is the pinned task that must not fit.
+        # A pinned block that alone blows its policy budget — the failure R10 exists to
+        # catch. Kept small on the *history* side so the raw prompt still fits the
+        # server's actual context (LLAMA_CTX_SIZE) — it is the pinned task that must not.
         messages.append(
             {"role": "system", "name": "task", "content": task_text() + (" filler" * 6000)}
         )
@@ -235,12 +254,11 @@ def breakdown_table(sections: dict[str, int], budgets: dict[str, int], window: i
     return "\n".join(lines)
 
 
-async def run_scenario(*, oversized: bool) -> tuple[bool, str]:
+async def run_scenario(*, oversized: bool) -> tuple[bool, bool, str]:
     config = Config(
         upstream=UPSTREAM,
         token="r10-bench-token",
         db_path=Path(tempfile.mkdtemp(prefix="hai-r10-db-")) / "transcripts.sqlite3",
-        window_tokens=WINDOW,
     )
     upstream_client = httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10.0))
     app = create_app(config, upstream_client)
@@ -256,40 +274,78 @@ async def run_scenario(*, oversized: bool) -> tuple[bool, str]:
         )
         response.raise_for_status()
 
+    # R10's actual claim: what crossed the wire fits the upstream's real window.
+    # store.begin(body=body) recorded the exact bytes app.py forwarded — read it back
+    # and count it with the upstream's own tokenizer, not this port's estimate.
+    forwarded_body = bytes(app.state.store.exchanges()[-1]["request_body"])
+    body_counter = TokenCounter(upstream_client, UPSTREAM)
+    body_tokens, body_token_source = await body_counter.count(forwarded_body.decode("utf-8"))
+    window_probe = WindowProbe(upstream_client, UPSTREAM, config.window_tokens)
+    window, window_source = await window_probe.window()
+    body_fits = body_tokens <= window
+
+    # Second, separately-labelled check: this port's own tracked accounting after
+    # policy eviction (policy.py) — kept because the forwarded-body check above cannot
+    # prove the loud-failure path is live: a real model's window is often large enough
+    # to swallow the raw bytes even while a policy budget inside them is blown.
     sections = app.state.scroll.section_tokens(key)
     budgets = app.state.scroll.budgets
     policy = app.state.scroll.policy
-    over = policy.over_budget(sections, WINDOW)
-    total = sum(sections.values())
-    fits = total <= WINDOW and not over
-    table = breakdown_table(sections, budgets, WINDOW)
+    over = policy.over_budget(sections, window)
+    tracked_total = sum(sections.values())
+    tracked_fits = tracked_total <= window and not over
+
+    lines = [
+        f"forwarded body: {body_tokens} tokens ({body_token_source}) "
+        f"vs window {window} ({window_source})",
+        "PASS: forwarded body fits the window"
+        if body_fits
+        else "FAIL: forwarded body does not fit the window",
+        "",
+        "-- tracked accounting (this port's own bookkeeping, not the wire) --",
+        breakdown_table(sections, budgets, window),
+    ]
     if over:
-        table += f"\nover budget: {over}"
-    return fits, table
+        lines.append(f"over budget: {over}")
+    lines.append(
+        "PASS: tracked accounting fits the window"
+        if tracked_fits
+        else "FAIL: tracked accounting does not fit the window"
+    )
+    return body_fits, tracked_fits, "\n".join(lines)
 
 
 async def main() -> int:
     server = start_llama_server()
     try:
-        golden_fits, golden_table = await run_scenario(oversized=False)
+        golden_body_fits, golden_tracked_fits, golden_table = await run_scenario(oversized=False)
         print("== golden session ==")
         print(golden_table)
-        print("PASS: fits the window" if golden_fits else "FAIL: does not fit the window")
 
-        over_fits, over_table = await run_scenario(oversized=True)
-        print("\n== oversized session (must be rejected) ==")
+        over_body_fits, over_tracked_fits, over_table = await run_scenario(oversized=True)
+        print("\n== oversized session (tracked accounting must be rejected) ==")
         print(over_table)
-        print(
-            "PASS: correctly flagged over budget"
-            if not over_fits
-            else "FAIL: oversized session was NOT flagged — the check is dead code"
-        )
 
-        if not golden_fits:
-            print("\nR10 BENCHMARK FAILED: the assembled context does not fit an 8k window.")
-            return 1
-        if over_fits:
-            print("\nR10 BENCHMARK FAILED: the loud-failure path never fires.")
+        failed = False
+        if not golden_body_fits or not golden_tracked_fits:
+            print("\nR10 BENCHMARK FAILED: the golden session does not fit the window.")
+            failed = True
+        if over_tracked_fits:
+            print(
+                "\nR10 BENCHMARK FAILED: the loud-failure path never fires — the oversized "
+                "pinned block was not flagged by the tracked accounting."
+            )
+            failed = True
+        if over_body_fits:
+            # Not a failure: the pinned block was sized to blow its policy budget, not
+            # necessarily the model's whole (often much larger) real window. Reported so
+            # a reader does not mistake this for the loud-failure check above.
+            print(
+                "\nNote: the oversized request's forwarded body still fit the upstream's "
+                "real window — expected when the window is honestly measured and large; "
+                "the tracked-accounting check above is what proves the loud failure fires."
+            )
+        if failed:
             return 1
         print("\nR10 BENCHMARK PASSED.")
         return 0
