@@ -29,8 +29,12 @@ Two ways, one live:
   proxy integration, no upstream edit.
 - `hai_context.memory.plugin`, named in `[plugins] modules`, registers
   anneal-memory under `MemoryRegistry` key `anneal` and the agent's own pages
-  under `memoryfield`. The store is whichever one `HAI_ANNEAL_MCP_COMMAND`
-  names — required, never guessed (`DECISIONS.md` D.9, closed 2026-09-08).
+  under `memoryfield`, and a composite over both plus the engine's own sqlite
+  documents tier under `hai`. Only the composite is ever built by the engine:
+  every instantiation site reads one value, `[memory] default_backend`, so
+  `default_backend = "hai"` is what turns the other tiers on. The store is
+  whichever one `HAI_ANNEAL_MCP_COMMAND` names — required, never guessed
+  (`DECISIONS.md` D.9, closed 2026-09-08).
 
 ## Seams
 
@@ -70,6 +74,7 @@ Two ways, one live:
 | `src/hai_context/events.py` | the local event stream |
 | `src/hai_context/memory/anneal_backend.py` | anneal-memory as a `MemoryRegistry` backend (Blueprint slot 4) |
 | `src/hai_context/memory/memoryfield.py` | semantic recall over agent-written memory (slot 4, fourth tier) |
+| `src/hai_context/memory/composite.py` | the `hai` backend: routes a write to one tier, interleaves recall across all three |
 | `src/hai_context/memory/plugin.py` | activation shim for `[plugins] modules` |
 | `src/hai_context/memory/code_seed.py`, `skill_seed.py` | seed the memoryfield tier — one page per code capability, one per skill |
 

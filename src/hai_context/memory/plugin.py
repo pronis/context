@@ -26,6 +26,7 @@ import os
 import shlex
 
 from hai_context.memory.anneal_backend import register
+from hai_context.memory.composite import register as register_composite
 from hai_context.memory.memoryfield import register_from_env
 
 #: The shape a deployment sets `HAI_ANNEAL_MCP_COMMAND` to. `--db` is a global
@@ -56,3 +57,7 @@ register(_client(), operator=os.environ.get("HAI_ANNEAL_OPERATOR", "sdk"))
 # `[plugins] modules`, one key each in MemoryRegistry. Silently skipped when
 # HAI_MEMORYFIELD_ROOT is unset, so an anneal-only deployment is unaffected.
 register_from_env()
+# The `hai` composite over all three tiers, for `[memory] default_backend`.
+# It resolves whichever tiers exist when it is created, so it is registered
+# unconditionally — see composite.py.
+register_composite()

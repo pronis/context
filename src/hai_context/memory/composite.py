@@ -1,0 +1,203 @@
+"""The `hai` composite backend: one `MemoryRegistry` key over the three tiers.
+
+Every engine instantiation site reads one config value,
+`config.memory.default_backend`, so exactly one backend is ever built
+(`cli/ask.py`, `cli/serve.py`, `system/builder.py`, `cli/memory_cmd.py`,
+`sdk.py`). While it says `sqlite`, the `anneal` and `memoryfield` keys this
+package registers are reachable only by name and nothing in the engine asks
+for them by name — registered, never constructed. Setting it to `hai` builds
+this instead, which composes the three already-registered backends rather
+than adding a fourth store.
+
+**store() routes, it never fans out.** `metadata["tier"]` wins if a caller
+sets one; otherwise `metadata["episode_type"]` means anneal and
+`metadata["provenance"]` means memoryfield (each tier's own kwarg, so the
+caller that knows the tier is already saying so), and everything else goes to
+sqlite, the document-chunk tier the ABC describes. Writing one content to
+three stores was rejected: `hai-os/DECISIONS.md` D.10 — anneal is not a
+monitoring sink, and a tier holding every agent scratch write makes `recall` a
+log search. The returned id is `<tier>:<tier's own id>` so `delete` can find it
+again.
+
+**retrieve() interleaves by rank, it does not sort by score.** The tiers'
+scores are not comparable — anneal's is `1/(rank+1)` and explicitly not a
+similarity, memoryfield's is a real cosine, sqlite's is its own — so sorting
+them together would let one tier's scale decide the whole list, and the score
+floor downstream (`tools/storage/context.py`, `r.score >= cfg.min_score`)
+would then cut by scale rather than by relevance. Each tier is asked for
+`top_k`, its own ranking is kept, and the merged list takes rank 0 of every
+tier, then rank 1, and so on. The score handed downstream is the composite
+position, `1/(position+1)`, which is the one quantity every tier's answer
+shares; the tier's own score survives in `metadata["tier_score"]`.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+log = logging.getLogger(__name__)
+
+#: Tier order — both the construction order and the interleave order at equal
+#: rank. memoryfield first because its rank 0 is a real semantic match.
+TIERS = ("memoryfield", "anneal", "sqlite")
+
+#: Where a write with no tier hint goes: the document-chunk store, which is
+#: what the `MemoryBackend` ABC describes and the only tier that can delete.
+DEFAULT_TIER = "sqlite"
+
+
+def route(metadata: dict[str, Any]) -> str:
+    """The store() routing rule. Consumes `metadata["tier"]` when present."""
+    tier = metadata.pop("tier", None)
+    if tier is not None:
+        if tier not in TIERS:
+            raise ValueError(f"metadata['tier'] {tier!r} is not one of {TIERS}")
+        return str(tier)
+    if "episode_type" in metadata:
+        return "anneal"
+    if "provenance" in metadata:
+        return "memoryfield"
+    return DEFAULT_TIER
+
+
+def open_tiers(**kwargs: Any) -> dict[str, Any]:
+    """Build every registered tier, in `TIERS` order, skipping what fails.
+
+    `db_path` is forwarded to sqlite only — it is what `cli/serve.py` and
+    `system/builder.py` pass to `MemoryRegistry.create` whatever the key is.
+    """
+    from openjarvis.core.registry import MemoryRegistry
+
+    db_path = kwargs.pop("db_path", None)
+    tiers: dict[str, Any] = {}
+    for name in TIERS:
+        if not MemoryRegistry.contains(name):
+            continue
+        try:
+            if name == "sqlite" and db_path:
+                tiers[name] = MemoryRegistry.create(name, db_path=db_path, **kwargs)
+            else:
+                tiers[name] = MemoryRegistry.create(name, **kwargs)
+        except Exception:
+            log.warning("memory tier %r could not be built; the composite runs without it",
+                        name, exc_info=True)
+    return tiers
+
+
+def build_backend_class() -> type:
+    """Build `HaiMemoryBackend`, importing OpenJarvis's ABC lazily."""
+    from openjarvis.tools.storage._stubs import MemoryBackend, RetrievalResult
+
+    class HaiMemoryBackend(MemoryBackend):
+        """One backend over anneal, memoryfield and sqlite. See the module docstring."""
+
+        backend_id = "hai"
+
+        def __init__(self, tiers: dict[str, Any]) -> None:
+            self.tiers = tiers
+
+        def store(
+            self,
+            content: str,
+            *,
+            source: str = "",
+            metadata: dict[str, Any] | None = None,
+        ) -> str:
+            metadata = dict(metadata or {})
+            tier = route(metadata)
+            backend = self.tiers.get(tier)
+            if backend is None:
+                raise RuntimeError(
+                    f"memory tier {tier!r} is not available; a write is refused rather "
+                    f"than diverted to another tier (available: {sorted(self.tiers)})"
+                )
+            return f"{tier}:{backend.store(content, source=source, metadata=metadata)}"
+
+        def retrieve(
+            self,
+            query: str,
+            *,
+            top_k: int = 5,
+            **kwargs: Any,
+        ) -> list[RetrievalResult]:
+            ranked: list[tuple[str, list[Any]]] = []
+            for name, backend in self.tiers.items():
+                try:
+                    hits = list(backend.retrieve(query, top_k=top_k, **kwargs))[:top_k]
+                except Exception:
+                    # A dead anneal subprocess degrades the answer; it never
+                    # takes out the turn.
+                    log.warning("memory tier %r failed to answer; skipping it",
+                                name, exc_info=True)
+                    continue
+                if hits:
+                    ranked.append((name, hits))
+
+            merged: list[tuple[str, int, Any]] = []
+            for rank in range(top_k):
+                for name, hits in ranked:
+                    if rank < len(hits):
+                        merged.append((name, rank, hits[rank]))
+
+            out = []
+            for position, (name, rank, hit) in enumerate(merged[:top_k]):
+                metadata = dict(getattr(hit, "metadata", None) or {})
+                metadata |= {"tier": name, "tier_rank": rank, "tier_score": hit.score}
+                out.append(
+                    RetrievalResult(
+                        content=hit.content,
+                        score=1.0 / (position + 1),
+                        source=hit.source or name,
+                        metadata=metadata,
+                    )
+                )
+            return out
+
+        def delete(self, doc_id: str) -> bool:
+            """Delete by the `<tier>:<id>` this backend's `store` returned.
+
+            An id minted elsewhere is offered to the tiers that can delete. An
+            anneal id routes to anneal, which raises: the composite reports the
+            tier's refusal rather than returning a `False` that reads as
+            "no such document".
+            """
+            tier, _, native = doc_id.partition(":")
+            if native and tier in self.tiers:
+                return self.tiers[tier].delete(native)
+            for name in TIERS:
+                backend = self.tiers.get(name)
+                if backend is None:
+                    continue
+                try:
+                    if backend.delete(doc_id):
+                        return True
+                except NotImplementedError:
+                    continue
+            return False
+
+        def clear(self) -> None:
+            raise NotImplementedError(
+                "the hai composite is never cleared: only its sqlite tier can be wiped, "
+                "and wiping that alone would report a clear anneal and memoryfield "
+                "refused. Clear a tier through its own MemoryRegistry key."
+            )
+
+    return HaiMemoryBackend
+
+
+def register() -> None:
+    """Register the composite under the fixed key `"hai"`. Idempotent.
+
+    The tiers are resolved when the backend is created, not here, so this may
+    run before or after the tiers register themselves.
+    """
+    from openjarvis.core.registry import MemoryRegistry
+
+    if MemoryRegistry.contains("hai"):
+        return
+    backend_cls = build_backend_class()
+    MemoryRegistry.register_value("hai", lambda **kwargs: backend_cls(open_tiers(**kwargs)))
+
+
+__all__ = ["TIERS", "DEFAULT_TIER", "route", "open_tiers", "build_backend_class", "register"]

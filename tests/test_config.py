@@ -30,7 +30,13 @@ def test_env_defaults_to_the_context_port(tmp_path):
     (tmp_path / "token").write_text("s3cret")
 
     config = Config.from_env(
-        {"HAI_TOKEN_FILE": str(tmp_path / "token"), "HAI_CONTEXT_DB": str(tmp_path / "db")}
+        {
+            "HAI_TOKEN_FILE": str(tmp_path / "token"),
+            # Without this the box's own ~/.config/hai/tokens/ answers and the
+            # legacy single-file path under test never runs.
+            "HAI_TOKEN_DIR": str(tmp_path / "tokens"),
+            "HAI_CONTEXT_DB": str(tmp_path / "db"),
+        }
     )
 
     assert (config.port, config.host) == (DEFAULT_PORT, "127.0.0.1")
