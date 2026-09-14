@@ -176,6 +176,38 @@ def build_backend_class() -> type:
                     continue
             return False
 
+        def count(self) -> int:
+            """Documents across every tier that can be counted.
+
+            `/v1/memory/stats` calls this and turns an exception into a 500, so a
+            tier that cannot count (anneal has no such call, and a tier can be
+            absent entirely) contributes nothing rather than taking the endpoint
+            down. That makes this a floor, not a census — which is the honest
+            reading anyway, since the tiers do not share a notion of "document".
+            """
+            total = 0
+            for name in TIERS:
+                backend = self.tiers.get(name)
+                counter = getattr(backend, "count", None)
+                if counter is None:
+                    continue
+                try:
+                    total += int(counter())
+                except Exception:
+                    log.debug("memory tier %r could not be counted", name, exc_info=True)
+            return total
+
+        def close(self) -> None:
+            """Close every tier that can be closed. Never raises: a shutdown path."""
+            for name in TIERS:
+                closer = getattr(self.tiers.get(name), "close", None)
+                if closer is None:
+                    continue
+                try:
+                    closer()
+                except Exception:
+                    log.warning("memory tier %r did not close cleanly", name, exc_info=True)
+
         def clear(self) -> None:
             raise NotImplementedError(
                 "the hai composite is never cleared: only its sqlite tier can be wiped, "

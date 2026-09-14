@@ -223,3 +223,65 @@ def test_db_path_reaches_sqlite_only_and_a_broken_tier_is_skipped(registry, tmp_
 
     assert seen == {"db_path": str(tmp_path / "memory.db")}
     assert list(tiers) == ["sqlite"]
+
+
+# --- what the engine calls on a backend besides store/retrieve -------------
+#
+# `/v1/memory/stats` and `sdk.py` call `count()` and `close()` straight on the
+# backend. Without them the composite raised AttributeError and the stats
+# endpoint answered 500 — seen live on 2026-09-14 after the engine was pointed
+# at this backend.
+
+
+class CountingTier(FakeTier):
+    def __init__(self, name, n, **kwargs):
+        super().__init__(name, **kwargs)
+        self.n = n
+        self.closed = 0
+
+    def count(self):
+        return self.n
+
+    def close(self):
+        self.closed += 1
+
+
+def test_count_adds_up_the_tiers_that_can_be_counted(registry):
+    backend = build(
+        registry,
+        sqlite=CountingTier("sqlite", 7),
+        memoryfield=CountingTier("memoryfield", 2),
+        anneal=FakeTier("anneal"),  # no count(), like the real one
+    )
+    # A floor, not a census: anneal cannot be counted and contributes nothing.
+    assert backend.count() == 9
+
+
+def test_a_tier_that_raises_while_counting_never_takes_the_endpoint_down(registry):
+    class Broken(CountingTier):
+        def count(self):
+            raise RuntimeError("store is gone")
+
+    backend = build(
+        registry, sqlite=CountingTier("sqlite", 4), memoryfield=Broken("memoryfield", 0)
+    )
+    assert backend.count() == 4
+
+
+def test_close_reaches_every_tier_that_has_one(registry):
+    sqlite = CountingTier("sqlite", 1)
+    field = CountingTier("memoryfield", 1)
+    backend = build(registry, sqlite=sqlite, memoryfield=field, anneal=FakeTier("anneal"))
+    backend.close()
+    assert (sqlite.closed, field.closed) == (1, 1)
+
+
+def test_a_tier_that_will_not_close_does_not_stop_the_shutdown(registry):
+    class Stuck(CountingTier):
+        def close(self):
+            raise RuntimeError("busy")
+
+    sqlite = CountingTier("sqlite", 1)
+    backend = build(registry, memoryfield=Stuck("memoryfield", 0), sqlite=sqlite)
+    backend.close()
+    assert sqlite.closed == 1
