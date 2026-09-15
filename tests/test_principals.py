@@ -1,7 +1,8 @@
 """One token per caller, and one rule that reads the caller's name.
 
 The store answers *which* principal called; the cloud escalation lane is the
-gateway's alone, so a leaked non-gateway token cannot spend the owner's budget.
+gateway's for any purpose, and another principal's only for the purposes
+`cloud.PRINCIPAL_PURPOSES` names, so a leaked token spends on nothing wider than its job.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from tests.conftest import TOKEN
 CHAT = "/v1/chat/completions"
 PAYLOAD = {"model": "qwen3", "messages": [{"role": "user", "content": "prove this theorem"}]}
 SURFACE_TOKEN = "surface-only-secret"
+SCHEDULER_TOKEN = "scheduler-only-secret"
 
 
 def store(tmp_path: Path, **principals: str) -> Path:
@@ -110,12 +112,25 @@ async def peers(two_principals):
         yield c
 
 
-def escalation(token: str) -> dict:
+def escalation(token: str, purpose: str = "reason") -> dict:
     return {
         "authorization": f"Bearer {token}",
         "x-hai-session": "s1",
-        "x-hai-escalate": "reason",
+        "x-hai-escalate": purpose,
     }
+
+
+@pytest.fixture
+def with_scheduler(config: Config, upstream):
+    tokens = {GATEWAY: TOKEN, "scheduler": SCHEDULER_TOKEN}
+    return create_app(replace(config, tokens=tokens), httpx.AsyncClient(transport=upstream))
+
+
+@pytest.fixture
+async def scheduler(with_scheduler):
+    transport = httpx.ASGITransport(app=with_scheduler)
+    async with httpx.AsyncClient(transport=transport, base_url="http://ctx") as c:
+        yield c
 
 
 async def test_escalation_refuses_a_non_gateway_principal(peers, two_principals, upstream):
@@ -135,6 +150,30 @@ async def test_escalation_admits_the_gateway(peers, two_principals):
     assert response.status_code == 200
     (row,) = two_principals.state.ledger.entries()
     assert row["purpose"] == "reason"
+
+
+async def test_the_scheduler_escalates_for_the_wrap_and_gets_its_pinned_model(
+    scheduler, with_scheduler, upstream
+):
+    response = await scheduler.post(
+        CHAT, json=PAYLOAD, headers=escalation(SCHEDULER_TOKEN, "wrap")
+    )
+
+    assert response.status_code == 200
+    (row,) = with_scheduler.state.ledger.entries()
+    assert row["purpose"] == "wrap"
+    assert [body["model"] for body in upstream.cloud_bodies()] == ["google/gemma-4-31b-it:free"]
+
+
+async def test_the_scheduler_may_not_escalate_for_any_other_purpose(
+    scheduler, with_scheduler, upstream
+):
+    response = await scheduler.post(CHAT, json=PAYLOAD, headers=escalation(SCHEDULER_TOKEN))
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "principal_forbidden"
+    assert with_scheduler.state.ledger.entries() == []
+    assert upstream.cloud_requests == []
 
 
 async def test_the_plain_proxy_path_stays_open_to_every_known_principal(peers, upstream):

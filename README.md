@@ -228,7 +228,12 @@ destination we cannot name does not leave.
 | `code` | `qwen/qwen3-coder` | `HAI_CLOUD_MODEL_CODE` |
 | `long-context` | `z-ai/glm-4.6` | `HAI_CLOUD_MODEL_LONG_CONTEXT` |
 | `cheap` | `deepseek/deepseek-v4-flash` | `HAI_CLOUD_MODEL_CHEAP` |
+| `wrap` | `google/gemma-4-31b-it:free` | `HAI_CLOUD_MODEL_WRAP` |
 | `auto` | `openrouter/auto` | opt-in only: `HAI_CLOUD_ALLOW_AUTO=1` |
+
+The gateway may escalate for any purpose. Any other principal may escalate only for
+the purposes `PRINCIPAL_PURPOSES` in `cloud.py` names: today the scheduler, for `wrap`,
+which is how HAI OS's hourly anneal wrap gets compressed.
 
 Interim picks favoring cost over the prior top-tier pins (the owner 2026-09-05): these
 OpenRouter slugs and prices are unverified against the live API (no network reaches

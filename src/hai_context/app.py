@@ -17,7 +17,13 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response, Strea
 from starlette.routing import Route
 
 from hai_context.auth import CREDENTIAL_HEADERS, GATEWAY, principal, redact
-from hai_context.cloud import RESERVED_COMPLETION_TOKENS, CloudConfig, CloudUpstream, usage_of
+from hai_context.cloud import (
+    PRINCIPAL_PURPOSES,
+    RESERVED_COMPLETION_TOKENS,
+    CloudConfig,
+    CloudUpstream,
+    usage_of,
+)
 from hai_context.concepts import SOURCES as CONCEPT_SOURCES
 from hai_context.concepts import compose_concepts
 from hai_context.concepts import summarize as summarize_concepts
@@ -588,15 +594,16 @@ def create_app(
         """The cloud lane. Our model from the pinned table, our budget, our fence — and one
         ledger row whether the call left or was refused.
 
-        Only the gateway drives it. Every principal may use the proxy; spending the owner's
-        cloud budget is the engine's job alone, so a leaked non-gateway token cannot buy
-        tokens with it. The refusal is here, at the one door into the lane, rather than at
-        the call sites that reach it."""
-        if who != GATEWAY:
+        The gateway drives it for any purpose; another principal only for the purposes
+        `PRINCIPAL_PURPOSES` names (the scheduler compresses an anneal wrap). Every
+        principal may use the proxy, but a leaked token cannot buy cloud tokens for
+        anything wider than its own job. The refusal is here, at the one door into the
+        lane, rather than at the call sites that reach it."""
+        if who != GATEWAY and purpose not in PRINCIPAL_PURPOSES.get(who, ()):
             return _error(
                 403,
-                f"principal {who!r} may not escalate to the cloud: that lane is the"
-                f" {GATEWAY}'s alone",
+                f"principal {who!r} may not escalate to the cloud for {purpose!r}: that lane"
+                f" is the {GATEWAY}'s, and cloud.PRINCIPAL_PURPOSES names what else may use it",
                 "principal_forbidden",
             )
         reason = request.headers.get(REASON_HEADER, "").strip() or "unstated"

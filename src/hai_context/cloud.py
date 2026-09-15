@@ -64,11 +64,20 @@ DEFAULT_ROUTES = (
     CloudRoute("code", "qwen/qwen3-coder", 0.22, 1.80),
     CloudRoute("long-context", "z-ai/glm-4.6", 0.60, 2.20),
     CloudRoute("cheap", "deepseek/deepseek-v4-flash", 0.14, 0.28),
+    # Compressing an anneal wrap (hai-os `background/dream_wrap.py`). A free model: listed
+    # on OpenRouter's public /models at $0 in and out on 2026-09-15.
+    CloudRoute("wrap", "google/gemma-4-31b-it:free", 0.0, 0.0),
     # `auto` picks its model after the request has left, so nothing here can name the
     # destination in advance: it is priced at the table's ceiling and the upstream's own
     # reported cost overrides that in the ledger.
     CloudRoute("auto", AUTO_MODEL, 15.0, 75.0),
 )
+
+
+#: The purposes a principal other than the gateway may escalate for. The gateway may use
+#: every purpose; anyone else only those named here, under the same caps, so a leaked
+#: token can spend on nothing wider than its own job (hai-os DECISIONS D.13).
+PRINCIPAL_PURPOSES: dict[str, tuple[str, ...]] = {"scheduler": ("wrap",)}
 
 
 def read_api_key(env: dict[str, str] | None = None) -> str:
