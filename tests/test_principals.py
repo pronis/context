@@ -162,7 +162,7 @@ async def test_the_scheduler_escalates_for_the_wrap_and_gets_its_pinned_model(
     assert response.status_code == 200
     (row,) = with_scheduler.state.ledger.entries()
     assert row["purpose"] == "wrap"
-    assert [body["model"] for body in upstream.cloud_bodies()] == ["z-ai/glm-5.2:free"]
+    assert [body["model"] for body in upstream.cloud_bodies()] == ["google/gemma-4-31b-it"]
 
 
 async def test_the_scheduler_may_not_escalate_for_any_other_purpose(

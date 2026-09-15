@@ -228,7 +228,7 @@ destination we cannot name does not leave.
 | `code` | `qwen/qwen3-coder` | `HAI_CLOUD_MODEL_CODE` |
 | `long-context` | `z-ai/glm-4.6` | `HAI_CLOUD_MODEL_LONG_CONTEXT` |
 | `cheap` | `deepseek/deepseek-v4-flash` | `HAI_CLOUD_MODEL_CHEAP` |
-| `wrap` | `z-ai/glm-5.2:free` | `HAI_CLOUD_MODEL_WRAP` |
+| `wrap` | `google/gemma-4-31b-it` | `HAI_CLOUD_MODEL_WRAP` |
 | `auto` | `openrouter/auto` | opt-in only: `HAI_CLOUD_ALLOW_AUTO=1` |
 
 The gateway may escalate for any purpose. Any other principal may escalate only for

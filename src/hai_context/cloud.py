@@ -64,11 +64,11 @@ DEFAULT_ROUTES = (
     CloudRoute("code", "qwen/qwen3-coder", 0.22, 1.80),
     CloudRoute("long-context", "z-ai/glm-4.6", 0.60, 2.20),
     CloudRoute("cheap", "deepseek/deepseek-v4-flash", 0.14, 0.28),
-    # Compressing an anneal wrap (hai-os `background/dream_wrap.py`). Free, and one of the
-    # few free models with a zero-data-retention endpoint, which the owner's OpenRouter
-    # account requires (google/gemma-4-31b-it:free was refused for that, 2026-09-15). That
-    # endpoint caps context at 32k, enough for an hour of episodes.
-    CloudRoute("wrap", "z-ai/glm-5.2:free", 0.0, 0.0),
+    # Compressing an anneal wrap (hai-os `background/dream_wrap.py`). The owner's OpenRouter
+    # account requires zero data retention, which no provider offers for the free variant
+    # (refused 2026-09-15). Priced at its dearest ZDR endpoint that day so a reservation
+    # never undercounts; the ledger records what the provider actually charged.
+    CloudRoute("wrap", "google/gemma-4-31b-it", 0.75, 1.15),
     # `auto` picks its model after the request has left, so nothing here can name the
     # destination in advance: it is priced at the table's ceiling and the upstream's own
     # reported cost overrides that in the ledger.
