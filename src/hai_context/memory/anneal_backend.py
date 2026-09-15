@@ -44,6 +44,10 @@ EPISODE_LINE = re.compile(
     r"^- \((?P<id>[0-9a-f]+)\) \[(?P<type>[a-z]+)\] (?P<at>\S+) "
     r"\[(?P<source>[^\]]*)\]: (?P<content>.*)$"
 )
+#: `prepare_wrap` ends its compression package with this line, and answers
+#: "No episodes since last wrap. Nothing to compress." with no token at all
+#: when there is nothing to wrap (anneal 0.9.9, verified on a scratch store).
+WRAP_TOKEN = re.compile(r"Wrap token: ([0-9a-f]{32})")
 
 
 def tag_source(source: str, *, operator: str) -> str:
@@ -159,6 +163,29 @@ def build_backend_class() -> type:
                     )
                 )
             return out
+
+        # The wrap is not part of the MemoryBackend contract: it is anneal's own
+        # three-step close of a session, exposed so one process — the one
+        # already holding this store's server — can land it for a caller that
+        # must never open the store itself.
+
+        def prepare_wrap(self) -> dict[str, Any]:
+            """Open a wrap. `ready` is False, with no token, when nothing is there to wrap."""
+            package = _text(self._call("prepare_wrap", {}))
+            found = WRAP_TOKEN.search(package)
+            return {
+                "ready": found is not None,
+                "package": package,
+                "wrap_token": found.group(1) if found else None,
+            }
+
+        def save_continuity(self, text: str, wrap_token: str) -> str:
+            """Close the wrap with a compressed continuity file; anneal refuses a malformed one."""
+            return _text(self._call("save_continuity", {"text": text, "wrap_token": wrap_token}))
+
+        def wrap_cancel(self, wrap_token: str) -> str:
+            """Close the wrap without saving: its episodes go back to wait for the next one."""
+            return _text(self._call("wrap_cancel", {"wrap_token": wrap_token}))
 
         def delete(self, doc_id: str) -> bool:
             raise NotImplementedError(

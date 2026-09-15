@@ -32,6 +32,7 @@ import sys
 
 episodes = []
 next_id = 1
+wrap_token = None
 
 def respond(id_, result):
     if id_ is None:
@@ -81,6 +82,27 @@ for line in sys.stdin:
             lines += ["- (%(id)s) [%(type)s] 2026-01-01T00:00:00Z [%(source)s]: %(content)s" % e
                       for e in matches]
             respond(id_, tool_result("\n".join(lines)))
+        elif name == "prepare_wrap":
+            if not episodes:
+                respond(id_, tool_result("No episodes since last wrap. Nothing to compress."))
+                continue
+            wrap_token = "%032x" % next_id
+            respond(id_, tool_result("Compress these episodes.\n\nWrap token: " + wrap_token))
+        elif name == "save_continuity":
+            if arguments.get("wrap_token") != wrap_token:
+                respond(id_, tool_result("Error: wrap token mismatch", is_error=True))
+                continue
+            if "## Context" not in arguments.get("text", ""):
+                respond(id_, tool_result(
+                    "Error: Continuity must contain all sections: "
+                    "## State, ## Patterns, ## Decisions, ## Context", is_error=True))
+                continue
+            episodes.clear()
+            wrap_token = None
+            respond(id_, tool_result("Continuity saved."))
+        elif name == "wrap_cancel":
+            wrap_token = None
+            respond(id_, tool_result("Wrap cancelled (token: %s)." % arguments.get("wrap_token")))
         elif name == "boom":
             respond(id_, tool_result("simulated tool failure", is_error=True))
         else:

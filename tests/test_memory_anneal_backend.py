@@ -162,3 +162,57 @@ def test_the_real_anneal_binary_accepts_what_this_backend_sends(memory_registry,
     assert doc_id and result.content == "hai wrote this through the MemoryBackend contract"
     assert result.source == "openjarvis:test"
     assert result.metadata["episode_id"] == doc_id
+
+
+CONTINUITY = (
+    "# Agent — Memory (v1)\n\n## State\nx\n\n## Patterns\nx\n\n"
+    "## Decisions\nx\n\n## Context\nx\n"
+)
+
+
+def test_an_empty_store_has_nothing_to_wrap(memory_registry, client):
+    backend = anneal_backend.build_backend_class()(client)
+    assert backend.prepare_wrap() == {
+        "ready": False,
+        "package": "No episodes since last wrap. Nothing to compress.",
+        "wrap_token": None,
+    }
+
+
+def test_a_wrap_opens_with_a_token_and_a_refused_save_raises(memory_registry, client):
+    backend = anneal_backend.build_backend_class()(client)
+    backend.store("something worth wrapping")
+    wrap = backend.prepare_wrap()
+    assert wrap["ready"] and len(wrap["wrap_token"]) == 32
+    with pytest.raises(RuntimeError, match="must contain all sections"):
+        backend.save_continuity("no sections at all", wrap["wrap_token"])
+    backend.save_continuity(CONTINUITY, wrap["wrap_token"])
+    assert backend.prepare_wrap()["ready"] is False
+
+
+@pytest.mark.skipif(shutil.which("anneal-memory") is None, reason="anneal-memory not installed")
+def test_the_real_anneal_binary_wraps_the_way_this_backend_expects(memory_registry, tmp_path):
+    """prepare → token, a malformed save refused, cancel releases, a real save lands."""
+    db = tmp_path / "memory.db"
+    subprocess.run(["anneal-memory", "--db", str(db), "init"], check=True, capture_output=True)
+    live = FakeAnnealClient(["anneal-memory", "--db", str(db), "serve"])
+    live.initialize()
+    backend = anneal_backend.build_backend_class()(live, operator="test")
+    try:
+        empty = backend.prepare_wrap()
+        backend.store("an episode for the wrap contract test")
+        opened = backend.prepare_wrap()
+        with pytest.raises(RuntimeError, match="must contain all sections"):
+            backend.save_continuity("no sections at all", opened["wrap_token"])
+        cancelled = backend.wrap_cancel(opened["wrap_token"])
+        reopened = backend.prepare_wrap()
+        backend.save_continuity(CONTINUITY, reopened["wrap_token"])
+        after = backend.prepare_wrap()
+    finally:
+        live.close()
+
+    assert empty["ready"] is False and empty["wrap_token"] is None
+    assert opened["ready"] and opened["wrap_token"]
+    assert "cancelled" in cancelled.lower()
+    assert reopened["ready"] and reopened["wrap_token"]
+    assert after["ready"] is False
