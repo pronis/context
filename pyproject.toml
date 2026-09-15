@@ -18,6 +18,7 @@ dev = [
 
 [project.scripts]
 hai-context = "hai_context.__main__:main"
+hai-memory = "hai_context.memory.mcp_server:main"
 
 [build-system]
 requires = ["hatchling"]

@@ -124,6 +124,20 @@ def test_discovers_only_real_git_repos(github_dir):
     assert names == {"hai-context", "llmfit", "no-readme"}
 
 
+def test_a_repo_directly_inside_a_repo_is_its_own_capability(tmp_path):
+    root = tmp_path / "GitHub"
+    composition = _make_repo(root, "hai-os")
+    _make_repo(composition, "hai-voice", readme="# hai-voice\n\nThe box's own voice.\n")
+    (composition / "machine").mkdir()
+    _make_repo(composition / "machine", "too-deep")
+
+    by_name = {c.name: c for c in code_seed.discover_local_repos(root)}
+
+    assert set(by_name) == {"hai-os", "hai-voice"}
+    assert by_name["hai-voice"].pointer == str(composition / "hai-voice")
+    assert by_name["hai-voice"].usefulness == "The box's own voice."
+
+
 def test_curated_clone_is_marked_cloned_not_authored(github_dir):
     capabilities = code_seed.discover_local_repos(github_dir)
 

@@ -46,7 +46,7 @@ GENERATED_BY = "code_library_seed"
 DEFAULT_GITHUB_DIR = Path.home() / "Documents" / "GitHub"
 DEFAULT_TOOL_DIRS = (Path.home() / ".local" / "bin", Path.home() / ".bun" / "bin")
 DEFAULT_CLAUDE_SCRIPTS_DIR = Path.home() / ".claude" / "scripts"
-DEFAULT_SHELF_DIR = Path.home() / "Documents" / "GitHub" / "hai-research" / "seed" / "shelf"
+DEFAULT_SHELF_DIR = DEFAULT_GITHUB_DIR / "hai-os" / "hai-research" / "seed" / "shelf"
 
 #: RULES.md / CLAUDE.md's own curation: repos on this box the owner cloned and
 #: is never credited for, never his own work. Everything else under
@@ -137,32 +137,45 @@ def _section(text: str, heading: str, limit: int) -> str:
     return ""
 
 
+def _git_repos(parent: Path) -> list[Path]:
+    """Git repos directly under `parent` — a stray file or dotdir is not one."""
+    if not parent.is_dir():
+        return []
+    return [
+        entry
+        for entry in sorted(parent.iterdir())
+        if entry.is_dir() and not entry.name.startswith(".") and (entry / ".git").exists()
+    ]
+
+
+def _repo_capability(repo: Path) -> CodeCapability:
+    usefulness = _readme_paragraph(repo) or (
+        f"Local git repository at {repo}; no README present to summarize."
+    )
+    return CodeCapability(
+        name=repo.name,
+        kind="local-repo",
+        pointer=str(repo),
+        usefulness=usefulness,
+        origin="cloned" if repo.name in KNOWN_CLONES else "authored-by-owner",
+        provenance=Provenance.OWNER_DECISION,
+        priority="high",
+        self_check=".conductor-check present" if (repo / ".conductor-check").is_file() else "",
+        verified=repo.exists(),
+    )
+
+
 def discover_local_repos(github_dir: Path = DEFAULT_GITHUB_DIR) -> list[CodeCapability]:
-    """Every git repo directly under `github_dir` — a stray file or dotdir is not one."""
+    """Every git repo under `github_dir`, and every repo directly inside one of those.
+
+    One level down, because a composition root keeps its sidecars as nested
+    checkouts (hai-os holds hai-context, hai-voice, EvolveJarvis and the rest,
+    since 2026-09-08), and each is a capability of its own.
+    """
     capabilities = []
-    for entry in sorted(github_dir.iterdir()) if github_dir.is_dir() else []:
-        if not entry.is_dir() or entry.name.startswith("."):
-            continue
-        if not (entry / ".git").exists():
-            continue
-        origin = "cloned" if entry.name in KNOWN_CLONES else "authored-by-owner"
-        usefulness = _readme_paragraph(entry) or (
-            f"Local git repository at {entry}; no README present to summarize."
-        )
-        self_check = ".conductor-check present" if (entry / ".conductor-check").is_file() else ""
-        capabilities.append(
-            CodeCapability(
-                name=entry.name,
-                kind="local-repo",
-                pointer=str(entry),
-                usefulness=usefulness,
-                origin=origin,
-                provenance=Provenance.OWNER_DECISION,
-                priority="high",
-                self_check=self_check,
-                verified=entry.exists(),
-            )
-        )
+    for repo in _git_repos(github_dir):
+        capabilities.append(_repo_capability(repo))
+        capabilities.extend(_repo_capability(child) for child in _git_repos(repo))
     return capabilities
 
 

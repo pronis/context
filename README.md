@@ -370,3 +370,21 @@ read. One test does drive the real `anneal-memory` binary against a store in `tm
 it is why the rest can be trusted — the fake had been answering a `retrieve_relevant` tool
 anneal does not have, and accepting a `record` without the `episode_type` it requires, so
 every test passed while the backend could not write a single episode (found 2026-09-08).
+
+## Memoryfield, and `hai-memory`
+
+`memory/memoryfield.py` is the tier of agent-written pages: Markdown with frontmatter under
+`$HAI_MEMORYFIELD_ROOT/pages`, a disposable vector index beside them (`index.sqlite3`,
+embedded by Ollama's `nomic-embed-text`), and staged JSON for every refused
+`external_untrusted` write. No root set, no tier.
+
+`hai-memory` (`memory/mcp_server.py`) is the same field outside the engine:
+
+| command | does |
+| --- | --- |
+| `hai-memory seed` | rewrites every generated page: one per Claude Code skill (`skill_seed.py`), one per repo, nested repo, installed tool, `~/.claude/scripts` script and hai-research shelf page (`code_seed.py`). Pages without a `generated_by` marker are never touched. |
+| `hai-memory serve` | a stdio MCP server with `memory_search` (previews), `memory_read` (one whole page) and `memory_write` (one page, `model_inferred` unless told otherwise). |
+
+Both read `HAI_MEMORYFIELD_ROOT` and exit 2 without it. The server shares the field with the
+gateway safely: pages are files and the index is a rollback-journal SQLite file, with no WAL
+for a second process to unlink.

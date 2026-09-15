@@ -504,24 +504,30 @@ def open_field(root: Path | str, embed: Embedder | None = None) -> MemoryField:
     return MemoryField(Path(root), embed or ollama_embedder())
 
 
-def register_from_env() -> MemoryField | None:
-    """Register the tier when `HAI_MEMORYFIELD_ROOT` names one; a no-op when it does not.
+def field_from_env() -> MemoryField | None:
+    """The field `HAI_MEMORYFIELD_ROOT` names, or None when it names none.
 
-    A deployment that has not chosen where its pages live gets no backend,
+    A deployment that has not chosen where its pages live gets no field,
     rather than a default directory nobody asked for. Nothing is embedded
     here: the Ollama call happens on the first write or search.
     """
     root = os.environ.get("HAI_MEMORYFIELD_ROOT")
     if not root:
         return None
-    memoryfield = open_field(
+    return open_field(
         root,
         ollama_embedder(
             model=os.environ.get("HAI_MEMORYFIELD_EMBED_MODEL", "nomic-embed-text"),
             url=os.environ.get("HAI_OLLAMA_URL", "http://127.0.0.1:11434"),
         ),
     )
-    register(memoryfield)
+
+
+def register_from_env() -> MemoryField | None:
+    """Register the tier when `HAI_MEMORYFIELD_ROOT` names one; a no-op when it does not."""
+    memoryfield = field_from_env()
+    if memoryfield is not None:
+        register(memoryfield)
     return memoryfield
 
 
@@ -537,6 +543,7 @@ __all__ = [
     "Provenance",
     "StagedWrite",
     "build_backend_class",
+    "field_from_env",
     "ollama_embedder",
     "open_field",
     "register",

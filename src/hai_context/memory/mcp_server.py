@@ -1,0 +1,249 @@
+"""Memoryfield over MCP: the tier a coding agent outside the engine can search and write.
+
+The engine reaches memoryfield through the `hai` composite. Claude Code has no
+engine in its loop, so this serves the same `MemoryField` as a stdio MCP server
+(`hai-memory serve`), beside the one command that fills it (`hai-memory seed`).
+
+It speaks only what a tool server needs — `initialize`, `ping`, `tools/list`,
+`tools/call` — as newline-delimited JSON-RPC with the standard library, rather
+than taking the `mcp` SDK as a dependency for three tools.
+
+Sharing the store with the gateway is safe where anneal's is not: pages are
+plain files, and the index is a rollback-journal SQLite file with no WAL to
+unlink, so two processes take turns on its lock instead of corrupting it.
+The write boundary is the field's own: an `external_untrusted` write is
+staged, never paged, whatever a client sends.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from collections.abc import Callable, Iterable
+from typing import IO, Any
+
+from . import code_seed, skill_seed
+from .memoryfield import (
+    REFUSED_PROVENANCE,
+    ExternalWriteRefused,
+    MemoryField,
+    Provenance,
+    field_from_env,
+)
+
+#: Newest first. A client asking for one of these gets it back; any other
+#: version is answered with the newest, as the lifecycle spec prescribes.
+PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+
+MAX_TOP_K = 20
+
+#: A search answers with a preview; `memory_read` returns the whole page. Five
+#: full seeded pages would put ~15 KB into the caller's context per search.
+PREVIEW_CHARS = 280
+
+#: The shape `memoryfield.write` mints (`<slug>-<8 hex>`). Checked before a
+#: model-supplied id becomes a path, so `../` never leaves the pages directory.
+PAGE_ID = re.compile(r"[a-z0-9][a-z0-9-]*")
+
+WRITABLE = [p.value for p in Provenance if p not in REFUSED_PROVENANCE]
+
+TOOLS = [
+    {
+        "name": "memory_search",
+        "description": (
+            "Semantic search over the owner's memoryfield: a page for every skill, repo, "
+            "installed tool and script on this box, plus notes agents wrote. Search before "
+            "building something, or when an earlier decision may apply. Returns previews; "
+            "read a page for the whole of it."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "What you need, in plain words."},
+                "top_k": {"type": "integer", "minimum": 1, "maximum": MAX_TOP_K, "default": 5},
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "memory_read",
+        "description": "Read one memoryfield page in full, by the page_id a search returned.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"page_id": {"type": "string"}},
+            "required": ["page_id"],
+        },
+    },
+    {
+        "name": "memory_write",
+        "description": (
+            "Write one memoryfield page: a fact, gotcha or decision worth recalling in a "
+            "later session. One topic per page, under 8 KB."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "content": {"type": "string"},
+                "title": {"type": "string", "description": "The short name it is found by."},
+                "provenance": {
+                    "type": "string",
+                    "enum": WRITABLE,
+                    "default": Provenance.MODEL_INFERRED.value,
+                    "description": "owner_decision only for what the owner stated himself.",
+                },
+                "source": {
+                    "type": "string",
+                    "description": "Where it came from: a path, a URL or a session.",
+                },
+            },
+            "required": ["content", "title"],
+        },
+    },
+]
+
+
+def _search(field: MemoryField, args: dict[str, Any]) -> str:
+    query = str(args.get("query", "")).strip()
+    if not query:
+        raise ValueError("query is empty")
+    top_k = max(1, min(int(args.get("top_k", 5)), MAX_TOP_K))
+    blocks = []
+    for page, score in field.search(query, top_k):
+        where = page.frontmatter.get("pointer") or page.frontmatter.get("source", "")
+        lines = [f"{page.page_id}  ({score:.2f})  {page.frontmatter.get('title', '')}"]
+        if where:
+            lines.append(str(where))
+        lines.append(" ".join(page.body.split())[:PREVIEW_CHARS])
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks) or "No pages yet."
+
+
+def _read(field: MemoryField, args: dict[str, Any]) -> str:
+    page_id = str(args.get("page_id", ""))
+    if not PAGE_ID.fullmatch(page_id):
+        raise ValueError(f"{page_id!r} is not a memoryfield page id")
+    page = field.read(page_id)
+    if page is None:
+        raise ValueError(f"no page {page_id!r}")
+    return page.path.read_text()
+
+
+def _write(field: MemoryField, args: dict[str, Any]) -> str:
+    content = str(args.get("content", "")).strip()
+    title = str(args.get("title", "")).strip()
+    if not content or not title:
+        raise ValueError("a page needs both content and a title")
+    page = field.write(
+        content,
+        provenance=args.get("provenance", Provenance.MODEL_INFERRED.value),
+        source=str(args.get("source", "")),
+        metadata={"title": title},
+    )
+    return f"wrote {page.page_id}\n{page.path}"
+
+
+HANDLERS: dict[str, Callable[[MemoryField, dict[str, Any]], str]] = {
+    "memory_search": _search,
+    "memory_read": _read,
+    "memory_write": _write,
+}
+
+
+def call_tool(field: MemoryField, name: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    """A tool's answer, failures included: a failed call is a result, never a dead server."""
+    try:
+        handler = HANDLERS.get(name)
+        if handler is None:
+            raise ValueError(f"unknown tool {name!r}")
+        text, is_error = handler(field, arguments), False
+    except ExternalWriteRefused as refused:
+        text, is_error = f"{refused} (staged at {refused.staged.path})", True
+    except Exception as failure:
+        text, is_error = f"{type(failure).__name__}: {failure}", True
+    return {"content": [{"type": "text", "text": text}], "isError": is_error}
+
+
+def handle(field: MemoryField, message: Any) -> dict[str, Any] | None:
+    """The reply to one JSON-RPC message; None for a notification, which gets none."""
+    if not isinstance(message, dict) or "id" not in message:
+        return None
+    params = message.get("params") or {}
+    method = message.get("method")
+    if method == "initialize":
+        asked = params.get("protocolVersion")
+        result: dict[str, Any] = {
+            "protocolVersion": asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "hai-memory", "version": "0.1.0"},
+        }
+    elif method == "ping":
+        result = {}
+    elif method == "tools/list":
+        result = {"tools": TOOLS}
+    elif method == "tools/call":
+        result = call_tool(field, params.get("name"), params.get("arguments") or {})
+    else:
+        return {
+            "jsonrpc": "2.0",
+            "id": message["id"],
+            "error": {"code": -32601, "message": f"method not found: {method}"},
+        }
+    return {"jsonrpc": "2.0", "id": message["id"], "result": result}
+
+
+def serve(field: MemoryField, lines: Iterable[str], out: IO[str]) -> None:
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError:
+            reply = {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32700, "message": "parse error"},
+            }
+        else:
+            reply = handle(field, message)
+        if reply is not None:
+            out.write(json.dumps(reply) + "\n")
+            out.flush()
+
+
+def run_seed(field: MemoryField) -> str:
+    """Rewrite every generated skill and code page. Hand-written pages are never touched."""
+    skills = skill_seed.seed(field)
+    code = code_seed.seed(field)
+    report = [
+        f"skills: {len(skills.written)} pages written, {len(skills.removed_stale)} replaced",
+        f"code: {len(code.written)} pages written, {len(code.removed_stale)} replaced",
+    ]
+    report += [f"skipped, no name or description: {path}" for path in skills.skipped]
+    return "\n".join(report)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="hai-memory", description="Serve or seed the memoryfield HAI_MEMORYFIELD_ROOT names"
+    )
+    parser.add_argument("command", choices=("serve", "seed"))
+    args = parser.parse_args(argv)
+    field = field_from_env()
+    if field is None:
+        print("HAI_MEMORYFIELD_ROOT is unset: it names the only field this may open",
+              file=sys.stderr)
+        return 2
+    try:
+        if args.command == "seed":
+            print(run_seed(field))
+        else:
+            serve(field, sys.stdin, sys.stdout)
+    finally:
+        field.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
