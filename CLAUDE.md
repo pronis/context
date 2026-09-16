@@ -6,5 +6,6 @@ composition's own rules are in `../CLAUDE.md`; the memoryfield and `hai-memory`
 are documented in `README.md`.
 
 - Only `gateway` may escalate to the cloud lane for any purpose; another principal only for what `cloud.PRINCIPAL_PURPOSES` names (`scheduler` → `wrap`). The 403 lives at `escalate()`'s entrance in `src/hai_context/app.py`, never at a call site.
-- `escalate()` forwards role and content only, with no tools and no stream, so no coding agent can run a cloud model through it (DECISIONS D.24).
+- `escalate()` assembles its own messages from the scroll and forwards role and content only, with no tools and no stream, so no coding agent runs through the metered lane (DECISIONS D.24).
+- A coding tier reaches OpenRouter by calling it directly instead, off-box and unmetered (`background/tiers.toml`, DECISIONS D.26); routing an agent through this lane needs a pass-through route, not a change to `escalate()`.
 - A test that isolates the token file must isolate the token store too: `TOKEN_FILE`/`--token-file` alone leaves `~/.config/hai/tokens/<principal>` answering, and the fail-closed path under test never runs.
