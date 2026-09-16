@@ -46,6 +46,7 @@ from hai_context.egress import (
     service_of,
 )
 from hai_context.events import EventHub
+from hai_context.identity import AUDIENCE_HEADER, inject_identity, resolve_audience
 from hai_context.instructions import compact_instructions
 from hai_context.ledger import (
     BLOCKED,
@@ -807,6 +808,16 @@ def create_app(
                 concept_summary = summarize_concepts(decisions)
                 if added:
                     payload["messages"] = payload["messages"] + added
+                    payload_changed = True
+            # Identity first, so the block it adds is itself tiered by the step
+            # below rather than escaping it. Opt-in by header: the engine's agent
+            # loop already carries its persona from the builder, and a caller
+            # that names no audience keeps exactly today's behaviour.
+            if isinstance(payload, dict) and isinstance(payload.get("messages"), list):
+                audience = resolve_audience(request.headers.get(AUDIENCE_HEADER), who)
+                identified = inject_identity(payload["messages"], audience)
+                if identified is not payload["messages"]:
+                    payload["messages"] = identified
                     payload_changed = True
             if (
                 config.instruction_tier != INSTRUCTION_TIER_OFF

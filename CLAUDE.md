@@ -9,3 +9,5 @@ are documented in `README.md`.
 - `escalate()` assembles its own messages from the scroll and forwards role and content only, with no tools and no stream, so no coding agent runs through the metered lane (DECISIONS D.24).
 - A coding tier reaches OpenRouter by calling it directly instead, off-box and unmetered (`background/tiers.toml`, DECISIONS D.26); routing an agent through this lane needs a pass-through route, not a change to `escalate()`.
 - A test that isolates the token file must isolate the token store too: `TOKEN_FILE`/`--token-file` alone leaves `~/.config/hai/tokens/<principal>` answering, and the fail-closed path under test never runs.
+
+- `identity.py` injects the composed constitution for the audience `x-hai-audience` names; a request with no recognised token is composed for `unknown` whatever it claimed, and the audience is checked against the allowlist before it is joined to a path.
