@@ -22,6 +22,7 @@ from hai_context.cloud import (
     RESERVED_COMPLETION_TOKENS,
     CloudConfig,
     CloudUpstream,
+    published_caps,
     usage_of,
 )
 from hai_context.concepts import SOURCES as CONCEPT_SOURCES
@@ -357,7 +358,22 @@ def create_app(
     # configured has nothing to refuse and boots.
     cloud_config = replace(config.cloud, privacy=config.privacy)
     cloud = CloudUpstream(client, cloud_config) if cloud_config.configured else None
-    caps = Caps(config.cloud.per_day_usd, config.cloud.per_task_usd, config.cloud.per_month_usd)
+    def caps_now() -> Caps:
+        """The caps in force for this call: the owner's published numbers over
+        the configured ones, field by field.
+
+        Resolved per call, not at startup. The dial is where he sets them
+        (`background/trust.py` presets a set per level and the cockpit edits
+        any of the three), `hai-surface` writes `cloud.CAPS_FILE`, and this
+        reads it — so moving the dial moves the cap without a restart, which
+        it could not do until 2026-09-17.
+        """
+        published = published_caps()
+        return Caps(
+            per_day_usd=published.get("per_day_usd", config.cloud.per_day_usd),
+            per_task_usd=published.get("per_task_usd", config.cloud.per_task_usd),
+            per_month_usd=published.get("per_month_usd", config.cloud.per_month_usd),
+        )
     events = EventHub()
     # Same Refiner seam as the scroll's eviction headlines (refine.py) — no second model
     # seam, just a second call site. Off unless the caller passed one in (tests: StubRefiner)
@@ -534,6 +550,7 @@ def create_app(
             logger.warning("cloud_calls ledger chain broken at row id=%s", chain.tampered_id)
         elif chain.truncated:
             logger.warning("cloud_calls ledger chain truncated: newest rows are missing")
+        caps = caps_now()
         return JSONResponse(
             {
                 "caps": {
@@ -651,7 +668,9 @@ def create_app(
                 **fields,
             )
 
-        stop = ledger.over_cap(caps, task, route.cost(prompt_tokens, RESERVED_COMPLETION_TOKENS))
+        stop = ledger.over_cap(
+            caps_now(), task, route.cost(prompt_tokens, RESERVED_COMPLETION_TOKENS)
+        )
         if stop is not None:
             ledger.record(entry(BLOCKED, prompt_tokens=prompt_tokens, detail=stop))
             return _error(402, stop, "budget_exhausted")
@@ -841,7 +860,7 @@ def create_app(
                     cloud_config,
                     ledger,
                     events,
-                    caps,
+                    caps_now(),
                     key,
                     request.headers.get(TASK_HEADER, "").strip() or key,
                 )

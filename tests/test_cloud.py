@@ -362,6 +362,40 @@ async def test_the_task_cap_stops_the_next_call_of_that_task_only(client, upstre
     assert app.state.ledger.spent_on_task("T-77") == pytest.approx(0.01)
 
 
+async def test_a_published_cap_binds_this_call_without_a_restart(client, upstream, app, caps_file):
+    """The trust dial is where caps are set, and moving it must bind the next
+    call — not the next boot. Until 2026-09-17 they were read once at startup,
+    so no UI could move them on a running box.
+    """
+    caps_file.write_text(json.dumps({"per_day_usd": 0.0001}))
+    blocked = await escalated(client)
+    assert blocked.status_code == 402
+    assert blocked.json()["error"]["code"] == "budget_exhausted"
+    assert upstream.cloud_requests == []
+
+    # Raised in place: the same client, the same app, no restart between them.
+    caps_file.write_text(json.dumps({"per_day_usd": 50.0}))
+    assert (await escalated(client)).status_code == 200
+    assert len(upstream.cloud_requests) == 1
+
+    # And the ledger reports what is in force, so the panel shows the number
+    # the call was actually judged against.
+    body = (await client.get("/v1/cloud/ledger", headers=AUTH)).json()
+    assert body["caps"]["per_day_usd"] == 50.0
+
+
+@pytest.mark.parametrize("cloud", [CloudConfig(api_key=CLOUD_KEY, per_day_usd=0.0001)])
+async def test_an_unusable_caps_file_never_loosens_the_configured_cap(client, upstream, caps_file):
+    """Every way the file can be wrong leaves the configured cap standing: a
+    malformed cap file must not be a way to spend."""
+    for junk in ('{"per_day_usd": "lots"}', '{"per_day_usd": -1}', "[]", "not json at all"):
+        caps_file.write_text(junk)
+        assert (await escalated(client)).status_code == 402, junk
+    caps_file.unlink()
+    assert (await escalated(client)).status_code == 402
+    assert upstream.cloud_requests == []
+
+
 async def test_spend_accumulates_across_calls(client, app):
     await escalated(client)
     await escalated(client)

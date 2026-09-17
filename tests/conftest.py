@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import httpx
 import pytest
 
+from hai_context import cloud as cloud_module
 from hai_context.app import create_app
 from hai_context.auth import GATEWAY
 from hai_context.cloud import CloudConfig
@@ -126,6 +128,19 @@ def config(tmp_path, cloud: CloudConfig) -> Config:
         db_path=tmp_path / "transcripts.sqlite3",
         cloud=cloud,
     )
+
+
+@pytest.fixture(autouse=True)
+def caps_file(tmp_path, monkeypatch) -> Path:
+    """No test ever reads the owner's real `cloud-caps.json`.
+
+    `published_caps` looks at a path outside the repo, so without this every
+    cap assertion in this suite would depend on what the trust dial on this
+    box happens to be set to.
+    """
+    path = tmp_path / "cloud-caps.json"
+    monkeypatch.setattr(cloud_module, "CAPS_FILE", path)
+    return path
 
 
 @pytest.fixture

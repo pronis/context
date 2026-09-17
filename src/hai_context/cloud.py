@@ -17,6 +17,7 @@ the upstream and the config line named, rather than at the first escalation.
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -35,6 +36,18 @@ DEFAULT_PER_DAY_USD = 5.0
 DEFAULT_PER_TASK_USD = 1.0
 # The real ceiling for now; day/task are throttles under it.
 DEFAULT_PER_MONTH_USD = 50.0
+#: Where the owner's own caps are published, as `{"per_task_usd": …,
+#: "per_day_usd": …, "per_month_usd": …}`. He sets them on the trust dial (one
+#: preset per level, each number editable), hai-surface writes this file, and
+#: this proxy reads it per escalation — the env values above are what a box
+#: runs on until something writes it. Read per call rather than at startup:
+#: caps that need a service restart to take effect are caps nobody can move
+#: while the box is running, which is the state this file was added to end
+#: (2026-09-17).
+CAPS_FILE = Path(
+    os.environ.get("HAI_CLOUD_CAPS_FILE") or Path.home() / ".config/hai/cloud-caps.json"
+)
+CAP_FIELDS = ("per_task_usd", "per_day_usd", "per_month_usd")
 
 
 @dataclass(frozen=True)
@@ -147,6 +160,32 @@ class CloudConfig:
             per_month_usd=float(env.get("HAI_CLOUD_MONTH_USD", DEFAULT_PER_MONTH_USD)),
             privacy=Privacy.from_env(env),
         )
+
+
+def published_caps(path: Path | None = None) -> dict[str, float]:
+    """The owner's caps from `CAPS_FILE`, as far as they are usable.
+
+    Everything that can go wrong — no file, unreadable, not JSON, an unknown
+    field, a value that is not a positive number — leaves that field out, and
+    the caller keeps its configured value for it. A cap file must never be
+    able to *raise* a cap by being malformed, and must never take the proxy
+    down: a missing one is the normal state of a box nobody has tuned.
+    """
+    try:
+        raw = json.loads((path or CAPS_FILE).read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    caps: dict[str, float] = {}
+    for name in CAP_FIELDS:
+        value = raw.get(name)
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            continue
+        value = float(value)
+        if value > 0 and value != float("inf"):
+            caps[name] = value
+    return caps
 
 
 class CloudUpstream:
