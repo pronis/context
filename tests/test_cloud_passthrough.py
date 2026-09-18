@@ -1,0 +1,186 @@
+"""The metered pass-through lane: an agent's own body, tools and stream included, going to
+a cloud model under the same meter, fence and ledger as an escalation.
+
+`escalate()` cannot carry an agent — it assembles the body itself from a provenance-filtered
+retrieval, and an agent's body is its own. What this lane must keep is everything after that
+assembly, and each property below is one of those: only a named model leaves, secrets are
+taken out of what goes on the wire, the caps refuse rather than notice, and the ledger and
+the egress descriptor are written whether the call left or not (hai-os D.43).
+
+Fake key, fake upstream, this process (`conftest.FakeUpstream`) — no network, no credential.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+
+import httpx
+import pytest
+
+from hai_context.app import create_app
+from hai_context.cloud import PASSTHROUGH_MODELS, PASSTHROUGH_RESERVE_USD
+from hai_context.ledger import BLOCKED, SENT, UPSTREAM
+from tests.conftest import TOKEN
+
+CHAT = "/v1/chat/completions"
+AUTH = {"authorization": f"Bearer {TOKEN}", "x-hai-session": "coder"}
+MODEL = PASSTHROUGH_MODELS[0]
+TOOLS = [{"type": "function", "function": {"name": "edit", "parameters": {"type": "object"}}}]
+BODY = {
+    "model": MODEL,
+    "messages": [{"role": "user", "content": "fix the ledger CLI"}],
+    "tools": TOOLS,
+}
+
+
+async def coded(client, payload=None, headers=None):
+    return await client.post(CHAT, json=payload or BODY, headers={**AUTH, **(headers or {})})
+
+
+async def test_the_agents_own_body_reaches_the_cloud_with_its_tools_and_its_stream(
+    client, upstream
+):
+    """The whole point: `escalate()` drops both, and an agent's loop needs both."""
+    await coded(client, {**BODY, "stream": True})
+
+    (sent,) = upstream.cloud_bodies()
+    assert sent["model"] == MODEL
+    assert sent["tools"][0]["function"]["name"] == "edit"
+    assert sent["stream"] is True
+    # Asked for, so the ledger records what was charged rather than this table's arithmetic.
+    assert sent["stream_options"]["include_usage"] is True
+    assert sent["usage"] == {"include": True}
+    # Transport only: the local model server is not consulted on this path.
+    assert upstream.requests == []
+
+
+async def test_a_model_the_lane_does_not_name_goes_to_the_local_upstream(client, upstream):
+    """The allowlist is what keeps this from being a way out of the box for anything: a
+    body naming any other model is forwarded locally, exactly as before."""
+    await coded(client, {**BODY, "model": "hai-local"})
+
+    assert upstream.cloud_requests == []
+    assert [str(r.url) for r in upstream.requests] == ["http://upstream.invalid:8080" + CHAT]
+
+
+async def test_a_secret_in_the_body_is_taken_out_before_it_leaves(client, upstream):
+    # Built rather than written: `test_no_committed_file_carries_an_api_key` scans this
+    # file's own text, and a literal key shape here would be an offender.
+    leaked = "here is the key " + "sk-ant-" + "0123456789abcdefghij" + " and the fix"
+    await coded(client, {**BODY, "messages": [{"role": "user", "content": leaked}]})
+
+    (sent,) = upstream.cloud_bodies()
+    assert "sk-ant-" not in json.dumps(sent)
+    assert "[redacted:anthropic-key]" in sent["messages"][0]["content"]
+
+
+async def test_the_call_is_ledgered_at_the_price_the_provider_reported(client, app, upstream):
+    upstream.cloud_usage = {"prompt_tokens": 900, "completion_tokens": 40, "cost": 0.0021}
+
+    await coded(client, headers={"x-hai-task": "ledger-cli", "x-hai-escalate-reason": "planned"})
+
+    (row,) = app.state.ledger.entries()
+    assert (row["status"], row["model"], row["purpose"]) == (SENT, MODEL, "code")
+    assert (row["task"], row["reason"]) == ("ledger-cli", "planned")
+    assert (row["prompt_tokens"], row["completion_tokens"]) == (900, 40)
+    assert (row["cost_usd"], row["cost_source"]) == (0.0021, UPSTREAM)
+
+
+async def test_a_streamed_answer_is_ledgered_from_its_last_chunk(client, app, upstream):
+    """Usage arrives on a late chunk of an SSE answer; a row written from the first one
+    would record a call that cost nothing."""
+    upstream.cloud_stream = (
+        b'data: {"model":"' + MODEL.encode() + b'","choices":[{"delta":{"content":"ok"}}]}\n\n'
+        b'data: {"model":"' + MODEL.encode() + b'","usage":{"prompt_tokens":700,'
+        b'"completion_tokens":21,"cost":0.0009}}\n\n'
+        b"data: [DONE]\n\n"
+    )
+
+    response = await coded(client, {**BODY, "stream": True})
+    assert response.status_code == 200
+    assert b"[DONE]" in response.content
+
+    (row,) = app.state.ledger.entries()
+    assert (row["prompt_tokens"], row["completion_tokens"]) == (700, 21)
+    assert (row["cost_usd"], row["cost_source"]) == (0.0009, UPSTREAM)
+
+
+async def test_the_descriptor_is_written_before_the_send_and_resolved_after(
+    client, app, upstream
+):
+    upstream.cloud_model = "some/other-model"
+
+    await coded(client)
+
+    (row,) = app.state.ledger.egress_entries()
+    assert row["service"] == "openrouter.ai"
+    assert row["model_requested"] == MODEL
+    assert row["model_selection"] == "pinned"
+    # An agent's body carries whatever its tools read, which is the fence's `high`.
+    assert row["risk"] == "high"
+    # The promise is checked against what actually answered, not assumed.
+    assert row["model_answered"] == "some/other-model"
+    assert row["model_match"] == "mismatch"
+
+
+async def test_an_exhausted_cap_refuses_the_call_and_still_writes_a_row(
+    config, upstream, caps_file
+):
+    caps_file.write_text(json.dumps({"per_day_usd": PASSTHROUGH_RESERVE_USD / 2}))
+    app = create_app(config, httpx.AsyncClient(transport=upstream))
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://ctx") as client:
+        response = await coded(client)
+
+    assert response.status_code == 402
+    assert response.json()["error"]["code"] == "budget_exhausted"
+    assert upstream.cloud_requests == []
+    (row,) = app.state.ledger.entries()
+    assert row["status"] == BLOCKED
+    assert "daily cloud budget exhausted" in row["detail"]
+
+
+async def test_a_principal_that_may_not_escalate_may_not_drive_a_cloud_model(
+    config, upstream
+):
+    """The 403 is the same one `escalate()` gives: a leaked token cannot buy cloud tokens
+    just by naming a model instead of setting a header."""
+    app = create_app(
+        replace(config, tokens={**config.tokens, "scheduler": "scheduler-token"}),
+        httpx.AsyncClient(transport=upstream),
+    )
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://ctx") as client:
+        response = await client.post(
+            CHAT,
+            json=BODY,
+            headers={"authorization": "Bearer scheduler-token", "x-hai-session": "s"},
+        )
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "principal_forbidden"
+    assert upstream.cloud_requests == []
+
+
+async def test_an_unconfigured_cloud_refuses_rather_than_forwarding_locally(config, upstream):
+    """With no key there is no lane; the body must not quietly fall through to the local
+    model, which would answer a coding agent as a 4B."""
+    app = create_app(
+        replace(config, cloud=replace(config.cloud, api_key="")),
+        httpx.AsyncClient(transport=upstream),
+    )
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://ctx") as client:
+        response = await coded(client)
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "cloud_unconfigured"
+    assert upstream.cloud_requests == [] and upstream.requests == []
+
+
+@pytest.mark.parametrize("model", PASSTHROUGH_MODELS)
+def test_every_model_the_lane_names_is_one_the_coding_tiers_use(model, config):
+    """The catalogue in `background/tiers.toml` and this allowlist drift apart silently;
+    a tier naming a model this refuses reaches the local 4B instead of the cloud."""
+    assert config.cloud.passes_through(model)

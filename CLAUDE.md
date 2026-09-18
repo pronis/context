@@ -6,8 +6,9 @@ composition's own rules are in `../CLAUDE.md`; the memoryfield and `hai-memory`
 are documented in `README.md`.
 
 - Only `gateway` may escalate to the cloud lane for any purpose; another principal only for what `cloud.PRINCIPAL_PURPOSES` names (`scheduler` → `wrap`). The 403 lives at `escalate()`'s entrance in `src/hai_context/app.py`, never at a call site.
-- `escalate()` assembles its own messages from the scroll and forwards role and content only, with no tools and no stream, so no coding agent runs through the metered lane (DECISIONS D.24).
-- A coding tier reaches OpenRouter by calling it directly instead, off-box and unmetered (`background/tiers.toml`, DECISIONS D.26); routing an agent through this lane needs a pass-through route, not a change to `escalate()`.
+- `escalate()` assembles its own messages from the scroll and forwards role and content only, with no tools and no stream, so an agent's tool loop never fits through it (DECISIONS D.24).
+- An agent reaches a cloud model through `cloud_passthrough` instead: a body naming a `cloud.PASSTHROUGH_MODELS` slug is forwarded whole — tools and stream included — under the caps, the redaction pass, the egress descriptor and the ledger (DECISIONS D.43).
+- That lane cannot assert provenance, because the body is not one this proxy assembled; a new cloud socket is classified `metered-no-provenance` in `machine/contracts/test_every_outbound_route_is_fenced.py`, never `fenced`.
 - The caps a call is judged against are `caps_now()` — the dial's `~/.config/hai/cloud-caps.json` over `config.cloud.*`, field by field, per request; a test must point `cloud.CAPS_FILE` at `tmp_path` or it reads the owner's live caps.
 - A test that isolates the token file must isolate the token store too: `TOKEN_FILE`/`--token-file` alone leaves `~/.config/hai/tokens/<principal>` answering, and the fail-closed path under test never runs.
 

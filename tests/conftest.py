@@ -21,6 +21,11 @@ TOKEN = "test-shared-local-token"
 CLOUD_KEY = "sk-or-v1-fake0000000000000000000000000000"
 
 
+async def _chunks(parts: list[bytes]) -> AsyncIterator[bytes]:
+    for part in parts:
+        yield part
+
+
 class FakeUpstream(httpx.AsyncBaseTransport):
     """Answers like llama-server would, one chunk at a time."""
 
@@ -52,6 +57,9 @@ class FakeUpstream(httpx.AsyncBaseTransport):
         # The model the cloud says answered; None echoes the one that was asked for, which
         # is what a pinned route expects to get back.
         self.cloud_model: str | None = None
+        # An SSE answer for the pass-through lane, used instead of the JSON one when set:
+        # a streaming agent gets its usage on a late chunk, not in a whole body.
+        self.cloud_stream: bytes | None = None
         self.cloud_usage: dict | None = {
             "prompt_tokens": 120,
             "completion_tokens": 30,
@@ -67,13 +75,25 @@ class FakeUpstream(httpx.AsyncBaseTransport):
             self.cloud_requests.append(request)
             if self.cloud_error is not None:
                 raise self.cloud_error
+            if self.cloud_stream is not None:
+                return httpx.Response(
+                    self.cloud_status,
+                    headers={"content-type": "text/event-stream"},
+                    content=_chunks([self.cloud_stream]),
+                )
             payload = {
                 "model": self.cloud_model or json.loads(request.content).get("model"),
                 "choices": [{"message": {"role": "assistant", "content": "escalated answer"}}],
             }
             if self.cloud_usage is not None:
                 payload["usage"] = self.cloud_usage
-            return httpx.Response(self.cloud_status, json=payload)
+            # A body the caller may either read whole (an escalation) or stream through
+            # (the pass-through lane); a materialised one cannot be streamed twice.
+            return httpx.Response(
+                self.cloud_status,
+                headers={"content-type": "application/json"},
+                content=_chunks([json.dumps(payload).encode()]),
+            )
         if request.url.path == "/tokenize":
             self.tokenize_requests.append(request)
             if self.tokenize_error is not None:

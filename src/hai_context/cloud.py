@@ -89,6 +89,21 @@ DEFAULT_ROUTES = (
 )
 
 
+#: The models an agent may drive through the pass-through lane: its own body, with its
+#: tools and its stream, forwarded to one of these and to nothing else. Measured on
+#: `machine/evals/orchestra.py`'s ledger fixture (hai-os D.39), and overridable with
+#: `HAI_CLOUD_PASSTHROUGH=slug,slug`. An empty list closes the lane.
+PASSTHROUGH_MODELS = ("deepseek/deepseek-v4.1-flash", "qwen/qwen3.8-27b")
+PASSTHROUGH_ENV = "HAI_CLOUD_PASSTHROUGH"
+PASSTHROUGH_PURPOSE = "code"
+#: What one pass-through call reserves against the caps before it leaves. These slugs'
+#: per-token prices are unverified here and an agent's answer length is unknown in
+#: advance, so the preflight reserves a flat sum and the ledger records the cost the
+#: provider reports. D.39's whole ten-model sweep cost $1.37 and its dearest single run
+#: $0.47 across some forty calls, so this is roughly three times a dear call.
+PASSTHROUGH_RESERVE_USD = 0.05
+
+
 #: The purposes a principal other than the gateway may escalate for. The gateway may use
 #: every purpose; anyone else only those named here, under the same caps, so a leaked
 #: token can spend on nothing wider than its own job (hai-os DECISIONS D.13).
@@ -116,6 +131,7 @@ class CloudConfig:
     base_url: str = DEFAULT_BASE_URL
     routes: tuple[CloudRoute, ...] = DEFAULT_ROUTES
     allow_auto: bool = False
+    passthrough: tuple[str, ...] = PASSTHROUGH_MODELS
     per_day_usd: float = DEFAULT_PER_DAY_USD
     per_task_usd: float = DEFAULT_PER_TASK_USD
     per_month_usd: float = DEFAULT_PER_MONTH_USD
@@ -130,6 +146,12 @@ class CloudConfig:
         """The host escalations leave to — what the descriptor names and privacy mode
         refuses or exempts."""
         return service_of(self.base_url)
+
+    def passes_through(self, model: str | None) -> bool:
+        """Whether this model goes out on the metered pass-through lane. Named in full, so
+        a body naming anything else is forwarded to the local upstream as always and never
+        silently to the cloud."""
+        return bool(model) and model in self.passthrough
 
     def route_for(self, purpose: str) -> CloudRoute | None:
         """The pinned model for a purpose, or None — an unknown purpose never falls back to
@@ -155,6 +177,11 @@ class CloudConfig:
             base_url=env.get("HAI_CLOUD_BASE_URL", DEFAULT_BASE_URL).rstrip("/"),
             routes=routes,
             allow_auto=env.get("HAI_CLOUD_ALLOW_AUTO", "") == "1",
+            passthrough=(
+                tuple(m.strip() for m in env[PASSTHROUGH_ENV].split(",") if m.strip())
+                if PASSTHROUGH_ENV in env
+                else PASSTHROUGH_MODELS
+            ),
             per_day_usd=float(env.get("HAI_CLOUD_DAY_USD", DEFAULT_PER_DAY_USD)),
             per_task_usd=float(env.get("HAI_CLOUD_TASK_USD", DEFAULT_PER_TASK_USD)),
             per_month_usd=float(env.get("HAI_CLOUD_MONTH_USD", DEFAULT_PER_MONTH_USD)),
@@ -221,6 +248,62 @@ class CloudUpstream:
                 "usage": {"include": True},
             },
         )
+
+
+    def passthrough_request(self, payload: dict) -> httpx.Request:
+        """The caller's own body on its way out: same messages, same tools, same stream
+        flag. Only the usage fields are added, so the ledger records what the provider
+        charged rather than this table's arithmetic."""
+        body = dict(payload)
+        body["usage"] = {"include": True}
+        if body.get("stream"):
+            options = dict(body.get("stream_options") or {})
+            options["include_usage"] = True
+            body["stream_options"] = options
+        return self._client.build_request(
+            "POST",
+            f"{self._config.base_url}/chat/completions",
+            headers=self.headers(),
+            json=body,
+        )
+
+
+def usage_of_answer(raw: bytes, content_type: str) -> dict:
+    """The usage and the answering model, out of a whole answer that may be either JSON or
+    a finished SSE stream.
+
+    A streamed answer carries its usage on a late chunk and its model on most of them, so
+    the last of each wins; a chunk that is not JSON (`[DONE]`, a keep-alive) is skipped
+    rather than failing the read, because this runs after the answer has already been
+    delivered to the caller and must never be what breaks it."""
+    payloads: list[dict] = []
+    if "text/event-stream" in content_type:
+        for line in raw.splitlines():
+            if not line.startswith(b"data:"):
+                continue
+            chunk = line[len(b"data:") :].strip()
+            if chunk in (b"", b"[DONE]"):
+                continue
+            try:
+                parsed = json.loads(chunk)
+            except ValueError:
+                continue
+            if isinstance(parsed, dict):
+                payloads.append(parsed)
+    else:
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict):
+            payloads.append(parsed)
+    merged: dict = {}
+    for parsed in payloads:
+        if isinstance(parsed.get("usage"), dict):
+            merged["usage"] = parsed["usage"]
+        if isinstance(parsed.get("model"), str):
+            merged["model"] = parsed["model"]
+    return merged
 
 
 def usage_of(payload: dict) -> tuple[int, int, float | None]:

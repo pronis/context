@@ -18,12 +18,15 @@ from starlette.routing import Route
 
 from hai_context.auth import CREDENTIAL_HEADERS, GATEWAY, principal, redact
 from hai_context.cloud import (
+    PASSTHROUGH_PURPOSE,
+    PASSTHROUGH_RESERVE_USD,
     PRINCIPAL_PURPOSES,
     RESERVED_COMPLETION_TOKENS,
     CloudConfig,
     CloudUpstream,
     published_caps,
     usage_of,
+    usage_of_answer,
 )
 from hai_context.concepts import SOURCES as CONCEPT_SOURCES
 from hai_context.concepts import compose_concepts
@@ -767,6 +770,181 @@ def create_app(
                 await record(key, "assistant", reply, model=route.model)
         return JSONResponse(payload, status_code=response.status_code)
 
+    async def cloud_passthrough(
+        request: Request, payload: dict, key: str, who: str
+    ) -> StreamingResponse | JSONResponse:
+        """An agent's own request on the cloud lane: its messages, its tools and its stream,
+        forwarded whole, under the same meter, fence and ledger as an escalation.
+
+        `escalate()` cannot carry this. It assembles the body itself from a
+        provenance-filtered retrieval, which is what lets it promise where every chunk came
+        from — and an agent's body is its own, tools and tool output included, so there is
+        nothing to assemble. What survives the difference is everything after assembly: the
+        model is one of a named few, the secrets pass runs over what actually goes on the
+        wire, the descriptor is written before the send and resolved against the model that
+        answered, the caps refuse the call rather than notice it afterwards, and the ledger
+        gets a row whether it left or not (hai-os D.43).
+
+        What does not survive is provenance: these messages never went through
+        `scroll.retrieve`, so nothing here can say a tool result did not read the private
+        vault. The tool that runs the agent is what keeps it out of such a file — on this
+        box, `background/coder.py`'s sandbox — and this lane records rather than promises.
+        """
+        if who != GATEWAY and PASSTHROUGH_PURPOSE not in PRINCIPAL_PURPOSES.get(who, ()):
+            return _error(
+                403,
+                f"principal {who!r} may not drive a cloud model: that lane is the"
+                f" {GATEWAY}'s, and cloud.PRINCIPAL_PURPOSES names what else may use it",
+                "principal_forbidden",
+            )
+        if cloud is None:
+            return _error(
+                503,
+                "no cloud upstream configured: the key is read at start from systemd-creds"
+                " or OPENROUTER_API_KEY, never from a file in a repo",
+                "cloud_unconfigured",
+            )
+        model = str(payload.get("model") or "")
+        task = request.headers.get(TASK_HEADER, "").strip() or key
+        reason = request.headers.get(REASON_HEADER, "").strip() or "an agent's own request"
+
+        # The exit half of the fence, over the body that actually goes on the wire.
+        redactions = 0
+        messages = payload.get("messages")
+        for message in messages if isinstance(messages, list) else []:
+            if isinstance(message, dict) and isinstance(message.get("content"), str):
+                message["content"], removed = redact_secrets(message["content"])
+                redactions += removed
+        prompt_tokens = estimate(
+            "".join(
+                m["content"]
+                for m in (messages if isinstance(messages, list) else [])
+                if isinstance(m, dict) and isinstance(m.get("content"), str)
+            )
+        )
+
+        def entry(status: str, **fields) -> CloudCall:
+            return CloudCall(
+                session_key=key,
+                task=task,
+                purpose=PASSTHROUGH_PURPOSE,
+                model=model,
+                reason=reason,
+                status=status,
+                redactions=redactions,
+                **fields,
+            )
+
+        stop = ledger.over_cap(caps_now(), task, PASSTHROUGH_RESERVE_USD)
+        if stop is not None:
+            ledger.record(entry(BLOCKED, prompt_tokens=prompt_tokens, detail=stop))
+            return _error(402, stop, "budget_exhausted")
+
+        # An agent's body is its own conversation plus whatever its tools read, which is
+        # what `describe` calls retrieved: `high`, before the `auto` bump that cannot
+        # apply here because the model is named.
+        turns = [{"section": RETRIEVED, "content": "", "provenance": LOCAL}]
+        descriptor = describe(
+            service=cloud_config.service,
+            model_requested=model,
+            auto=False,
+            turns=turns,
+            reason=reason,
+        )
+        event_id = ledger.record_egress(
+            session_key=key, task=task, purpose=PASSTHROUGH_PURPOSE, descriptor=descriptor
+        )
+        events.publish(
+            "egress",
+            {
+                "id": event_id,
+                "session": key,
+                "task": task,
+                "purpose": PASSTHROUGH_PURPOSE,
+                **descriptor.asdict(),
+            },
+        )
+
+        upstream_request = cloud.passthrough_request(payload)
+        exchange_id = store.begin(
+            method="POST",
+            path=request.url.path,
+            upstream=f"{cloud_config.base_url}/chat/completions#{model}",
+            headers=redact(cloud.headers()),
+            body=upstream_request.content,
+        )
+        try:
+            response = await client.send(upstream_request, stream=True)
+        except httpx.HTTPError as exc:
+            detail = f"{type(exc).__name__}: {exc}"
+            store.finish(exchange_id, status=None, error=detail)
+            ledger.record(entry(FAILED, prompt_tokens=prompt_tokens, detail=detail))
+            ledger.resolve_egress(event_id, None)
+            return _error(502, f"cloud upstream unreachable: {exc}", "upstream_error")
+
+        response_headers = _returned_response_headers(response)
+
+        async def stream() -> AsyncIterator[bytes]:
+            chunks: list[bytes] = []
+            error: str | None = None
+            try:
+                async for chunk in response.aiter_raw():
+                    chunks.append(chunk)
+                    yield chunk
+            except httpx.HTTPError as exc:
+                error = f"{type(exc).__name__}: {exc}"
+                raise
+            finally:
+                await response.aclose()
+                answer = b"".join(chunks)
+                store.finish(
+                    exchange_id,
+                    status=response.status_code,
+                    headers=response_headers,
+                    body=answer,
+                    error=error,
+                )
+                # The row and the descriptor's verdict are written from the finished
+                # answer, so a stream the caller abandoned still ends in a measurement.
+                seen = usage_of_answer(answer, response_headers.get("content-type", ""))
+                used_in, used_out, reported = usage_of(seen)
+                ledger.record(
+                    entry(
+                        SENT if response.status_code == 200 and not error else FAILED,
+                        prompt_tokens=used_in or prompt_tokens,
+                        completion_tokens=used_out,
+                        cost_usd=reported if reported is not None else 0.0,
+                        cost_source=UPSTREAM if reported is not None else ESTIMATE,
+                        detail=error
+                        or (
+                            None
+                            if response.status_code == 200
+                            else answer.decode("utf-8", "replace")[:500]
+                        ),
+                    )
+                )
+                answered = seen.get("model")
+                verdict = ledger.resolve_egress(
+                    event_id, answered if isinstance(answered, str) else None
+                )
+                events.publish(
+                    "egress_result",
+                    {
+                        "id": event_id,
+                        "model_requested": model,
+                        "model_answered": answered,
+                        "model_match": verdict,
+                        "status": response.status_code,
+                    },
+                )
+
+        return StreamingResponse(
+            stream(),
+            status_code=response.status_code,
+            headers=response_headers,
+            media_type=response.headers.get("content-type"),
+        )
+
     async def proxy(request: Request) -> StreamingResponse | JSONResponse:
         body = await request.body()
         path = request.url.path
@@ -866,6 +1044,11 @@ def create_app(
                 )
             ):
                 payload_changed = True
+            # The metered cloud lane for an agent: a body naming one of the few
+            # pass-through models leaves the box from here instead of going to the local
+            # upstream, with the caps, the fence, the descriptor and the ledger on it.
+            if cloud_config.passes_through(model) and isinstance(payload, dict):
+                return await cloud_passthrough(request, payload, key, who)
             if payload_changed:
                 body = json.dumps(payload).encode()
 
