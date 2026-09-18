@@ -46,6 +46,16 @@ log = logging.getLogger(__name__)
 #: truncated memory is worse than a long one.
 PAGE_SOFT_CAP = 8192
 
+#: What is sent to the embedder, which is a smaller ceiling than the page's own.
+#: `PAGE_SOFT_CAP` is a warning, not a limit, and nomic-embed-text-v1.5 — both
+#: backends serve it — has a 2048-token window a request must fit in one piece.
+#: Measured 2026-09-18 on this field's own pages: 3499 bytes tokenised to 1104,
+#: so ~3.2 bytes a token, and 6000 bytes is under 2048 at that ratio with room
+#: for prose that tokenises worse. An over-long page would otherwise be written
+#: to disk and then fail to index — and fail again at every later open, since
+#: the catch-up retries exactly the pages the index is missing.
+EMBED_CHAR_BUDGET = 6000
+
 #: The four provenance labels of hai-os `memory/memory_policy.py` (task Memory
 #: W2), which owns the shared version. Mirrored here as plain values rather
 #: than imported: hai-os is a separate repo, and lanes integrate over the
@@ -208,7 +218,8 @@ class MemoryFieldIndex:
         self._db.commit()
 
     def add(self, page_id: str, path: Path, text: str) -> None:
-        [vector] = self._embed([text])
+        # Truncated for the embedder only; the page on disk keeps every byte.
+        [vector] = self._embed([text[:EMBED_CHAR_BUDGET]])
         self._db.execute(
             "INSERT OR REPLACE INTO pages (page_id, path, dim, embedding) VALUES (?, ?, ?, ?)",
             (page_id, str(path), len(vector), array("f", vector).tobytes()),
@@ -703,6 +714,7 @@ __all__ = [
     "DEFAULT_INDEX_ROOT",
     "DEFAULT_LLAMACPP_EMBED_URL",
     "DEFAULT_PROVENANCE",
+    "EMBED_CHAR_BUDGET",
     "PAGE_SOFT_CAP",
     "REFUSED_PROVENANCE",
     "Embedder",

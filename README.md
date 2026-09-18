@@ -395,7 +395,12 @@ chat. `ollama_embedder()` is still there for a box that runs Ollama for other re
 and `HAI_LLAMACPP_EMBED_URL`/`HAI_OLLAMA_URL` move the endpoint. Two embedders put the same
 page at different coordinates, so the index records which one built it (`meta.embedder`, e.g.
 `llamacpp:nomic-embed-text`) and a mismatch re-embeds every page through the same self-healing
-path a stale index takes. With no embedder answering, `memory_read` still works — pages are
+path a stale index takes. The model's window (2048 tokens) is smaller than `PAGE_SOFT_CAP`, which is only a warning, so
+the index truncates what it sends to `EMBED_CHAR_BUDGET` (6000 bytes) — the page on disk keeps
+every byte. Without that a too-long page is written and then fails to index, and fails again at
+every later open, because the catch-up retries exactly the pages the index is missing.
+
+With no embedder answering, `memory_read` still works — pages are
 plain files — and `memory_search`/`memory_write` report
 `memoryfield unavailable: no embedder answered at <url>` rather than a traceback.
 

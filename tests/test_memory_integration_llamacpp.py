@@ -18,6 +18,7 @@ import pytest
 
 from hai_context.memory.memoryfield import (
     DEFAULT_LLAMACPP_EMBED_URL,
+    PAGE_SOFT_CAP,
     MemoryField,
     Provenance,
     llamacpp_embedder,
@@ -79,3 +80,19 @@ def test_the_meta_table_records_this_backend_and_model(field):
     # Stamped at open, by `_heal_stale_index` — a fresh index has no meta row,
     # which the identity check treats the same as a mismatch (D.42).
     assert field.index.get_meta("embedder") == "llamacpp:nomic-embed-text"
+
+
+def test_a_page_longer_than_the_model_window_still_indexes(field):
+    """The page cap is a warning and the model's window is not: 2048 tokens,
+    and the request must fit in one batch. Without `EMBED_CHAR_BUDGET` this
+    500s — and the page is on disk by then, so every later open fails on it
+    again when the catch-up retries the pages the index is missing."""
+    body = "The owner keeps a long note about the composition. " * 400
+    assert len(body) > PAGE_SOFT_CAP
+
+    page = field.write(body, provenance=Provenance.OWNER_DECISION,
+                       metadata={"title": "a very long page"})
+    assert page.path.read_text().count("long note") == 400
+
+    [top, *_] = field.search("a long note about the composition", top_k=1)
+    assert top[0].page_id == page.page_id
