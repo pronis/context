@@ -14,6 +14,7 @@ import os
 import subprocess
 import sys
 
+import httpx
 import pytest
 
 from hai_context.memory import mcp_server, memoryfield
@@ -142,3 +143,95 @@ def test_no_command_opens_a_field_the_environment_did_not_name(monkeypatch, caps
 
     assert mcp_server.main(["seed"]) == 2
     assert "HAI_MEMORYFIELD_ROOT" in capsys.readouterr().err
+
+
+def test_a_search_whose_embedder_is_unreachable_degrades_instead_of_raising(tmp_path):
+    """The MCP server must degrade, not explode: `MemoryField.search` (and
+    `.write`, through the same embed call) keeps raising `httpx.RequestError`
+    when nothing answers — `call_tool` is the one place that turns it into a
+    one-line message naming what is missing and where, instead of a traceback."""
+
+    def dead_port(texts):
+        raise httpx.ConnectError("[Errno 111] Connection refused")
+
+    dead_port.embedder_url = "http://127.0.0.1:18706"
+    mf = memoryfield.MemoryField(tmp_path / "field", dead_port)
+    try:
+        [reply] = _session(mf, _call(1, "memory_search", query="anything"))
+        assert reply["result"]["isError"] is True
+        assert _text(reply) == "memoryfield unavailable: no embedder answered at http://127.0.0.1:18706"
+
+        [write_reply] = _session(mf, _call(2, "memory_write", content="x", title="x"))
+        assert write_reply["result"]["isError"] is True
+        assert "memoryfield unavailable" in _text(write_reply)
+    finally:
+        mf.close()
+
+
+def test_memory_read_survives_with_no_embedder_reachable_in_the_steady_state(tmp_path):
+    """`memory_read` opens no socket (`_read` in mcp_server.py never touches
+    `field.embed`) — proven here with an embedder that raises if called at
+    all, in the steady state where the index already matches the pages (the
+    common case: nothing new since the last open, so `_heal_stale_index`'s
+    fast path never calls it either)."""
+
+    def dead_port(texts):
+        raise httpx.ConnectError("refused")
+
+    seeded = memoryfield.MemoryField(tmp_path / "field", embed)
+    page = seeded.write("readable with no embedder", metadata={"title": "steady state"})
+    seeded.close()
+
+    reopened = memoryfield.MemoryField(tmp_path / "field", dead_port)
+    try:
+        [reply] = _session(reopened, _call(1, "memory_read", page_id=page.page_id))
+        assert reply["result"]["isError"] is False
+        assert "readable with no embedder" in _text(reply)
+    finally:
+        reopened.close()
+
+
+def test_main_falls_back_to_heal_false_when_the_first_open_cannot_reach_the_embedder(
+    monkeypatch, tmp_path, capsys
+):
+    """The one case `_read` alone cannot cover: an index that needs catching
+    up (a page arrived without going through `write()`) with no embedder
+    reachable. Construction itself raises `httpx.RequestError` — `main` is
+    the only caller positioned to retry `field_from_env(heal=False)`, since a
+    `MemoryField` to call `.read()` on does not exist yet at that point."""
+    root = tmp_path / "field"
+    monkeypatch.setenv("HAI_MEMORYFIELD_ROOT", str(root))
+
+    seed = memoryfield.MemoryField(root, embed)
+    page = seed.write("arrived before this box's index knew about it")
+    seed.close()
+    (root / "index.sqlite3").unlink()  # stands in for a page synced in from a peer
+
+    calls = {"n": 0}
+    real_field_from_env = memoryfield.field_from_env
+
+    def flaky(*, heal=True):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise httpx.ConnectError("refused")
+        return real_field_from_env(heal=heal)
+
+    monkeypatch.setattr(mcp_server, "field_from_env", flaky)
+
+    replies = _session_via_main(monkeypatch, _call(1, "memory_read", page_id=page.page_id))
+
+    assert calls["n"] == 2
+    assert "could not catch up the index" in capsys.readouterr().err
+    assert replies[0]["result"]["isError"] is False
+    assert "arrived before this box's index knew about it" in _text(replies[0])
+
+
+def _session_via_main(monkeypatch, *messages):
+    """Drive `mcp_server.main(["serve"])` itself (not `serve()` directly), so
+    the field-construction fallback in `main` is what is under test."""
+    lines = "".join(json.dumps(m) + "\n" for m in messages)
+    out = io.StringIO()
+    monkeypatch.setattr(sys, "stdin", io.StringIO(lines))
+    monkeypatch.setattr(sys, "stdout", out)
+    mcp_server.main(["serve"])
+    return [json.loads(line) for line in out.getvalue().splitlines()]

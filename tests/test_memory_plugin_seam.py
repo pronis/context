@@ -150,6 +150,13 @@ def _run_harness(tmp_path: Path) -> subprocess.CompletedProcess[str]:
         **os.environ,
         "HAI_ANNEAL_MCP_COMMAND": f"{sys.executable} {stub_server}",
         "HAI_MEMORYFIELD_ROOT": str(tmp_path / "field"),
+        # This test proves the plugin wiring, not which embedder backend
+        # works — that is test_memory_integration*.py's job, each skipped
+        # cleanly when its own backend is not reachable. Pinned to ollama
+        # (D.42 made llamacpp the default) because Ollama is what is already
+        # running on the box this was written against; a box with neither
+        # reachable fails this the same way it always could.
+        "HAI_MEMORYFIELD_EMBED_BACKEND": "ollama",
     }
     return subprocess.run(
         [sys.executable, "-c", _HARNESS, str(EVOLVEJARVIS_SRC), str(HAI_CONTEXT_SRC)],

@@ -70,8 +70,9 @@ REFUSED_PROVENANCE = frozenset({Provenance.EXTERNAL_UNTRUSTED})
 #: weakest label an agent write can honestly carry, never the owner's.
 DEFAULT_PROVENANCE = Provenance.MODEL_INFERRED
 
-#: `embed(texts) -> one vector per text`. Ollama's `nomic-embed-text` in a
-#: deployment (see `ollama_embedder`), a stand-in in tests.
+#: `embed(texts) -> one vector per text`. `nomic-embed-text` via llama.cpp in a
+#: deployment (see `llamacpp_embedder`, the default, or `ollama_embedder`), a
+#: stand-in in tests.
 Embedder = Callable[[Sequence[str]], list[list[float]]]
 
 
@@ -174,6 +175,10 @@ CREATE TABLE IF NOT EXISTS pages (
     dim       INTEGER NOT NULL,
     embedding BLOB NOT NULL
 );
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
 
 
@@ -217,6 +222,14 @@ class MemoryFieldIndex:
 
     def page_ids(self) -> set[str]:
         return {row[0] for row in self._db.execute("SELECT page_id FROM pages")}
+
+    def get_meta(self, key: str) -> str | None:
+        row = self._db.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        self._db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (key, value))
+        self._db.commit()
 
     def rebuild(self, pages: Iterable[tuple[str, Path, str]]) -> int:
         pages = list(pages)
@@ -274,6 +287,11 @@ class MemoryField:
     #: Where `index.sqlite3` lives; None nests it under `root` (pre-split
     #: behavior, and what every direct construction still gets).
     index_root: Path | None = None
+    #: Skip the open-time catch-up below. Only `mcp_server.py` ever passes
+    #: False, as its fallback when a first open raised (embedder unreachable
+    #: and the index needs work) — pages are still readable without it, and
+    #: this is what lets `memory_read` survive that case (see `_heal_stale_index`).
+    heal: bool = True
     index: MemoryFieldIndex = field(init=False)
     staged: list[StagedWrite] = field(default_factory=list, init=False)
 
@@ -284,7 +302,8 @@ class MemoryField:
         self.staged_dir = Path(self.staged_dir) if self.staged_dir else self.root / "staged"
         self.index_root = Path(self.index_root) if self.index_root else self.root
         self.index = MemoryFieldIndex(self.index_root / "index.sqlite3", self.embed)
-        self._heal_stale_index()
+        if self.heal:
+            self._heal_stale_index()
 
     def _heal_stale_index(self) -> None:
         """Catch the index up to the pages directory, once, at open (D.35).
@@ -297,7 +316,20 @@ class MemoryField:
         answering from stale rows. Only the difference is (re)embedded, and
         only at open — not per search or per write, so an unchanged box pays
         one directory listing and one query, never an embedding call.
+
+        A third case joined it (D.42): the embedder itself can change — Ollama
+        today, llama.cpp tomorrow, a different model either way. Two
+        embedders put the same page at different coordinates, so an index
+        built by one and queried through the other returns nonsense rather
+        than an error. `meta.embedder` is the vector space's own fingerprint
+        (`ollama_embedder`/`llamacpp_embedder` stamp their `embed` closure
+        with `.embedder_identity`); a mismatch forces every page through the
+        same diff-and-embed path below, once, exactly like a stale index.
         """
+        identity = getattr(self.embed, "embedder_identity", None)
+        if identity is not None and self.index.get_meta("embedder") != identity:
+            self.index.drop()
+            self.index.set_meta("embedder", identity)
         on_disk = set(self.page_ids())
         indexed = self.index.page_ids()
         if on_disk == indexed:
@@ -439,7 +471,11 @@ class MemoryField:
             if page is not None:
                 title = str(page.frontmatter.get("title", ""))
                 pages.append((page_id, page.path, f"{title}\n\n{page.body}"))
-        return self.index.rebuild(pages)
+        count = self.index.rebuild(pages)
+        identity = getattr(self.embed, "embedder_identity", None)
+        if identity is not None:
+            self.index.set_meta("embedder", identity)
+        return count
 
 
 def _provenance(value: Provenance | str) -> Provenance:
@@ -460,7 +496,9 @@ def ollama_embedder(
     url: str = "http://127.0.0.1:11434",
     timeout: float = 30.0,
 ) -> Embedder:
-    """The deployment embedder: the same local model KnowledgeStore already uses."""
+    """The optional embedder: the same local model OpenJarvis's own KnowledgeStore
+    uses, for a box that already runs Ollama for other reasons. `llamacpp_embedder`
+    is the default (D.42) — a fresh box gets no second model runtime for this."""
 
     def embed(texts: Sequence[str]) -> list[list[float]]:
         import httpx
@@ -470,6 +508,50 @@ def ollama_embedder(
             response.raise_for_status()
             return response.json()["embeddings"]
 
+    # Read by `_heal_stale_index` (which embedder built this index) and by
+    # `mcp_server.call_tool` (where to name in the degrade message). Plain
+    # function attributes rather than a dataclass: `Embedder` stays the bare
+    # callable every test's fake embedder already is, and a fake without these
+    # two attributes just means the meta check and the friendly message both
+    # no-op (`getattr(..., None)`), not that anything breaks.
+    embed.embedder_identity = f"ollama:{model}"
+    embed.embedder_url = url
+    return embed
+
+
+#: `hai-llama-embed.service` (D.42) — a second llama-server instance, `--embeddings`
+#: only, dedicated to the embedding GGUF. Not 18703 (the chat model) or 11434
+#: (ollama, RULES.md's `MultiEngine` discovery port): see `machine/boot/units/`.
+DEFAULT_LLAMACPP_EMBED_URL = "http://127.0.0.1:18706"
+
+
+def llamacpp_embedder(
+    *,
+    model: str = "nomic-embed-text",
+    url: str = DEFAULT_LLAMACPP_EMBED_URL,
+    timeout: float = 30.0,
+) -> Embedder:
+    """The default embedder (D.42): llama-server's own OpenAI-compatible
+    `/v1/embeddings`, so a fresh box needs no model runtime beyond llama.cpp,
+    which the composition already ships for chat (`hai-llama-server.service`).
+
+    Verified against the real binary 2026-09-18: `POST /v1/embeddings` with
+    `{"model", "input": [...]}` answers `{"model", "object": "list", "usage",
+    "data": [{"embedding": [...], "index", "object": "embedding"}, ...]}` —
+    sorted by `index` here since nothing in the OpenAI shape promises order.
+    """
+
+    def embed(texts: Sequence[str]) -> list[list[float]]:
+        import httpx
+
+        with httpx.Client(base_url=url, timeout=timeout) as client:
+            response = client.post("/v1/embeddings", json={"model": model, "input": list(texts)})
+            response.raise_for_status()
+            rows = sorted(response.json()["data"], key=lambda row: row["index"])
+            return [row["embedding"] for row in rows]
+
+    embed.embedder_identity = f"llamacpp:{model}"
+    embed.embedder_url = url
     return embed
 
 
@@ -560,33 +642,53 @@ def open_field(
     embed: Embedder | None = None,
     *,
     index_root: Path | str | None = None,
+    heal: bool = True,
 ) -> MemoryField:
-    return MemoryField(Path(root), embed or ollama_embedder(), index_root=index_root)
+    return MemoryField(Path(root), embed or llamacpp_embedder(), index_root=index_root, heal=heal)
 
 
-def field_from_env() -> MemoryField | None:
+#: `HAI_MEMORYFIELD_EMBED_BACKEND` values, each a factory of the same `Embedder`
+#: shape. llamacpp first (D.42): it needs no configuration on a fresh box.
+_EMBEDDERS: dict[str, Callable[[str], Embedder]] = {
+    "llamacpp": lambda model: llamacpp_embedder(
+        model=model, url=os.environ.get("HAI_LLAMACPP_EMBED_URL", DEFAULT_LLAMACPP_EMBED_URL)
+    ),
+    "ollama": lambda model: ollama_embedder(
+        model=model, url=os.environ.get("HAI_OLLAMA_URL", "http://127.0.0.1:11434")
+    ),
+}
+
+
+def field_from_env(*, heal: bool = True) -> MemoryField | None:
     """The field `HAI_MEMORYFIELD_ROOT` names, or None when it names none.
 
     A deployment that has not chosen where its pages live gets no field,
     rather than a default directory nobody asked for. Nothing is embedded
-    here: the Ollama call happens on the first write or search.
+    here: the embedder call happens on the first write, search, or (when the
+    index needs catching up) open.
 
     The index root is a separate, optional setting (`HAI_MEMORYFIELD_INDEX_ROOT`):
     unset, it needs no configuration and lands at `DEFAULT_INDEX_ROOT`, per-box,
     whatever `HAI_MEMORYFIELD_ROOT` (the pages root) is set to.
+
+    `HAI_MEMORYFIELD_EMBED_BACKEND` (`llamacpp`, the default, or `ollama`)
+    picks the embedder; `HAI_MEMORYFIELD_EMBED_MODEL` names the model to
+    either (default `nomic-embed-text` either way — the same underlying model,
+    served differently). `heal=False` is `mcp_server.py`'s own fallback, never
+    a deployment setting.
     """
     root = os.environ.get("HAI_MEMORYFIELD_ROOT")
     if not root:
         return None
     index_root = os.environ.get("HAI_MEMORYFIELD_INDEX_ROOT") or DEFAULT_INDEX_ROOT
-    return open_field(
-        root,
-        ollama_embedder(
-            model=os.environ.get("HAI_MEMORYFIELD_EMBED_MODEL", "nomic-embed-text"),
-            url=os.environ.get("HAI_OLLAMA_URL", "http://127.0.0.1:11434"),
-        ),
-        index_root=index_root,
-    )
+    backend = os.environ.get("HAI_MEMORYFIELD_EMBED_BACKEND", "llamacpp")
+    make_embedder = _EMBEDDERS.get(backend)
+    if make_embedder is None:
+        raise ValueError(
+            f"HAI_MEMORYFIELD_EMBED_BACKEND={backend!r}; use one of {sorted(_EMBEDDERS)}"
+        )
+    model = os.environ.get("HAI_MEMORYFIELD_EMBED_MODEL", "nomic-embed-text")
+    return open_field(root, make_embedder(model), index_root=index_root, heal=heal)
 
 
 def register_from_env() -> MemoryField | None:
@@ -599,6 +701,7 @@ def register_from_env() -> MemoryField | None:
 
 __all__ = [
     "DEFAULT_INDEX_ROOT",
+    "DEFAULT_LLAMACPP_EMBED_URL",
     "DEFAULT_PROVENANCE",
     "PAGE_SOFT_CAP",
     "REFUSED_PROVENANCE",
@@ -611,6 +714,7 @@ __all__ = [
     "StagedWrite",
     "build_backend_class",
     "field_from_env",
+    "llamacpp_embedder",
     "ollama_embedder",
     "open_field",
     "register",

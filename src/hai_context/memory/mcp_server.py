@@ -24,6 +24,8 @@ import sys
 from collections.abc import Callable, Iterable
 from typing import IO, Any
 
+import httpx
+
 from . import code_seed, skill_seed
 from .memoryfield import (
     REFUSED_PROVENANCE,
@@ -160,6 +162,13 @@ def call_tool(field: MemoryField, name: Any, arguments: dict[str, Any]) -> dict[
         text, is_error = handler(field, arguments), False
     except ExternalWriteRefused as refused:
         text, is_error = f"{refused} (staged at {refused.staged.path})", True
+    except httpx.RequestError:
+        # search/write embed through `field.embed`; a dead port or DNS failure
+        # is httpx.RequestError (ConnectError, ConnectTimeout, ...), never
+        # answered — memoryfield.py keeps raising it, this is the one place
+        # that turns it into something the caller can read without a traceback.
+        url = getattr(field.embed, "embedder_url", None) or "the configured embedder"
+        text, is_error = f"memoryfield unavailable: no embedder answered at {url}", True
     except Exception as failure:
         text, is_error = f"{type(failure).__name__}: {failure}", True
     return {"content": [{"type": "text", "text": text}], "isError": is_error}
@@ -230,7 +239,23 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("command", choices=("serve", "seed"))
     args = parser.parse_args(argv)
-    field = field_from_env()
+    try:
+        field = field_from_env()
+    except httpx.RequestError as failure:
+        # The open-time catch-up (a stale index, or — after D.42 — a changed
+        # embedder) needs the embedder once, to re-embed the difference. When
+        # it cannot be reached, retry without that step: pages are still
+        # plain files, so `memory_read` survives even here, and every other
+        # tool degrades through the `httpx.RequestError` catch in `call_tool`
+        # instead of never starting. A field-shaped object is unavailable
+        # before this call exists, so the URL is not nameable here the way
+        # `call_tool` names it — the server's stderr, not a tool result.
+        print(
+            f"memoryfield: could not catch up the index at open ({failure}); "
+            "reopening without it — pages stay readable, search/write may lag",
+            file=sys.stderr,
+        )
+        field = field_from_env(heal=False)
     if field is None:
         print("HAI_MEMORYFIELD_ROOT is unset: it names the only field this may open",
               file=sys.stderr)

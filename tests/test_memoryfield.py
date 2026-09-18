@@ -231,3 +231,114 @@ def test_a_page_that_arrived_without_going_through_write_is_found_after_reopen(t
         assert page.page_id == "peer-note-deadbeef"
     finally:
         reopened.close()
+
+
+def test_llamacpp_embedder_posts_v1_embeddings_and_sorts_by_index(monkeypatch):
+    """The real contract, verified against the real binary 2026-09-18: `POST
+    /v1/embeddings {"model", "input"}` -> `{"data": [{"embedding", "index",
+    "object"}, ...]}`. Answered out of order here on purpose — nothing in the
+    OpenAI shape promises order, so `llamacpp_embedder` must sort by `index`."""
+    import httpx as httpx_module
+
+    seen_requests = []
+
+    def handler(request: httpx_module.Request) -> httpx_module.Response:
+        seen_requests.append(json.loads(request.content))
+        return httpx_module.Response(
+            200,
+            json={
+                "model": "nomic-embed-text",
+                "object": "list",
+                "usage": {"prompt_tokens": 4, "total_tokens": 4},
+                "data": [
+                    {"embedding": [2.0, 2.0], "index": 1, "object": "embedding"},
+                    {"embedding": [1.0, 1.0], "index": 0, "object": "embedding"},
+                ],
+            },
+        )
+
+    # `llamacpp_embedder.embed` does `import httpx` locally and builds its own
+    # `httpx.Client`; patching the module-level `Client` is what reaches it.
+    original_client = httpx_module.Client
+    mock_transport = httpx_module.MockTransport(handler)
+
+    def patched_client(*args, **kwargs):
+        return original_client(*args, **{**kwargs, "transport": mock_transport})
+
+    monkeypatch.setattr(httpx_module, "Client", patched_client)
+
+    embedder = memoryfield.llamacpp_embedder(url="http://embed.test")
+    [first, second] = embedder(["a", "b"])
+
+    assert first == [1.0, 1.0]
+    assert second == [2.0, 2.0]
+    assert seen_requests == [{"model": "nomic-embed-text", "input": ["a", "b"]}]
+
+
+def _tagged_embedder(identity: str):
+    """`embed`, with the `.embedder_identity` real embedders stamp themselves —
+    the attribute D.42's `_heal_stale_index` reads to notice a switched embedder.
+    Salted by identity, like two real embedders actually would (same page,
+    different coordinates), so a test can tell "re-embedded" from "re-labeled"."""
+
+    def tagged(texts):
+        return embed([f"{identity}\n{text}" for text in texts])
+
+    tagged.embedder_identity = identity
+    return tagged
+
+
+def test_switching_embedder_identity_forces_a_full_reembed_at_open(tmp_path):
+    """D.42: two embedders put the same page at different coordinates, so an
+    index built by one and queried through the other is nonsense, not an
+    error — nothing would ever say so. `meta.embedder` is the guard: opening
+    with a different identity re-embeds every page once, the same open-time
+    seam `_heal_stale_index` already used for a pages/index mismatch."""
+    mf = memoryfield.MemoryField(tmp_path / "field", _tagged_embedder("ollama:nomic-embed-text"))
+    mf.write("brussels is home", metadata={"title": "home"})
+    assert mf.index.get_meta("embedder") == "ollama:nomic-embed-text"
+    stale_row = mf.index._db.execute("SELECT embedding FROM pages").fetchone()[0]
+    mf.close()
+
+    reopened = memoryfield.MemoryField(
+        tmp_path / "field", _tagged_embedder("llamacpp:nomic-embed-text")
+    )
+    try:
+        assert reopened.index.get_meta("embedder") == "llamacpp:nomic-embed-text"
+        # The salted fake embedder puts the same page text at different
+        # coordinates per identity; the stored row changing is proof the
+        # second open actually re-embedded rather than just re-labeling meta.
+        fresh_row = reopened.index._db.execute("SELECT embedding FROM pages").fetchone()[0]
+        assert fresh_row != stale_row
+        [(page, score)] = reopened.search("brussels is home")
+        assert page.page_id.startswith("home-")
+        assert score > 0.9
+    finally:
+        reopened.close()
+
+
+def test_heal_false_skips_the_open_time_catch_up(tmp_path):
+    """`mcp_server.py`'s own fallback (D.42): construction must not touch the
+    embedder at all when `heal=False`, even with a pages/index mismatch — an
+    embedder that raises the moment it is called proves no call was made."""
+    root = tmp_path / "field"
+
+    def never_call(texts):
+        raise AssertionError("heal=False must not embed anything")
+
+    seed = memoryfield.MemoryField(root, embed)
+    seed.write("a page nobody has embedded with never_call", metadata={"title": "seed"})
+    seed.close()
+
+    # A stale index (never_call has embedded nothing) plus heal=False: the
+    # mismatch is real (on_disk has a page never_call's index does not), and
+    # construction must still succeed without ever calling never_call.
+    (root / "index.sqlite3").unlink()
+    healed_off = memoryfield.MemoryField(root, never_call, heal=False)
+    try:
+        [page_id] = healed_off.page_ids()
+        assert page_id.startswith("seed-")
+        page = healed_off.read(page_id)
+        assert page.body == "a page nobody has embedded with never_call"
+    finally:
+        healed_off.close()
