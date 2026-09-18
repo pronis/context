@@ -11,4 +11,6 @@ are documented in `README.md`.
 - The caps a call is judged against are `caps_now()` — the dial's `~/.config/hai/cloud-caps.json` over `config.cloud.*`, field by field, per request; a test must point `cloud.CAPS_FILE` at `tmp_path` or it reads the owner's live caps.
 - A test that isolates the token file must isolate the token store too: `TOKEN_FILE`/`--token-file` alone leaves `~/.config/hai/tokens/<principal>` answering, and the fail-closed path under test never runs.
 
+- `compact_tools` strips a tool's `parameters` only once the request's own history carries a tool call; nothing re-sends a schema, so a stripped tool's first call is made blind (`toolschemas.py`, `retry.py` forces it anyway as a last resort).
+
 - `identity.py` injects the composed constitution for the audience `x-hai-audience` names; a request with no recognised token is composed for `unknown` whatever it claimed, and the audience is checked against the allowlist before it is joined to a path.

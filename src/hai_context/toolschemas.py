@@ -5,6 +5,13 @@ user turn plainly names, is sent in full; every other skill's tools keep only a 
 the first line of their description — no parameters — until the model actually calls
 one, which is how full schemas come back for the rest of the session.
 
+Compaction starts only once this request's history carries a tool call of its own. A
+model that has never been handed a schema cannot call the tool it names correctly:
+measured 2026-09-18, the same request that produced `read_file {"path": "greet.py"}`
+straight at llama-server produced `read_file {}` through here, because the name it was
+given carried no parameters. So the first call of a request crosses in full and the
+saving begins from the second, where there is a landed call to expand from.
+
 Stateless on purpose: an OpenAI-compatible client resends its whole history every call
 (scroll.py, "session key, and where it can diverge"), so "used this session" is read
 straight off the request in front of us rather than kept in server-side state that could
@@ -52,17 +59,26 @@ def _mentioned_skills(messages: list[dict], skills: set[str]) -> set[str]:
     return {skill for skill in skills if skill and skill.lower() in text}
 
 
-def compact_tools(tools: list[dict] | None, messages: list[dict]) -> list[dict] | None:
+def compact_tools(
+    tools: list[dict] | None, messages: list[dict], *, force: bool = False
+) -> list[dict] | None:
     """`tools` as the model should see them this turn: matched or already-used skills
-    stay whole, the rest keep only a name and the first line of their description."""
+    stay whole, the rest keep only a name and the first line of their description.
+
+    `force` compacts even a request that has landed no tool call yet — `retry.py`'s
+    last resort, where the alternative to a blind call is no answer at all.
+    """
     if not tools:
+        return tools
+    used = _used_skills(messages)
+    if not used and not force:
         return tools
     skills = {
         skill_of(t.get("function", {}).get("name", ""))
         for t in tools
         if isinstance(t, dict) and t.get("type") == "function"
     }
-    active = _used_skills(messages) | _mentioned_skills(messages, skills)
+    active = used | _mentioned_skills(messages, skills)
     out = []
     for tool in tools:
         if not isinstance(tool, dict) or tool.get("type") != "function":

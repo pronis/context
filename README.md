@@ -160,6 +160,15 @@ request's own history down to a name and the first line of its description, drop
 actually used, for the rest of the conversation. `compact_tools` runs on every chat
 request that carries `tools`; a request without one is untouched.
 
+Compaction begins at a request's *second* call. A model that has been handed a name
+with no `parameters` cannot call that tool correctly, and nothing re-sends the schema
+afterwards, so stripping a request that has landed no tool call of its own buys a blind
+call rather than a saving: measured on 2026-09-18, the request that produced
+`read_file {"path": "greet.py"}` straight at llama-server produced `read_file {}`
+through the proxy. A request whose history carries no `tool_calls` therefore crosses
+whole, and the saving starts from the turn after. The compacted retry below passes
+`force=True` to compact one anyway, because there the alternative is no answer at all.
+
 **The compacted retry** (`retry.py`) is what a context-length rejection from the
 upstream gets: `is_context_length_error` reads the status and body for the wording
 real servers use (llama.cpp, vLLM, OpenAI-compatible), and on a match `compact_body`

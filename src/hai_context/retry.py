@@ -58,8 +58,9 @@ def compact_body(body: bytes, stash: JuiceStash) -> bytes:
     if isinstance(tools, list) and tools:
         if squeezed_any:
             tools = with_fetch_tool(tools)
-        # No active skills passed: this is the last resort, everything compacts.
-        payload["tools"] = compact_tools(tools, [])
+        # No active skills passed, and `force` so a request that has landed no tool
+        # call yet compacts too: this is the last resort, everything compacts.
+        payload["tools"] = compact_tools(tools, [], force=True)
     return json.dumps(payload).encode()
 
 
