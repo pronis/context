@@ -7,6 +7,7 @@ nothing here touches anneal's store, database or serve process.
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 
@@ -165,3 +166,68 @@ def test_register_from_env_registers_the_configured_root(memory_registry, monkey
     assert memory_registry.keys() == ("memoryfield",)
     assert field.pages_dir.is_dir()
     field.close()
+
+
+def test_the_index_can_live_apart_from_the_pages(tmp_path):
+    """D.35: pages sync across boxes, the index stays put — proven by giving
+    them different directories and checking the sqlite file lands in neither
+    `pages_dir` nor the pages root, only in `index_root`."""
+    mf = memoryfield.MemoryField(
+        tmp_path / "shared" / "memoryfield", embed, index_root=tmp_path / "local" / "memoryfield"
+    )
+    try:
+        mf.write("brussels belgium")
+
+        assert (tmp_path / "local" / "memoryfield" / "index.sqlite3").is_file()
+        assert not (tmp_path / "shared" / "memoryfield" / "index.sqlite3").exists()
+        assert list(mf.pages_dir.glob("*.md"))  # the page itself is where root says
+    finally:
+        mf.close()
+
+
+def test_a_written_page_carries_the_writing_host(field):
+    page = field.write("no host given")
+
+    assert page.frontmatter["host"] == os.uname().nodename
+
+
+def test_a_written_page_s_host_can_be_overridden(field):
+    page = field.write("backfilled from elsewhere", metadata={"host": "other-box"})
+
+    assert page.frontmatter["host"] == "other-box"
+
+
+def test_a_page_that_arrived_without_going_through_write_is_found_after_reopen(tmp_path):
+    """D.35's real staleness case: pages now sync in from a peer box, landing
+    on disk without ever calling this box's `write()` — so its index never
+    embedded them. A box whose index predates that page — including one that
+    predates the whole pages-root move — must notice the gap and catch up
+    rather than silently answering as if the page were not there. Proven at
+    open, not mid-session: a page dropped onto disk between two `search()`
+    calls on the same open field is not what this guards (`index.drop()`
+    stays a deliberate, explicit "forget everything" the test above covers).
+    """
+    root = tmp_path / "root"
+    index_root = tmp_path / "index"
+
+    seed = memoryfield.MemoryField(root, embed, index_root=index_root)
+    seed.write("brussels is home", metadata={"title": "home"})
+    seed.close()
+
+    # A page written by writing the file directly — standing in for a page
+    # that arrived through Syncthing from the other box, never through this
+    # process's own `write()`, so this index has no row for it.
+    peer_page = memoryfield.Page(
+        page_id="peer-note-deadbeef",
+        frontmatter={"title": "peer note", "provenance": "owner_decision", "host": "other-box"},
+        body="written on the other box",
+    )
+    (root / "pages" / "peer-note-deadbeef.md").write_text(peer_page.render())
+
+    reopened = memoryfield.MemoryField(root, embed, index_root=index_root)
+    try:
+        assert reopened.index.page_ids() == set(reopened.page_ids())
+        [(page, _), *_] = reopened.search("written on the other box")
+        assert page.page_id == "peer-note-deadbeef"
+    finally:
+        reopened.close()

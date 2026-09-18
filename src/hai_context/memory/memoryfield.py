@@ -215,6 +215,9 @@ class MemoryFieldIndex:
         self._db.commit()
         return cur.rowcount > 0
 
+    def page_ids(self) -> set[str]:
+        return {row[0] for row in self._db.execute("SELECT page_id FROM pages")}
+
     def rebuild(self, pages: Iterable[tuple[str, Path, str]]) -> int:
         pages = list(pages)
         self.drop()
@@ -249,13 +252,28 @@ class MemoryFieldIndex:
 
 @dataclass
 class MemoryField:
-    """Pages on disk plus their index — the tier itself, usable without OpenJarvis."""
+    """Pages on disk plus their index — the tier itself, usable without OpenJarvis.
+
+    `root` (pages, staged writes) and `index_root` (the disposable vector
+    index) split in two (D.35) because they now travel differently: pages are
+    small, named-once Markdown files that sync fine across boxes (distinct
+    filenames per page — the same conflict-free shape as `.hai-shared/` and
+    `~/.claude/projects`); the index is a live SQLite file, which Syncthing
+    cannot carry without losing whatever sits in its `-wal`. `index_root`
+    defaults to `root`, so a caller that only ever gave one directory (every
+    existing test, every direct `MemoryField(...)` construction) keeps the
+    pre-split layout unchanged; only `field_from_env` picks a different
+    default for the two.
+    """
 
     root: Path
     embed: Embedder
     #: Where a refused write goes. Written as JSON beside the pages, never as
     #: a page: it must not be indexed and must not read back as memory.
     staged_dir: Path | None = None
+    #: Where `index.sqlite3` lives; None nests it under `root` (pre-split
+    #: behavior, and what every direct construction still gets).
+    index_root: Path | None = None
     index: MemoryFieldIndex = field(init=False)
     staged: list[StagedWrite] = field(default_factory=list, init=False)
 
@@ -264,7 +282,33 @@ class MemoryField:
         self.pages_dir = self.root / "pages"
         self.pages_dir.mkdir(parents=True, exist_ok=True)
         self.staged_dir = Path(self.staged_dir) if self.staged_dir else self.root / "staged"
-        self.index = MemoryFieldIndex(self.root / "index.sqlite3", self.embed)
+        self.index_root = Path(self.index_root) if self.index_root else self.root
+        self.index = MemoryFieldIndex(self.index_root / "index.sqlite3", self.embed)
+        self._heal_stale_index()
+
+    def _heal_stale_index(self) -> None:
+        """Catch the index up to the pages directory, once, at open (D.35).
+
+        Pages now arrive here two ways an index build never used to: a peer
+        box's write syncing in, or a one-time migration moving the pages
+        root while the index (per-box, never synced) stays where it was. In
+        either case the index can hold rows for page_ids that no longer
+        exist, or be missing ones that now do; answering from either is
+        answering from stale rows. Only the difference is (re)embedded, and
+        only at open — not per search or per write, so an unchanged box pays
+        one directory listing and one query, never an embedding call.
+        """
+        on_disk = set(self.page_ids())
+        indexed = self.index.page_ids()
+        if on_disk == indexed:
+            return
+        for page_id in indexed - on_disk:
+            self.index.remove(page_id)
+        for page_id in on_disk - indexed:
+            page = self.read(page_id)
+            if page is not None:
+                title = str(page.frontmatter.get("title", ""))
+                self.index.add(page_id, page.path, f"{title}\n\n{page.body}")
 
     def close(self) -> None:
         self.index.close()
@@ -311,6 +355,11 @@ class MemoryField:
             "title": title,
             "provenance": label.value,
             "written_at": _now(),
+            # The box that wrote it (D.35): once pages are shared, a page
+            # seeded from local repos or installed tools otherwise reads as
+            # if it applies to whichever box a reader happens to be on.
+            # `metadata` can still override it (e.g. a migration backfill).
+            "host": os.uname().nodename,
         }
         if source:
             frontmatter["source"] = source
@@ -500,8 +549,19 @@ def register(memoryfield: MemoryField) -> None:
     MemoryRegistry.register_value("memoryfield", lambda **_: backend_cls(memoryfield))
 
 
-def open_field(root: Path | str, embed: Embedder | None = None) -> MemoryField:
-    return MemoryField(Path(root), embed or ollama_embedder())
+#: Where the index lives when `HAI_MEMORYFIELD_INDEX_ROOT` names none — the
+#: pre-split default location, kept per-box (D.35: the index is a live
+#: SQLite file, never synced, regardless of where the pages root points).
+DEFAULT_INDEX_ROOT = Path.home() / ".local" / "state" / "hai" / "memoryfield"
+
+
+def open_field(
+    root: Path | str,
+    embed: Embedder | None = None,
+    *,
+    index_root: Path | str | None = None,
+) -> MemoryField:
+    return MemoryField(Path(root), embed or ollama_embedder(), index_root=index_root)
 
 
 def field_from_env() -> MemoryField | None:
@@ -510,16 +570,22 @@ def field_from_env() -> MemoryField | None:
     A deployment that has not chosen where its pages live gets no field,
     rather than a default directory nobody asked for. Nothing is embedded
     here: the Ollama call happens on the first write or search.
+
+    The index root is a separate, optional setting (`HAI_MEMORYFIELD_INDEX_ROOT`):
+    unset, it needs no configuration and lands at `DEFAULT_INDEX_ROOT`, per-box,
+    whatever `HAI_MEMORYFIELD_ROOT` (the pages root) is set to.
     """
     root = os.environ.get("HAI_MEMORYFIELD_ROOT")
     if not root:
         return None
+    index_root = os.environ.get("HAI_MEMORYFIELD_INDEX_ROOT") or DEFAULT_INDEX_ROOT
     return open_field(
         root,
         ollama_embedder(
             model=os.environ.get("HAI_MEMORYFIELD_EMBED_MODEL", "nomic-embed-text"),
             url=os.environ.get("HAI_OLLAMA_URL", "http://127.0.0.1:11434"),
         ),
+        index_root=index_root,
     )
 
 
@@ -532,6 +598,7 @@ def register_from_env() -> MemoryField | None:
 
 
 __all__ = [
+    "DEFAULT_INDEX_ROOT",
     "DEFAULT_PROVENANCE",
     "PAGE_SOFT_CAP",
     "REFUSED_PROVENANCE",

@@ -374,9 +374,33 @@ every test passed while the backend could not write a single episode (found 2026
 ## Memoryfield, and `hai-memory`
 
 `memory/memoryfield.py` is the tier of agent-written pages: Markdown with frontmatter under
-`$HAI_MEMORYFIELD_ROOT/pages`, a disposable vector index beside them (`index.sqlite3`,
-embedded by Ollama's `nomic-embed-text`), and staged JSON for every refused
-`external_untrusted` write. No root set, no tier.
+`$HAI_MEMORYFIELD_ROOT/pages`, a disposable vector index (`index.sqlite3`, embedded by
+Ollama's `nomic-embed-text`), and staged JSON for every refused `external_untrusted` write.
+No root set, no tier.
+
+**Pages sync across boxes; the index does not (D.35).** `HAI_MEMORYFIELD_ROOT` and the index
+location are separate settings, because they travel differently: pages are small, named-once
+Markdown files — a page's id is a hash of its own body, so two boxes writing different pages
+never collide — which is exactly the shape `.hai-shared/` and `~/.claude/projects` already sync
+conflict-free. The index is a live SQLite file, and Syncthing cannot carry one of those without
+losing whatever sits in its `-wal`. `MemoryField.index_root` (env: `HAI_MEMORYFIELD_INDEX_ROOT`)
+names where `index.sqlite3` lives; unset, it needs no configuration and defaults to
+`memoryfield.DEFAULT_INDEX_ROOT` (`~/.local/state/hai/memoryfield`), per box. This composition's
+own deployment sets `HAI_MEMORYFIELD_ROOT` to `.hai-shared/memoryfield` in the repo (synced) and
+leaves the index setting at its default (not synced).
+
+**Every page carries `host:`** in its frontmatter — `os.uname().nodename`, set by `write()` for
+every page unless a caller's `metadata` already names one (how the migration backfill set it on
+pages written before this field existed). Once pages are shared, a page seeded from local repos
+or installed tools otherwise reads as if it describes whichever box happens to be reading it.
+
+**The index self-heals, once, at open.** Opening a `MemoryField` diffs the page ids on disk
+against the ids the index already has and (re)embeds only the difference — never a full
+rebuild, so a peer box's steady trickle of synced pages, or an index that predates a pages-root
+move, gets caught up cheaply the next time this box's `hai-memory` or the gateway restarts. An
+index that already matches costs one directory listing and one query, no embedding calls. A
+box that wants pages picked up without restarting anything runs `hai-memory seed` (below), which
+opens the field the same way.
 
 `hai-memory` (`memory/mcp_server.py`) is the same field outside the engine:
 
