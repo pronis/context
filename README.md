@@ -383,9 +383,21 @@ every test passed while the backend could not write a single episode (found 2026
 ## Memoryfield, and `hai-memory`
 
 `memory/memoryfield.py` is the tier of agent-written pages: Markdown with frontmatter under
-`$HAI_MEMORYFIELD_ROOT/pages`, a disposable vector index (`index.sqlite3`, embedded by
-Ollama's `nomic-embed-text`), and staged JSON for every refused `external_untrusted` write.
-No root set, no tier.
+`$HAI_MEMORYFIELD_ROOT/pages`, a disposable vector index (`index.sqlite3`), and staged JSON
+for every refused `external_untrusted` write. No root set, no tier.
+
+**The embedder is llama.cpp by default (D.42).** `llamacpp_embedder()` posts to a second
+`llama-server` instance — `--embeddings`, its own GGUF, `http://127.0.0.1:18706` — installed
+by `machine/install/model-backend.sh` and run by `machine/boot/units/hai-llama-embed.service`,
+so a fresh box needs no model runtime beyond the llama.cpp the composition already ships for
+chat. `ollama_embedder()` is still there for a box that runs Ollama for other reasons:
+`HAI_MEMORYFIELD_EMBED_BACKEND=ollama` picks it, `HAI_MEMORYFIELD_EMBED_MODEL` names the model
+and `HAI_LLAMACPP_EMBED_URL`/`HAI_OLLAMA_URL` move the endpoint. Two embedders put the same
+page at different coordinates, so the index records which one built it (`meta.embedder`, e.g.
+`llamacpp:nomic-embed-text`) and a mismatch re-embeds every page through the same self-healing
+path a stale index takes. With no embedder answering, `memory_read` still works — pages are
+plain files — and `memory_search`/`memory_write` report
+`memoryfield unavailable: no embedder answered at <url>` rather than a traceback.
 
 **Pages sync across boxes; the index does not (D.35).** `HAI_MEMORYFIELD_ROOT` and the index
 location are separate settings, because they travel differently: pages are small, named-once
