@@ -145,3 +145,14 @@ def test_two_writers_on_one_remote_converge_without_a_merge(tmp_path):
     finally:
         for mf in fields:
             mf.close()
+
+
+def test_field_from_env_defaults_the_shared_root_to_the_checkout(monkeypatch, tmp_path):
+    monkeypatch.setenv("HAI_MEMORYFIELD_ROOT", str(tmp_path / "local"))
+    monkeypatch.delenv("HAI_MEMORYFIELD_SHARED_ROOT")
+    monkeypatch.setattr(memoryfield, "DEFAULT_SHARED_ROOT", tmp_path / "default-checkout")
+    mf = memoryfield.field_from_env(heal=False)
+    try:
+        assert mf.shared_root == tmp_path / "default-checkout"
+    finally:
+        mf.close()

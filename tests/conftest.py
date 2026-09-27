@@ -170,10 +170,11 @@ def memoryfield_elsewhere(tmp_path, monkeypatch) -> None:
     `field_from_env` defaults the index to `~/.local/state/hai/memoryfield`, and
     opening a field heals that index against the test's empty pages directory,
     deleting the real rows; a set `HAI_MEMORYFIELD_SHARED_ROOT` would commit
-    test pages into the real shared repository.
+    test pages into the real shared repository — and unset, it defaults to
+    that repository's checkout, so it is pointed at a directory that is not one.
     """
     monkeypatch.setenv("HAI_MEMORYFIELD_INDEX_ROOT", str(tmp_path / "memoryfield-index"))
-    monkeypatch.delenv("HAI_MEMORYFIELD_SHARED_ROOT", raising=False)
+    monkeypatch.setenv("HAI_MEMORYFIELD_SHARED_ROOT", str(tmp_path / "no-shared-memoryfield"))
 
 
 @pytest.fixture

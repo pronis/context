@@ -707,6 +707,13 @@ def register(memoryfield: MemoryField) -> None:
 #: SQLite file, never synced, regardless of where the pages root points).
 DEFAULT_INDEX_ROOT = Path.home() / ".local" / "state" / "hai" / "memoryfield"
 
+#: Where the shared `hai-memoryfield` checkout lives when
+#: `HAI_MEMORYFIELD_SHARED_ROOT` names none (D.52) — beside the sidecars in the
+#: composition root, where `install.sh` clones it and every unit already
+#: assumes the root is. A box without the clone keeps its pages local: `MemoryField`
+#: ignores a shared root that is not a git checkout.
+DEFAULT_SHARED_ROOT = Path.home() / "Documents" / "GitHub" / "hai-os" / "hai-memoryfield"
+
 
 def open_field(
     root: Path | str,
@@ -745,8 +752,8 @@ def field_from_env(*, heal: bool = True) -> MemoryField | None:
     The index root is a separate, optional setting (`HAI_MEMORYFIELD_INDEX_ROOT`):
     unset, it needs no configuration and lands at `DEFAULT_INDEX_ROOT`, per-box,
     whatever `HAI_MEMORYFIELD_ROOT` (the pages root) is set to.
-    `HAI_MEMORYFIELD_SHARED_ROOT`, when set, names the git checkout that
-    learned pages are written to and committed in (D.52).
+    `HAI_MEMORYFIELD_SHARED_ROOT` names the git checkout that learned pages
+    are written to and committed in (D.52); unset, it is `DEFAULT_SHARED_ROOT`.
 
     `HAI_MEMORYFIELD_EMBED_BACKEND` (`llamacpp`, the default, or `ollama`)
     picks the embedder; `HAI_MEMORYFIELD_EMBED_MODEL` names the model to
@@ -758,7 +765,7 @@ def field_from_env(*, heal: bool = True) -> MemoryField | None:
     if not root:
         return None
     index_root = os.environ.get("HAI_MEMORYFIELD_INDEX_ROOT") or DEFAULT_INDEX_ROOT
-    shared_root = os.environ.get("HAI_MEMORYFIELD_SHARED_ROOT") or None
+    shared_root = os.environ.get("HAI_MEMORYFIELD_SHARED_ROOT") or DEFAULT_SHARED_ROOT
     backend = os.environ.get("HAI_MEMORYFIELD_EMBED_BACKEND", "llamacpp")
     make_embedder = _EMBEDDERS.get(backend)
     if make_embedder is None:

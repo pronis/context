@@ -424,8 +424,9 @@ the shared repository below holds pages from several people.
 
 **Learned pages cross instances through git (D.52).** A learned page is one without
 `generated_by:`: something measured, or a seam that turned out different from its docs.
-`MemoryField.shared_root` (env: `HAI_MEMORYFIELD_SHARED_ROOT`) names a git checkout of the
-`hai-memoryfield` repository on Forgejo. With it set, a learned page is written to
+`MemoryField.shared_root` (env: `HAI_MEMORYFIELD_SHARED_ROOT`, default
+`memoryfield.DEFAULT_SHARED_ROOT`, `~/Documents/GitHub/hai-os/hai-memoryfield`) names a git
+checkout of the `hai-memoryfield` repository on Forgejo. With it set, a learned page is written to
 `<shared_root>/pages/`, and `write()`/`delete()` commit that one file, `pull --rebase`, and push.
 The rebase runs here rather than in `machine/sync/git_sync.py`, which never rebases, because
 several instances commit on `main` at once. Every commit adds or removes its own file, so
