@@ -120,11 +120,10 @@ def test_the_index_is_disposable_and_rebuilds_from_the_pages(field):
     field.write("unrelated slot cache")
 
     field.index.drop()
-    assert field.search("brussels belgium") == []
-
-    assert field.reindex() == 2
     [(page, _), *_] = field.search("brussels belgium")
     assert page.body == "brussels belgium"
+
+    assert field.reindex() == 2
 
 
 def test_delete_removes_the_page_and_its_index_row(backend, field):

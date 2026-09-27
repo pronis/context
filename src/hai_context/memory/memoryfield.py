@@ -334,7 +334,7 @@ class MemoryField:
             self._heal_stale_index()
 
     def _heal_stale_index(self) -> None:
-        """Catch the index up to the pages directory, once, at open (D.35).
+        """Catch the index up to the pages directory, at open and per search (D.35, D.52).
 
         Pages now arrive here two ways an index build never used to: a peer
         box's write syncing in, or a one-time migration moving the pages
@@ -342,8 +342,8 @@ class MemoryField:
         either case the index can hold rows for page_ids that no longer
         exist, or be missing ones that now do; answering from either is
         answering from stale rows. Only the difference is (re)embedded, and
-        only at open — not per search or per write, so an unchanged box pays
-        one directory listing and one query, never an embedding call.
+        never per write, so an unchanged box pays one directory listing and
+        one query per search, never an embedding call.
 
         A third case joined it (D.42): the embedder itself can change — Ollama
         today, llama.cpp tomorrow, a different model either way. Two
@@ -489,6 +489,10 @@ class MemoryField:
         return staged
 
     def search(self, query: str, top_k: int = 5) -> list[tuple[Page, float]]:
+        # A long-lived field (the gateway's, the MCP server's) sees pages arrive
+        # under it — git_sync pulling a collaborator's, a peer box's through
+        # Syncthing — so the catch-up runs before every search, not only at open.
+        self._heal_stale_index()
         hits = []
         for page_id, _, score in self.index.search(query, top_k):
             page = self.read(page_id)

@@ -83,6 +83,16 @@ def test_a_page_pulled_from_a_peer_is_indexed_at_the_next_open(tmp_path, shared)
         mf.close()
 
 
+def test_a_page_pulled_while_the_field_is_open_is_found_by_the_next_search(field, shared):
+    """The gateway holds one field for its whole life; git_sync pulls under it."""
+    (shared / "pages").mkdir()
+    (shared / "pages" / "peer-page-0000abcd.md").write_text(
+        '---\ntitle: "peer"\nauthor: "collaborator"\n---\n\nA seam a peer measured.\n'
+    )
+
+    assert "peer-page-0000abcd" in {p.page_id for p, _ in field.search("seam", top_k=5)}
+
+
 def test_a_shared_root_not_yet_cloned_keeps_pages_local_and_leaves_it_alone(tmp_path):
     not_cloned = tmp_path / "hai-memoryfield"
     mf = memoryfield.MemoryField(tmp_path / "local", embed, shared_root=not_cloned)
