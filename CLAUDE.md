@@ -14,4 +14,6 @@ are documented in `README.md`.
 
 - `compact_tools` strips a tool's `parameters` only once the request's own history carries a tool call; nothing re-sends a schema, so a stripped tool's first call is made blind (`toolschemas.py`, `retry.py` forces it anyway as a last resort).
 
+- A lane that reaches a model with no agent loop gets no constitution unless it sends `x-hai-audience`.
+- llama-server runs with `LLAMA_ARG_REASONING=off` (D.22 stopgap): with thinking on, Nemotron can return `content` `""` with the answer in `reasoning_content`, so a lane that needs bare JSON still sends `"chat_template_kwargs": {"enable_thinking": false}` itself.
 - `identity.py` injects the composed constitution for the audience `x-hai-audience` names; a request with no recognised token is composed for `unknown` whatever it claimed, and the audience is checked against the allowlist before it is joined to a path.

@@ -1,3 +1,6 @@
 .venv/
 __pycache__/
 *.pyc
+
+# Derived index, rebuilt by `codegraph init .`
+.codegraph/
