@@ -45,6 +45,18 @@ class SkillDoc:
     body: str
     source: str
     path: Path
+    #: The plugin the skill ships in, or the package of the kit a personal
+    #: skill links into; `personal` when it belongs to neither.
+    package: str = "personal"
+
+
+def _package_of(skill_md: Path) -> str:
+    """`hai-dev` for a skill that resolves to `…/plugins/hai-dev/skills/<name>/`
+    — a personal skill linked into the kit in the hai-memoryfield checkout."""
+    parts = skill_md.resolve().parts
+    if len(parts) >= 5 and parts[-3] == "skills" and parts[-5] == "plugins":
+        return parts[-4]
+    return "personal"
 
 
 @dataclass(frozen=True)
@@ -155,18 +167,19 @@ def discover_skills(claude_dir: Path = DEFAULT_CLAUDE_DIR) -> tuple[list[SkillDo
     `skills/` dir. Returns `(docs, skipped)` — `skipped` is a SKILL.md that
     parsed with no `name` or `description`, never silently invented.
     """
-    candidates: list[tuple[Path, str]] = []
+    candidates: list[tuple[Path, str, str]] = []
     personal_dir = claude_dir / "skills"
     if personal_dir.is_dir():
         for skill_md in sorted(personal_dir.glob("*/SKILL.md")):
-            candidates.append((skill_md, f"skill:{skill_md.parent.name}"))
+            candidates.append((skill_md, f"skill:{skill_md.parent.name}", _package_of(skill_md)))
     for skills_dir, plugin_key in _plugin_skill_dirs(claude_dir):
         for skill_md in sorted(skills_dir.glob("*/SKILL.md")):
-            candidates.append((skill_md, f"skill:{plugin_key}:{skill_md.parent.name}"))
+            candidates.append((skill_md, f"skill:{plugin_key}:{skill_md.parent.name}",
+                               plugin_key.partition("@")[0]))
 
     docs: list[SkillDoc] = []
     skipped: list[Path] = []
-    for skill_md, source in candidates:
+    for skill_md, source, package in candidates:
         frontmatter, body = _parse_frontmatter(skill_md.read_text())
         name = frontmatter.get("name", "").strip()
         description = frontmatter.get("description", "").strip()
@@ -174,7 +187,8 @@ def discover_skills(claude_dir: Path = DEFAULT_CLAUDE_DIR) -> tuple[list[SkillDo
             skipped.append(skill_md)
             continue
         docs.append(
-            SkillDoc(name=name, description=description, body=body, source=source, path=skill_md)
+            SkillDoc(name=name, description=description, body=body, source=source,
+                     path=skill_md, package=package)
         )
     return docs, skipped
 
@@ -212,6 +226,7 @@ def seed(field: MemoryField, claude_dir: Path = DEFAULT_CLAUDE_DIR) -> SeedResul
                 "title": f"skill: {doc.name}",
                 "description": doc.description,
                 "skill_name": doc.name,
+                "category": f"skills/{doc.package}",
                 "generated_by": GENERATED_BY,
             },
         )

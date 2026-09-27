@@ -65,6 +65,13 @@ TOOLS = [
             "properties": {
                 "query": {"type": "string", "description": "What you need, in plain words."},
                 "top_k": {"type": "integer", "minimum": 1, "maximum": MAX_TOP_K, "default": 5},
+                "category": {
+                    "type": "string",
+                    "description": (
+                        "Only pages filed under this category or below it, e.g. `skills`, "
+                        "`skills/hai-dev`, `code/local-repo`. Each hit names its category."
+                    ),
+                },
             },
             "required": ["query"],
         },
@@ -99,6 +106,14 @@ TOOLS = [
                     "type": "string",
                     "description": "Where it came from: a path, a URL or a session.",
                 },
+                "category": {
+                    "type": "string",
+                    "description": (
+                        "The folder a person browsing the pages finds it in, as a short "
+                        "path such as `seams/engine` or `measurements/embedding`. Reuse one "
+                        "a search showed before inventing another."
+                    ),
+                },
             },
             "required": ["content", "title"],
         },
@@ -112,9 +127,11 @@ def _search(field: MemoryField, args: dict[str, Any]) -> str:
         raise ValueError("query is empty")
     top_k = max(1, min(int(args.get("top_k", 5)), MAX_TOP_K))
     blocks = []
-    for page, score in field.search(query, top_k):
+    for page, score in field.search(query, top_k, str(args.get("category", ""))):
         where = page.frontmatter.get("pointer") or page.frontmatter.get("source", "")
-        lines = [f"{page.page_id}  ({score:.2f})  {page.frontmatter.get('title', '')}"]
+        filed = page.frontmatter.get("category")
+        lines = [f"{page.page_id}  ({score:.2f})  {page.frontmatter.get('title', '')}"
+                 + (f"  [{filed}]" if filed else "")]
         if where:
             lines.append(str(where))
         lines.append(" ".join(page.body.split())[:PREVIEW_CHARS])
@@ -141,7 +158,7 @@ def _write(field: MemoryField, args: dict[str, Any]) -> str:
         content,
         provenance=args.get("provenance", Provenance.MODEL_INFERRED.value),
         source=str(args.get("source", "")),
-        metadata={"title": title},
+        metadata={"title": title, "category": str(args.get("category", ""))},
     )
     return f"wrote {page.page_id}\n{page.path}"
 

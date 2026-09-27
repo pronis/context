@@ -66,7 +66,7 @@ def test_a_paraphrased_query_finds_the_right_page_after_a_real_reindex(field):
     )
 
     field.index.drop()
-    assert field.search("keep morning messages short") == []
+    assert field.index.page_ids() == set()  # a search would heal it first
 
     rebuilt = field.reindex()
     assert rebuilt == 3

@@ -166,3 +166,34 @@ def test_field_from_env_defaults_the_shared_root_to_the_checkout(monkeypatch, tm
         assert mf.shared_root == tmp_path / "default-checkout"
     finally:
         mf.close()
+
+
+def test_a_categorised_page_is_filed_in_its_folder_found_and_filtered(field, shared, tmp_path):
+    learned = field.write("The omp gate allows a parked approval after 30 seconds.",
+                          provenance="tool_observed",
+                          metadata={"title": "omp gate", "category": "Seams/omp"})
+    generated = field.write("skill: grilling", provenance="tool_observed",
+                            metadata={"title": "skill: grilling", "category": "skills/hai-think",
+                                      "generated_by": "skill_seed"})
+    loose = field.write("An omp page with no category.", provenance="tool_observed")
+
+    assert learned.path == shared / "pages" / "seams" / "omp" / f"{learned.page_id}.md"
+    assert generated.path.parent == tmp_path / "local" / "pages" / "skills" / "hai-think"
+    assert f"pages/seams/omp/{learned.page_id}.md" in _git(shared, "log", "--name-only")
+    assert set(field.page_ids()) == {learned.page_id, generated.page_id, loose.page_id}
+    assert field.read(learned.page_id).frontmatter["category"] == "seams/omp"
+
+    assert {p.page_id for p, _ in field.search("omp", top_k=5, category="seams")} == {
+        learned.page_id}
+    assert {p.page_id for p, _ in field.search("omp", top_k=5, category="skills")} == {
+        generated.page_id}
+    assert field.search("omp", top_k=5, category="se") == []
+
+    assert field.delete(learned.page_id) is True
+    assert _git(shared, "status", "--porcelain") == ""
+
+
+def test_a_category_cannot_leave_the_pages_directory(field, shared):
+    page = field.write("Nothing escapes.", provenance="tool_observed",
+                       metadata={"category": "../../etc/.hidden"})
+    assert page.path.parent == shared / "pages" / "etc" / "hidden"

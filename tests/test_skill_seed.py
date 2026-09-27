@@ -192,3 +192,27 @@ def test_frontmatter_block_scalar_description_is_read(tmp_path):
     [doc] = skill_seed.discover_skills(root)[0]
 
     assert doc.description == "Line one of the description. Line two continues it."
+
+
+def test_each_skill_page_is_filed_under_its_package(field, claude_dir, tmp_path):
+    """A personal skill linked into the kit (hai-memoryfield `plugins/<package>/`)
+    files under that package; a plugin's skill under the plugin; a link whose
+    target is not on this box yields no page at all."""
+    kit_skill = tmp_path / "hai-memoryfield" / "plugins" / "hai-dev" / "skills" / "writing-code"
+    kit_skill.mkdir(parents=True)
+    (kit_skill / "SKILL.md").write_text(
+        '---\nname: writing-code\ndescription: "Use for any code work"\n---\n\nPhases.\n'
+    )
+    (claude_dir / "skills" / "writing-code").symlink_to(kit_skill)
+    (claude_dir / "skills" / "gone").symlink_to(tmp_path / "not-on-this-box")
+
+    result = skill_seed.seed(field, claude_dir)
+
+    filed = {p.frontmatter["skill_name"]: p.frontmatter["category"] for p in result.written}
+    assert filed == {
+        "writing-code": "skills/hai-dev",
+        "systematic-debugging": "skills/personal",
+        "verification-before-completion": "skills/superpowers",
+    }
+    page = next(p for p in result.written if p.frontmatter["skill_name"] == "writing-code")
+    assert page.path.parent == tmp_path / "memoryfield" / "pages" / "skills" / "hai-dev"

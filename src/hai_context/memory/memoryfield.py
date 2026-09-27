@@ -128,6 +128,15 @@ def _slug(text: str, limit: int = 48) -> str:
     return slug[:limit].strip("-") or "page"
 
 
+def _category(value: Any) -> str:
+    """A page's category as a folder path: `skills/hai-dev`, `code/local-repo`.
+
+    Each segment is slugged and an empty one (`..`, `.`) dropped, so a category
+    can never climb out of the pages directory or name a hidden one."""
+    parts = (_slug(part, limit=40) for part in str(value or "").split("/"))
+    return "/".join(part for part in parts if part != "page")
+
+
 def _dump_frontmatter(data: dict[str, Any]) -> str:
     """Emit the flat scalar/list-of-scalars YAML subset a page needs.
 
@@ -260,7 +269,7 @@ class MemoryFieldIndex:
         self._db.commit()
         return len(pages)
 
-    def search(self, query: str, top_k: int) -> list[tuple[str, Path, float]]:
+    def search(self, query: str, top_k: int | None) -> list[tuple[str, Path, float]]:
         [vector] = self._embed([query])
         norm = math.sqrt(sum(value * value for value in vector)) or 1.0
         hits = []
@@ -373,10 +382,18 @@ class MemoryField:
     def close(self) -> None:
         self.index.close()
 
+    def _dirs(self) -> list[Path]:
+        return [self.pages_dir] + ([self.shared_dir] if self.shared_dir else [])
+
     def page_path(self, page_id: str) -> Path:
+        """Where a page lives, in whichever category folder it was filed under."""
         name = f"{page_id}.md"
-        if self.shared_dir is not None and (self.shared_dir / name).exists():
-            return self.shared_dir / name
+        for directory in reversed(self._dirs()):
+            if (directory / name).exists():
+                return directory / name
+            found = next(directory.rglob(name), None) if directory.exists() else None
+            if found is not None:
+                return found
         return self.pages_dir / name
 
     def read(self, page_id: str) -> Page | None:
@@ -387,8 +404,7 @@ class MemoryField:
         return Page(page_id=page_id, frontmatter=frontmatter, body=body, path=path)
 
     def page_ids(self) -> list[str]:
-        dirs = [self.pages_dir] + ([self.shared_dir] if self.shared_dir else [])
-        return sorted({path.stem for d in dirs for path in d.glob("*.md")})
+        return sorted({path.stem for d in self._dirs() if d.exists() for path in d.rglob("*.md")})
 
     def write(
         self,
@@ -414,6 +430,7 @@ class MemoryField:
             )
 
         title = str(metadata.pop("title", "")) or content.strip().splitlines()[0][:80]
+        category = _category(metadata.pop("category", ""))
         page_id = f"{_slug(title)}-{hashlib.sha256(content.encode()).hexdigest()[:8]}"
         frontmatter: dict[str, Any] = {
             "title": title,
@@ -430,9 +447,13 @@ class MemoryField:
         }
         if source:
             frontmatter["source"] = source
+        if category:
+            frontmatter["category"] = category
         frontmatter.update(metadata)
         shared = self.shared_dir is not None and "generated_by" not in frontmatter
-        directory = self.shared_dir if shared else self.pages_dir
+        # A page is filed under its category so a person browsing the pages
+        # sees a tree rather than one flat directory; its id stays the stem.
+        directory = (self.shared_dir if shared else self.pages_dir) / category
         directory.mkdir(parents=True, exist_ok=True)
         page = Page(page_id, frontmatter, content, directory / f"{page_id}.md")
         rendered = page.render()
@@ -488,23 +509,34 @@ class MemoryField:
         self.staged.append(staged)
         return staged
 
-    def search(self, query: str, top_k: int = 5) -> list[tuple[Page, float]]:
+    def search(
+        self, query: str, top_k: int = 5, category: str = ""
+    ) -> list[tuple[Page, float]]:
+        """The `top_k` pages nearest `query`, only from `category` and the ones
+        under it when one is given (`skills` also matches `skills/hai-dev`)."""
         # A long-lived field (the gateway's, the MCP server's) sees pages arrive
         # under it — git_sync pulling a collaborator's, a peer box's through
         # Syncthing — so the catch-up runs before every search, not only at open.
         self._heal_stale_index()
+        wanted = _category(category)
         hits = []
-        for page_id, _, score in self.index.search(query, top_k):
+        for page_id, _, score in self.index.search(query, None if wanted else top_k):
             page = self.read(page_id)
-            if page is not None:
-                hits.append((page, score))
+            if page is None:
+                continue
+            filed = str(page.frontmatter.get("category", ""))
+            if wanted and filed != wanted and not filed.startswith(f"{wanted}/"):
+                continue
+            hits.append((page, score))
+            if len(hits) == top_k:
+                break
         return hits
 
     def delete(self, page_id: str) -> bool:
         path = self.page_path(page_id)
         existed = path.exists()
         path.unlink(missing_ok=True)
-        if existed and path.parent == self.shared_dir:
+        if existed and self.shared_dir is not None and self.shared_dir in path.parents:
             self._commit(path, f"memoryfield: delete {page_id}")
         self.index.remove(page_id)
         return existed

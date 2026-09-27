@@ -356,6 +356,7 @@ def _write_capability(field: MemoryField, capability: CodeCapability) -> Page:
             "origin": capability.origin,
             "priority": capability.priority,
             "verified": capability.verified,
+            "category": f"code/{capability.kind}",
             "generated_by": GENERATED_BY,
         },
     )
