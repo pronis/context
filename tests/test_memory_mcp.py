@@ -34,6 +34,14 @@ INITIALIZED = {"jsonrpc": "2.0", "method": "notifications/initialized"}
 TOOLS_LIST = {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
 
 
+@pytest.fixture(autouse=True)
+def index_elsewhere(tmp_path, monkeypatch):
+    """`field_from_env` puts the index at `~/.local/state/hai/memoryfield` unless told
+    otherwise, and opening it heals it against the pages it is handed: a test's
+    empty field would delete every row of the box's real index."""
+    monkeypatch.setenv("HAI_MEMORYFIELD_INDEX_ROOT", str(tmp_path / "index"))
+
+
 @pytest.fixture
 def field(tmp_path):
     mf = memoryfield.MemoryField(tmp_path / "memoryfield", embed)
@@ -235,3 +243,19 @@ def _session_via_main(monkeypatch, *messages):
     monkeypatch.setattr(sys, "stdout", out)
     mcp_server.main(["serve"])
     return [json.loads(line) for line in out.getvalue().splitlines()]
+
+
+def test_search_from_the_command_line_prints_json_a_stdlib_caller_can_read(monkeypatch, tmp_path, capsys):
+    root = tmp_path / "field"
+    monkeypatch.setenv("HAI_MEMORYFIELD_ROOT", str(root))
+    seed = memoryfield.MemoryField(root, embed)
+    seed.write("frontend design for cockpit panels", metadata={"title": "skill: frontend-design",
+                                                                "skill_name": "frontend-design"})
+    seed.close()
+    monkeypatch.setattr(mcp_server, "field_from_env",
+                        lambda *, heal=True: memoryfield.MemoryField(root, embed))
+
+    assert mcp_server.main(["search", "cockpit panel design", "--top-k", "3"]) == 0
+    hits = json.loads(capsys.readouterr().out)
+    assert hits and hits[0]["skill_name"] == "frontend-design"
+    assert set(hits[0]) == {"id", "title", "score", "skill_name", "source", "generated_by", "excerpt"}

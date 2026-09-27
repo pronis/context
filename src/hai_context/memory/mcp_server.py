@@ -233,12 +233,33 @@ def run_seed(field: MemoryField) -> str:
     return "\n".join(report)
 
 
+def run_search(field: MemoryField, query: str, top_k: int) -> str:
+    """`memory_search` as JSON, for a caller that is not an MCP client — the coding
+    lane's runner, which lives on the standard library and cannot embed a query."""
+    hits = []
+    for page, score in field.search(query, max(1, min(top_k, MAX_TOP_K))):
+        hits.append({
+            "id": page.page_id,
+            "title": str(page.frontmatter.get("title", "")),
+            "score": round(score, 4),
+            "skill_name": str(page.frontmatter.get("skill_name", "")),
+            "source": str(page.frontmatter.get("source", "")),
+            "generated_by": str(page.frontmatter.get("generated_by", "")),
+            "excerpt": " ".join(page.body.split())[:PREVIEW_CHARS],
+        })
+    return json.dumps(hits)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="hai-memory", description="Serve or seed the memoryfield HAI_MEMORYFIELD_ROOT names"
     )
-    parser.add_argument("command", choices=("serve", "seed"))
+    parser.add_argument("command", choices=("serve", "seed", "search"))
+    parser.add_argument("query", nargs="?", default="", help="search: what to look for")
+    parser.add_argument("--top-k", type=int, default=5, help="search: how many pages")
     args = parser.parse_args(argv)
+    if args.command == "search" and not args.query.strip():
+        parser.error("search needs a query")
     try:
         field = field_from_env()
     except httpx.RequestError as failure:
@@ -263,6 +284,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "seed":
             print(run_seed(field))
+        elif args.command == "search":
+            print(run_search(field, args.query, args.top_k))
         else:
             serve(field, sys.stdin, sys.stdout)
     finally:
