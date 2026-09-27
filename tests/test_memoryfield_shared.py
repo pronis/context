@@ -1,0 +1,147 @@
+"""The shared pages directory (D.52): learned pages in a git checkout, generated ones local.
+
+A real `git` binary and a real repository in tmp_path, because the seam under
+test is the commit itself — a fake would record only its author's guess of it.
+"""
+
+from __future__ import annotations
+
+import subprocess
+
+import pytest
+
+from hai_context.memory import memoryfield
+from tests.support.fake_embedder import embed
+
+
+def _git(repo, *args):
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True
+    ).stdout
+
+
+@pytest.fixture
+def shared(tmp_path):
+    repo = tmp_path / "hai-memoryfield"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "user.name", "tester")
+    _git(repo, "config", "user.email", "tester")
+    return repo
+
+
+@pytest.fixture
+def field(tmp_path, shared):
+    mf = memoryfield.MemoryField(tmp_path / "local", embed, shared_root=shared)
+    yield mf
+    mf.close()
+
+
+def test_a_learned_page_lands_in_the_shared_checkout_committed(field, shared):
+    page = field.write("The omp gate allows a parked approval after 30 seconds.",
+                       provenance="tool_observed", metadata={"title": "omp gate ceiling"})
+
+    assert page.path.parent == shared / "pages"
+    assert page.frontmatter["author"]
+    assert _git(shared, "status", "--porcelain") == ""
+    assert f"pages/{page.page_id}.md" in _git(shared, "show", "--name-only", "HEAD")
+
+
+def test_a_generated_page_stays_local_and_touches_no_repository(field, shared, tmp_path):
+    page = field.write("skill: sync-conflicts", provenance="tool_observed",
+                       metadata={"title": "skill: sync-conflicts", "generated_by": "skill_seed"})
+
+    assert page.path.parent == tmp_path / "local" / "pages"
+    assert not (shared / "pages").exists() or not any((shared / "pages").iterdir())
+    assert _git(shared, "log", "--oneline", "--all") == ""
+
+
+def test_both_directories_are_read_searched_and_deleted_as_one_field(field, shared):
+    learned = field.write("Syncthing meets over the LAN.", provenance="tool_observed")
+    generated = field.write("repo: hai-os", provenance="tool_observed",
+                            metadata={"generated_by": "code_seed"})
+
+    assert set(field.page_ids()) == {learned.page_id, generated.page_id}
+    assert field.read(learned.page_id).body.strip() == "Syncthing meets over the LAN."
+    assert {p.page_id for p, _ in field.search("syncthing", top_k=5)} >= {learned.page_id}
+
+    assert field.delete(learned.page_id) is True
+    assert not learned.path.exists()
+    assert _git(shared, "status", "--porcelain") == ""
+    assert f"pages/{learned.page_id}.md" in _git(shared, "show", "--name-only", "HEAD")
+
+
+def test_a_page_pulled_from_a_peer_is_indexed_at_the_next_open(tmp_path, shared):
+    (shared / "pages").mkdir()
+    (shared / "pages" / "peer-page-0000abcd.md").write_text(
+        '---\ntitle: "peer"\nauthor: "collaborator"\n---\n\nA seam a peer measured.\n'
+    )
+    mf = memoryfield.MemoryField(tmp_path / "local", embed, shared_root=shared)
+    try:
+        assert "peer-page-0000abcd" in mf.index.page_ids()
+    finally:
+        mf.close()
+
+
+def test_a_shared_root_not_yet_cloned_keeps_pages_local_and_leaves_it_alone(tmp_path):
+    not_cloned = tmp_path / "hai-memoryfield"
+    mf = memoryfield.MemoryField(tmp_path / "local", embed, shared_root=not_cloned)
+    try:
+        page = mf.write("A learned fact before the clone.", provenance="tool_observed")
+        assert page.path.parent == tmp_path / "local" / "pages"
+        assert not not_cloned.exists()
+    finally:
+        mf.close()
+
+
+def test_a_commit_that_fails_keeps_the_page_on_disk(tmp_path, shared):
+    (shared / ".git" / "index.lock").write_text("")  # another git process holds the index
+    mf = memoryfield.MemoryField(tmp_path / "local", embed, shared_root=shared)
+    try:
+        page = mf.write("A learned fact survives a failed commit.", provenance="tool_observed")
+        assert page.path.exists()
+        assert page.page_id in mf.index.page_ids()
+    finally:
+        mf.close()
+
+
+def test_without_a_shared_root_every_page_stays_local(tmp_path):
+    mf = memoryfield.MemoryField(tmp_path / "local", embed)
+    try:
+        page = mf.write("Nothing shared here.", provenance="tool_observed")
+        assert page.path.parent == tmp_path / "local" / "pages"
+    finally:
+        mf.close()
+
+
+def test_two_writers_on_one_remote_converge_without_a_merge(tmp_path):
+    """Several instances commit on `main` at once; each commit adds its own file,
+    so the write-time `pull --rebase` always lands and neither history diverges."""
+    remote = tmp_path / "remote.git"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(remote))
+    seed = tmp_path / "seed"
+    _git(tmp_path, "clone", "-q", str(remote), str(seed))
+    _git(seed, "-c", "user.name=t", "-c", "user.email=t",
+         "commit", "-q", "--allow-empty", "-m", "root")
+    _git(seed, "push", "-q", "origin", "main")
+
+    fields = []
+    for name in ("a", "b"):
+        checkout = tmp_path / name
+        _git(tmp_path, "clone", "-q", str(remote), str(checkout))
+        _git(checkout, "config", "user.name", name)
+        _git(checkout, "config", "user.email", name)
+        fields.append(memoryfield.MemoryField(tmp_path / f"local-{name}", embed,
+                                              shared_root=checkout))
+    try:
+        a, b = fields
+        first = a.write("Instance a measured this.", provenance="tool_observed")
+        second = b.write("Instance b measured that.", provenance="tool_observed")
+
+        listed = _git(remote, "ls-tree", "--name-only", "main", "pages/")
+        assert f"pages/{first.page_id}.md" in listed
+        assert f"pages/{second.page_id}.md" in listed
+        assert _git(tmp_path / "b", "status", "--porcelain") == ""
+    finally:
+        for mf in fields:
+            mf.close()

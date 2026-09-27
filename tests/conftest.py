@@ -163,6 +163,19 @@ def caps_file(tmp_path, monkeypatch) -> Path:
     return path
 
 
+@pytest.fixture(autouse=True)
+def memoryfield_elsewhere(tmp_path, monkeypatch) -> None:
+    """No test opens the box's real memoryfield index or commits into its shared checkout.
+
+    `field_from_env` defaults the index to `~/.local/state/hai/memoryfield`, and
+    opening a field heals that index against the test's empty pages directory,
+    deleting the real rows; a set `HAI_MEMORYFIELD_SHARED_ROOT` would commit
+    test pages into the real shared repository.
+    """
+    monkeypatch.setenv("HAI_MEMORYFIELD_INDEX_ROOT", str(tmp_path / "memoryfield-index"))
+    monkeypatch.delenv("HAI_MEMORYFIELD_SHARED_ROOT", raising=False)
+
+
 @pytest.fixture
 def app(config: Config, upstream: FakeUpstream):
     return create_app(config, httpx.AsyncClient(transport=upstream))

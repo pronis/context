@@ -419,6 +419,21 @@ leaves the index setting at its default (not synced).
 every page unless a caller's `metadata` already names one (how the migration backfill set it on
 pages written before this field existed). Once pages are shared, a page seeded from local repos
 or installed tools otherwise reads as if it describes whichever box happens to be reading it.
+Every page also carries `author:`, the user who wrote it, because `host` names a machine and
+the shared repository below holds pages from several people.
+
+**Learned pages cross instances through git (D.52).** A learned page is one without
+`generated_by:`: something measured, or a seam that turned out different from its docs.
+`MemoryField.shared_root` (env: `HAI_MEMORYFIELD_SHARED_ROOT`) names a git checkout of the
+`hai-memoryfield` repository on Forgejo. With it set, a learned page is written to
+`<shared_root>/pages/`, and `write()`/`delete()` commit that one file, `pull --rebase`, and push.
+The rebase runs here rather than in `machine/sync/git_sync.py`, which never rebases, because
+several instances commit on `main` at once. Every commit adds or removes its own file, so
+replaying one instance's commits on top of another's cannot conflict. Generated pages describe
+one box (D.41) and stay under `HAI_MEMORYFIELD_ROOT`. The field reads, searches and heals both
+directories as one. If the checkout is not cloned yet, or a commit or push fails, the page stays
+on disk: the failure is logged, and the next write publishes whatever was left behind. Anyone
+who can push to the repository is trusted: their pages are read like the owner's.
 
 **The index self-heals, once, at open.** Opening a `MemoryField` diffs the page ids on disk
 against the ids the index already has and (re)embeds only the difference — never a full

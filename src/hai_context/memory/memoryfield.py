@@ -23,6 +23,7 @@ injected wholesale.
 
 from __future__ import annotations
 
+import getpass
 import hashlib
 import json
 import logging
@@ -30,6 +31,7 @@ import math
 import os
 import re
 import sqlite3
+import subprocess
 import unicodedata
 from array import array
 from collections.abc import Callable, Iterable, Sequence
@@ -303,6 +305,11 @@ class MemoryField:
     #: and the index needs work) — pages are still readable without it, and
     #: this is what lets `memory_read` survive that case (see `_heal_stale_index`).
     heal: bool = True
+    #: A git checkout (the `hai-memoryfield` repository on Forgejo, D.52) that
+    #: holds every learned page — one without `generated_by:` — so it reaches
+    #: every instance that pulls the repository. Generated pages describe one
+    #: box (D.41) and stay under `root`. None keeps every page under `root`.
+    shared_root: Path | None = None
     index: MemoryFieldIndex = field(init=False)
     staged: list[StagedWrite] = field(default_factory=list, init=False)
 
@@ -312,6 +319,16 @@ class MemoryField:
         self.pages_dir.mkdir(parents=True, exist_ok=True)
         self.staged_dir = Path(self.staged_dir) if self.staged_dir else self.root / "staged"
         self.index_root = Path(self.index_root) if self.index_root else self.root
+        self.shared_dir = None
+        if self.shared_root:
+            self.shared_root = Path(self.shared_root)
+            # Not cloned yet: writing pages into the empty directory would make
+            # the later `git clone` into it fail, so they stay local until it is.
+            if (self.shared_root / ".git").exists():
+                self.shared_dir = self.shared_root / "pages"
+            else:
+                log.warning("memoryfield: %s is not a git checkout; learned pages stay local",
+                            self.shared_root)
         self.index = MemoryFieldIndex(self.index_root / "index.sqlite3", self.embed)
         if self.heal:
             self._heal_stale_index()
@@ -357,7 +374,10 @@ class MemoryField:
         self.index.close()
 
     def page_path(self, page_id: str) -> Path:
-        return self.pages_dir / f"{page_id}.md"
+        name = f"{page_id}.md"
+        if self.shared_dir is not None and (self.shared_dir / name).exists():
+            return self.shared_dir / name
+        return self.pages_dir / name
 
     def read(self, page_id: str) -> Page | None:
         path = self.page_path(page_id)
@@ -367,7 +387,8 @@ class MemoryField:
         return Page(page_id=page_id, frontmatter=frontmatter, body=body, path=path)
 
     def page_ids(self) -> list[str]:
-        return sorted(path.stem for path in self.pages_dir.glob("*.md"))
+        dirs = [self.pages_dir] + ([self.shared_dir] if self.shared_dir else [])
+        return sorted({path.stem for d in dirs for path in d.glob("*.md")})
 
     def write(
         self,
@@ -403,11 +424,17 @@ class MemoryField:
             # if it applies to whichever box a reader happens to be on.
             # `metadata` can still override it (e.g. a migration backfill).
             "host": os.uname().nodename,
+            # The person (D.52): pages from several people's instances meet
+            # in the shared repository, and `host` names a machine, not them.
+            "author": getpass.getuser(),
         }
         if source:
             frontmatter["source"] = source
         frontmatter.update(metadata)
-        page = Page(page_id, frontmatter, content, self.page_path(page_id))
+        shared = self.shared_dir is not None and "generated_by" not in frontmatter
+        directory = self.shared_dir if shared else self.pages_dir
+        directory.mkdir(parents=True, exist_ok=True)
+        page = Page(page_id, frontmatter, content, directory / f"{page_id}.md")
         rendered = page.render()
         if len(rendered.encode()) > PAGE_SOFT_CAP:
             log.warning(
@@ -417,6 +444,8 @@ class MemoryField:
                 PAGE_SOFT_CAP,
             )
         page.path.write_text(rendered)
+        if shared:
+            self._commit(page.path, f"memoryfield: add {page_id}")
         self.index.add(page_id, page.path, f"{title}\n\n{content}")
         return page
 
@@ -471,8 +500,39 @@ class MemoryField:
         path = self.page_path(page_id)
         existed = path.exists()
         path.unlink(missing_ok=True)
+        if existed and path.parent == self.shared_dir:
+            self._commit(path, f"memoryfield: delete {page_id}")
         self.index.remove(page_id)
         return existed
+
+    def _commit(self, path: Path, message: str) -> None:
+        """Commit one page file in the shared checkout and publish it (D.52).
+
+        Only this file is staged and committed, so nothing else in the checkout
+        rides along. Then `pull --rebase` and `push`, here rather than in
+        `git_sync`: several instances commit on `main` at once, which `git_sync`
+        (never rebases) would report as diverged forever — but every commit here
+        adds or removes its own file, so replaying ours on top of theirs cannot
+        conflict. Offline, the commit waits and the next write publishes it.
+
+        A failure is logged, never raised: the page is already on disk, and
+        whatever state is left, `git_sync` reports rather than pulls over.
+        """
+        repo = str(self.shared_root)
+        steps = (
+            ["add", "-A", "--", str(path)],
+            ["commit", "-q", "-m", message, "--", str(path)],
+            ["pull", "-q", "--rebase"],
+            ["push", "-q"],
+        )
+        try:
+            for step in steps:
+                subprocess.run(["git", "-C", repo, *step], check=True, capture_output=True,
+                               timeout=30)
+        except (OSError, subprocess.SubprocessError) as exc:
+            stderr = getattr(exc, "stderr", b"") or b""
+            log.warning("memoryfield: could not commit %s in %s: %s %s",
+                        path.name, repo, exc, stderr.decode(errors="replace").strip())
 
     def reindex(self) -> int:
         """Rebuild the index from the pages — the recovery path when it is thrown away."""
@@ -654,8 +714,12 @@ def open_field(
     *,
     index_root: Path | str | None = None,
     heal: bool = True,
+    shared_root: Path | str | None = None,
 ) -> MemoryField:
-    return MemoryField(Path(root), embed or llamacpp_embedder(), index_root=index_root, heal=heal)
+    return MemoryField(
+        Path(root), embed or llamacpp_embedder(), index_root=index_root, heal=heal,
+        shared_root=Path(shared_root) if shared_root else None,
+    )
 
 
 #: `HAI_MEMORYFIELD_EMBED_BACKEND` values, each a factory of the same `Embedder`
@@ -681,6 +745,8 @@ def field_from_env(*, heal: bool = True) -> MemoryField | None:
     The index root is a separate, optional setting (`HAI_MEMORYFIELD_INDEX_ROOT`):
     unset, it needs no configuration and lands at `DEFAULT_INDEX_ROOT`, per-box,
     whatever `HAI_MEMORYFIELD_ROOT` (the pages root) is set to.
+    `HAI_MEMORYFIELD_SHARED_ROOT`, when set, names the git checkout that
+    learned pages are written to and committed in (D.52).
 
     `HAI_MEMORYFIELD_EMBED_BACKEND` (`llamacpp`, the default, or `ollama`)
     picks the embedder; `HAI_MEMORYFIELD_EMBED_MODEL` names the model to
@@ -692,6 +758,7 @@ def field_from_env(*, heal: bool = True) -> MemoryField | None:
     if not root:
         return None
     index_root = os.environ.get("HAI_MEMORYFIELD_INDEX_ROOT") or DEFAULT_INDEX_ROOT
+    shared_root = os.environ.get("HAI_MEMORYFIELD_SHARED_ROOT") or None
     backend = os.environ.get("HAI_MEMORYFIELD_EMBED_BACKEND", "llamacpp")
     make_embedder = _EMBEDDERS.get(backend)
     if make_embedder is None:
@@ -699,7 +766,9 @@ def field_from_env(*, heal: bool = True) -> MemoryField | None:
             f"HAI_MEMORYFIELD_EMBED_BACKEND={backend!r}; use one of {sorted(_EMBEDDERS)}"
         )
     model = os.environ.get("HAI_MEMORYFIELD_EMBED_MODEL", "nomic-embed-text")
-    return open_field(root, make_embedder(model), index_root=index_root, heal=heal)
+    return open_field(
+        root, make_embedder(model), index_root=index_root, heal=heal, shared_root=shared_root
+    )
 
 
 def register_from_env() -> MemoryField | None:
