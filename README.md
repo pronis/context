@@ -449,7 +449,7 @@ opens the field the same way.
 | command | does |
 | --- | --- |
 | `hai-memory seed` | rewrites every generated page: one per Claude Code skill (`skill_seed.py`), one per repo, nested repo, installed tool, `~/.claude/scripts` script and hai-research shelf page (`code_seed.py`). Pages without a `generated_by` marker are never touched. |
-| `hai-memory serve` | a stdio MCP server with `memory_search` (previews), `memory_read` (one whole page) and `memory_write` (one page, `model_inferred` unless told otherwise). |
+| `hai-memory serve` | a stdio MCP server with `memory_search` (previews), `memory_read` (one whole page) and `memory_write` (one page, `model_inferred` unless told otherwise; a page's id hashes its content, so a corrected page names the one it supersedes in `replaces`, which is deleted once the new one is written). |
 
 Both read `HAI_MEMORYFIELD_ROOT` and exit 2 without it. The server shares the field with the
 gateway safely: pages are files and the index is a rollback-journal SQLite file, with no WAL

@@ -89,7 +89,9 @@ TOOLS = [
         "name": "memory_write",
         "description": (
             "Write one memoryfield page: a fact, gotcha or decision worth recalling in a "
-            "later session. One topic per page, under 8 KB."
+            "later session. One topic per page, under 8 KB. To correct or update a page, "
+            "read it, then write the whole new version with `replaces` set to its id: "
+            "a write without it always adds a page beside the old one."
         ),
         "inputSchema": {
             "type": "object",
@@ -112,6 +114,13 @@ TOOLS = [
                         "The folder a person browsing the pages finds it in, as a short "
                         "path such as `seams/engine` or `measurements/embedding`. Reuse one "
                         "a search showed before inventing another."
+                    ),
+                },
+                "replaces": {
+                    "type": "string",
+                    "description": (
+                        "The page_id this page supersedes; it is deleted once this one "
+                        "is written."
                     ),
                 },
             },
@@ -154,12 +163,20 @@ def _write(field: MemoryField, args: dict[str, Any]) -> str:
     title = str(args.get("title", "")).strip()
     if not content or not title:
         raise ValueError("a page needs both content and a title")
+    # A page's id hashes its content, so a corrected page is a new file; the
+    # writer names the one it supersedes rather than leaving both to search.
+    replaces = str(args.get("replaces", ""))
+    if replaces and (not PAGE_ID.fullmatch(replaces) or field.read(replaces) is None):
+        raise ValueError(f"no page {replaces!r} to replace")
     page = field.write(
         content,
         provenance=args.get("provenance", Provenance.MODEL_INFERRED.value),
         source=str(args.get("source", "")),
         metadata={"title": title, "category": str(args.get("category", ""))},
     )
+    if replaces and replaces != page.page_id:
+        field.delete(replaces)
+        return f"wrote {page.page_id}\n{page.path}\nreplaced {replaces}"
     return f"wrote {page.page_id}\n{page.path}"
 
 

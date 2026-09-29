@@ -104,6 +104,28 @@ def test_a_written_page_is_found_by_search_and_read_back_whole(field):
     assert field.read(page_id).frontmatter["provenance"] == "model_inferred"
 
 
+def test_a_write_that_replaces_a_page_leaves_only_the_new_one(field):
+    [old] = _session(field, _call(1, "memory_write", content="took 180 ms", title="open time"))
+    old_id = _text(old).split()[1]
+
+    [new] = _session(
+        field,
+        _call(2, "memory_write", content="takes 60 ms", title="open time", replaces=old_id),
+    )
+
+    assert new["result"]["isError"] is False
+    assert field.page_ids() == [_text(new).split()[1]]
+
+
+def test_a_write_naming_a_page_that_does_not_exist_writes_nothing(field):
+    [reply] = _session(
+        field, _call(1, "memory_write", content="x", title="x", replaces="no-such-page-0000")
+    )
+
+    assert reply["result"]["isError"] is True
+    assert field.page_ids() == []
+
+
 def test_an_external_untrusted_write_is_staged_and_never_becomes_a_page(field):
     [reply] = _session(
         field,
@@ -245,7 +267,9 @@ def _session_via_main(monkeypatch, *messages):
     return [json.loads(line) for line in out.getvalue().splitlines()]
 
 
-def test_search_from_the_command_line_prints_json_a_stdlib_caller_can_read(monkeypatch, tmp_path, capsys):
+def test_search_from_the_command_line_prints_json_a_stdlib_caller_can_read(
+    monkeypatch, tmp_path, capsys
+):
     root = tmp_path / "field"
     monkeypatch.setenv("HAI_MEMORYFIELD_ROOT", str(root))
     seed = memoryfield.MemoryField(root, embed)
@@ -258,4 +282,6 @@ def test_search_from_the_command_line_prints_json_a_stdlib_caller_can_read(monke
     assert mcp_server.main(["search", "cockpit panel design", "--top-k", "3"]) == 0
     hits = json.loads(capsys.readouterr().out)
     assert hits and hits[0]["skill_name"] == "frontend-design"
-    assert set(hits[0]) == {"id", "title", "score", "skill_name", "source", "generated_by", "excerpt"}
+    assert set(hits[0]) == {
+        "id", "title", "score", "skill_name", "source", "generated_by", "excerpt"
+    }
