@@ -48,6 +48,24 @@ def test_an_owner_decision_page_is_retrievable_by_semantic_search(backend, field
     assert field.page_path(page_id).exists()
 
 
+def test_retrieve_offers_no_page_below_the_relevance_floor(backend, field, monkeypatch):
+    backend.store(
+        "Brussels is home; the owner decided replies stay terse in the morning.",
+        metadata={"title": "morning replies"},
+    )
+    backend.store("The llama-server slot cache was warm on the last run.")
+
+    # The nearest page used to be offered however far it was.
+    assert backend.retrieve("pancake recipe with blueberries", top_k=5) == []
+    hits = backend.retrieve("terse morning replies decided by the owner", top_k=5)
+    assert [hit.content[:8] for hit in hits] == ["Brussels"]
+    # The search under it still ranks every page; only the prompt path is cut.
+    assert len(field.search("pancake recipe with blueberries", top_k=5)) == 2
+
+    monkeypatch.setenv("HAI_MEMORYFIELD_MIN_SCORE", "0.2")
+    assert len(backend.retrieve("terse morning replies decided by the owner", top_k=5)) == 2
+
+
 def test_an_external_untrusted_write_is_refused_and_staged(backend, field):
     with pytest.raises(memoryfield.ExternalWriteRefused) as excinfo:
         backend.store(

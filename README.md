@@ -400,6 +400,14 @@ the index truncates what it sends to `EMBED_CHAR_BUDGET` (6000 bytes) — the pa
 every byte. Without that a too-long page is written and then fails to index, and fails again at
 every later open, because the catch-up retries exactly the pages the index is missing.
 
+**A page reaches a prompt only above a relevance floor.** The backend's `retrieve`, the
+path that feeds an engine turn's context, drops every page whose cosine to the question is
+under `MIN_SCORE` (0.60; `HAI_MEMORYFIELD_MIN_SCORE` overrides it). Without the floor, the
+nearest page was injected however far away it was. The value was measured on
+nomic-embed-text-v1.5: unrelated questions topped out at 0.524, on-topic ones started at
+0.680. A different embedder needs it measured again. `memory_search` applies no floor,
+because the agent calling it sees each score.
+
 With no embedder answering, `memory_read` still works — pages are
 plain files — and `memory_search`/`memory_write` report
 `memoryfield unavailable: no embedder answered at <url>` rather than a traceback.

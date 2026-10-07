@@ -82,6 +82,15 @@ REFUSED_PROVENANCE = frozenset({Provenance.EXTERNAL_UNTRUSTED})
 #: weakest label an agent write can honestly carry, never the owner's.
 DEFAULT_PROVENANCE = Provenance.MODEL_INFERRED
 
+#: The cosine below which a page is not offered as context, overridable with
+#: `HAI_MEMORYFIELD_MIN_SCORE`. Without it every turn got the nearest page however
+#: far: "hello how are you" pulled a bunx page into the prompt. Measured
+#: 2026-10-07 on this field's 178 pages with nomic-embed-text-v1.5 (no task
+#: prefix): 14 unrelated questions topped out at 0.524, 9 on-topic ones started
+#: at 0.680, and the 0.55-0.60 band held vague questions' mostly wrong pages. It
+#: is a property of the embedder, so a different model needs it measured again.
+MIN_SCORE = 0.60
+
 #: `embed(texts) -> one vector per text`. `nomic-embed-text` via llama.cpp in a
 #: deployment (see `llamacpp_embedder`, the default, or `ollama_embedder`), a
 #: stand-in in tests.
@@ -701,6 +710,9 @@ def build_backend_class() -> type:
             top_k: int = 5,
             **kwargs: Any,
         ) -> list[RetrievalResult]:
+            # Here and not in `MemoryField.search`: this is the path that injects
+            # into a prompt, while `memory_search` shows the agent every score.
+            floor = float(os.environ.get("HAI_MEMORYFIELD_MIN_SCORE", MIN_SCORE))
             return [
                 RetrievalResult(
                     content=page.body,
@@ -709,6 +721,7 @@ def build_backend_class() -> type:
                     metadata=dict(page.frontmatter),
                 )
                 for page, score in self.memoryfield.search(query, top_k)
+                if score >= floor
             ]
 
         def delete(self, doc_id: str) -> bool:
