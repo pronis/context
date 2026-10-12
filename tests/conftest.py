@@ -191,3 +191,11 @@ async def client(app) -> AsyncIterator[httpx.AsyncClient]:
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://ctx") as c:
         yield c
+
+
+@pytest.fixture(autouse=True)
+def proposals_elsewhere(tmp_path, monkeypatch) -> Path:
+    """No test writes into the box's real `.hai-shared/proposals`, the owner's evening review."""
+    path = tmp_path / "proposals"
+    monkeypatch.setenv("HAI_PROPOSALS_DIR", str(path))
+    return path

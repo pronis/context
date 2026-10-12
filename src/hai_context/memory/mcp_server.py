@@ -26,7 +26,7 @@ from typing import IO, Any
 
 import httpx
 
-from . import code_seed, skill_seed
+from . import code_seed, proposals, skill_seed
 from .memoryfield import (
     REFUSED_PROVENANCE,
     ExternalWriteRefused,
@@ -158,7 +158,10 @@ def _read(field: MemoryField, args: dict[str, Any]) -> str:
     return page.path.read_text()
 
 
-def _write(field: MemoryField, args: dict[str, Any]) -> str:
+def write_page(field: MemoryField, args: dict[str, Any]) -> tuple[Any, str]:
+    """The plain write: validation, provenance refusal, commit. Returns (page, replaced id).
+
+    `hai-memory write -` is this, so an approval never loops back into a proposal."""
     content = str(args.get("content", "")).strip()
     title = str(args.get("title", "")).strip()
     if not content or not title:
@@ -176,8 +179,29 @@ def _write(field: MemoryField, args: dict[str, Any]) -> str:
     )
     if replaces and replaces != page.page_id:
         field.delete(replaces)
-        return f"wrote {page.page_id}\n{page.path}\nreplaced {replaces}"
-    return f"wrote {page.page_id}\n{page.path}"
+        return page, replaces
+    return page, ""
+
+
+def _write(field: MemoryField, args: dict[str, Any]) -> str:
+    """An agent's write: every one shows in the owner's evening review (D.83)."""
+    if (str(args.get("category", "")).startswith("code/")
+            and args.get("provenance") not in REFUSED_PROVENANCE):
+        # Validate now so a bad call fails for the agent, not at the owner's approval.
+        if not str(args.get("content", "")).strip() or not str(args.get("title", "")).strip():
+            raise ValueError("a page needs both content and a title")
+        replaces = str(args.get("replaces", ""))
+        if replaces and (not PAGE_ID.fullmatch(replaces) or field.read(replaces) is None):
+            raise ValueError(f"no page {replaces!r} to replace")
+        rec = proposals.record(args, "pending")
+        return (f"not written yet: a code/ page waits for the owner's approval "
+                f"(proposal {rec['id']})")
+    page, replaced = write_page(field, args)
+    rec = proposals.record(args, "applied", page.page_id)
+    text = f"wrote {page.page_id}\n{page.path}"
+    if replaced:
+        text += f"\nreplaced {replaced}"
+    return f"{text}\nshown in the owner's evening review (proposal {rec['id']})"
 
 
 HANDLERS: dict[str, Callable[[MemoryField, dict[str, Any]], str]] = {
@@ -284,12 +308,40 @@ def run_search(field: MemoryField, query: str, top_k: int) -> str:
     return json.dumps(hits)
 
 
+def run_write(field: MemoryField, source: str) -> int:
+    """`hai-memory write -`: one page as JSON on stdin, written directly (an approval's path)."""
+    try:
+        if source != "-":
+            raise ValueError("write reads the page as JSON on stdin: `hai-memory write -`")
+        args = json.loads(sys.stdin.read())
+        if not isinstance(args, dict):
+            raise ValueError("stdin must be one JSON object")
+        print(json.dumps({"page_id": write_page(field, args)[0].page_id}))
+    except ExternalWriteRefused as refused:
+        print(json.dumps({"error": f"{refused} (staged at {refused.staged.path})"}))
+        return 1
+    except (ValueError, httpx.RequestError) as failure:
+        print(json.dumps({"error": f"{type(failure).__name__}: {failure}"}))
+        return 1
+    return 0
+
+
+def run_delete(field: MemoryField, page_id: str) -> int:
+    """`hai-memory delete <page_id>`: the removal a cancelled proposal asks for."""
+    if not PAGE_ID.fullmatch(page_id) or not field.delete(page_id):
+        print(json.dumps({"error": f"no page {page_id!r}"}))
+        return 1
+    print(json.dumps({"deleted": page_id}))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="hai-memory", description="Serve or seed the memoryfield HAI_MEMORYFIELD_ROOT names"
     )
-    parser.add_argument("command", choices=("serve", "seed", "search"))
-    parser.add_argument("query", nargs="?", default="", help="search: what to look for")
+    parser.add_argument("command", choices=("serve", "seed", "search", "write", "delete"))
+    parser.add_argument("query", nargs="?", default="",
+                        help="search: what to look for; write: `-`; delete: the page id")
     parser.add_argument("--top-k", type=int, default=5, help="search: how many pages")
     args = parser.parse_args(argv)
     if args.command == "search" and not args.query.strip():
@@ -316,6 +368,10 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return 2
     try:
+        if args.command == "write":
+            return run_write(field, args.query)
+        if args.command == "delete":
+            return run_delete(field, args.query)
         if args.command == "seed":
             print(run_seed(field))
         elif args.command == "search":

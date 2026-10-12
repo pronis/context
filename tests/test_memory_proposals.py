@@ -1,0 +1,103 @@
+"""memory_write goes through the owner's evening review (D.83); `hai-memory write -` does not."""
+
+from __future__ import annotations
+
+import importlib.util
+import io
+import json
+from pathlib import Path
+
+import pytest
+
+from hai_context.memory import mcp_server, memoryfield, proposals
+from tests.support.fake_embedder import embed
+
+PROPOSALS_PY = Path(__file__).resolve().parents[2] / "machine" / "proposals.py"
+
+
+@pytest.fixture
+def field(tmp_path):
+    mf = memoryfield.MemoryField(tmp_path / "memoryfield", embed)
+    yield mf
+    mf.close()
+
+
+def _records(folder):
+    return [json.loads(p.read_text()) for p in sorted(folder.glob("*.json"))]
+
+
+def test_an_ordinary_page_is_written_and_recorded_as_applied(field, proposals_elsewhere):
+    out = mcp_server.call_tool(field, "memory_write", {"content": "a fact", "title": "t"})
+
+    [record] = _records(proposals_elsewhere)
+    page_id = out["content"][0]["text"].split()[1]
+    assert field.read(page_id) is not None
+    assert (record["kind"], record["state"]) == ("page", "applied")
+    assert record["change"]["page_id"] == page_id
+    assert record["change"]["page"]["title"] == "t"
+    assert record["id"] in out["content"][0]["text"]
+
+
+def test_a_code_page_waits_for_approval_and_is_not_written(field, proposals_elsewhere):
+    args = {"content": "repo X passed", "title": "x", "category": "code/github-repo"}
+    out = mcp_server.call_tool(field, "memory_write", args)
+
+    [record] = _records(proposals_elsewhere)
+    assert out["isError"] is False
+    assert "approval" in out["content"][0]["text"] and record["id"] in out["content"][0]["text"]
+    assert field.page_ids() == []
+    assert (record["state"], record["change"]) == ("pending", {"type": "page", "page": args})
+    assert "repo X passed" in record["diff"]
+
+
+def test_an_untrusted_code_page_is_staged_not_proposed(field, proposals_elsewhere):
+    out = mcp_server.call_tool(field, "memory_write", {
+        "content": "x", "title": "x", "category": "code/a", "provenance": "external_untrusted"})
+
+    assert out["isError"] is True
+    assert _records(proposals_elsewhere) == []
+
+
+def test_the_cli_write_is_direct_and_leaves_no_proposal(field, proposals_elsewhere, monkeypatch, capsys):
+    monkeypatch.setattr(mcp_server, "field_from_env", lambda heal=True: field)
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(
+        {"content": "approved", "title": "t", "category": "code/github-repo"})))
+
+    assert mcp_server.main(["write", "-"]) == 0
+
+    page_id = json.loads(capsys.readouterr().out)["page_id"]
+    assert field.read(page_id) is not None
+    assert _records(proposals_elsewhere) == []
+
+
+def test_the_cli_write_refusal_prints_an_error_and_fails(field, monkeypatch, capsys):
+    monkeypatch.setattr(mcp_server, "field_from_env", lambda heal=True: field)
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"title": "no content"})))
+
+    assert mcp_server.main(["write", "-"]) == 1
+    assert "error" in json.loads(capsys.readouterr().out)
+
+
+def test_the_cli_delete_removes_a_page_and_rejects_an_unknown_one(field, monkeypatch, capsys):
+    monkeypatch.setattr(mcp_server, "field_from_env", lambda heal=True: field)
+    page = field.write("gone soon", provenance="model_inferred", source="", metadata={"title": "t"})
+
+    assert mcp_server.run_delete(field, "no-such-page-0000") == 1
+    assert "error" in json.loads(capsys.readouterr().out)
+    # main() closes the field it opens, so it goes last.
+    assert mcp_server.main(["delete", page.page_id]) == 0
+    assert json.loads(capsys.readouterr().out) == {"deleted": page.page_id}
+
+
+@pytest.mark.skipif(not PROPOSALS_PY.exists(), reason="no hai-os checkout above hai-context")
+def test_a_record_written_here_loads_in_hai_os(proposals_elsewhere):
+    spec = importlib.util.spec_from_file_location("hai_os_proposals", PROPOSALS_PY)
+    contract = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(contract)
+
+    ours = proposals.record({"content": "c", "title": "t"}, "applied", page_id="t-1234abcd")
+
+    [theirs] = contract.listing()
+    assert theirs == ours == contract.load(ours["id"])
+    assert set(theirs) == {"id", "at", "host", "kind", "state", "title", "why", "source",
+                           "change", "diff", "evidence", "history"}

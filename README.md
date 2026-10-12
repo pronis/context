@@ -459,7 +459,9 @@ opens the field the same way.
 | command | does |
 | --- | --- |
 | `hai-memory seed` | rewrites every generated page: one per Claude Code skill (`skill_seed.py`), one per repo, nested repo, installed tool, `~/.claude/scripts` script and hai-research shelf page (`code_seed.py`). Pages without a `generated_by` marker are never touched. |
-| `hai-memory serve` | a stdio MCP server with `memory_search` (previews), `memory_read` (one whole page) and `memory_write` (one page, `model_inferred` unless told otherwise; a page's id hashes its content, so a corrected page names the one it supersedes in `replaces`, which is deleted once the new one is written). |
+| `hai-memory write -` | reads one page as JSON on stdin (the arguments `memory_write` takes), writes it directly and prints `{"page_id": ...}`; a refusal prints `{"error": ...}` and exits 1. An approval in the evening review uses this, so it never becomes a proposal again. |
+| `hai-memory delete <page_id>` | removes one page, commits the removal and prints `{"deleted": ...}`; an unknown id prints an error and exits 1. A cancelled proposal uses this. |
+| `hai-memory serve` | a stdio MCP server with `memory_search` (previews), `memory_read` (one whole page) and `memory_write` (one page, `model_inferred` unless told otherwise; a page's id hashes its content, so a corrected page names the one it supersedes in `replaces`, which is deleted once the new one is written). Every call is also recorded as a proposal in `$HAI_PROPOSALS_DIR` (default `.hai-shared/proposals` in the composition root; `memory/proposals.py`, the format `machine/proposals.py` defines), so it shows in the owner's evening review: an ordinary page is written and recorded as applied, so the owner can cancel it, while a page whose category starts with `code/` is not written and waits as a pending proposal for approval (D.83). |
 
 Both read `HAI_MEMORYFIELD_ROOT` and exit 2 without it. The server shares the field with the
 gateway safely: pages are files and the index is a rollback-journal SQLite file, with no WAL
