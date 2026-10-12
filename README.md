@@ -233,16 +233,18 @@ destination we cannot name does not leave.
 
 | purpose | pinned model | override |
 | --- | --- | --- |
-| `reason` | `deepseek/deepseek-v4-flash` | `HAI_CLOUD_MODEL_REASON` |
+| `reason` | `deepseek/deepseek-v4-pro` | `HAI_CLOUD_MODEL_REASON` |
 | `code` | `qwen/qwen3-coder` | `HAI_CLOUD_MODEL_CODE` |
-| `long-context` | `z-ai/glm-4.6` | `HAI_CLOUD_MODEL_LONG_CONTEXT` |
+| `long-context` | `z-ai/glm-5.3-flash` | `HAI_CLOUD_MODEL_LONG_CONTEXT` |
 | `cheap` | `deepseek/deepseek-v4-flash` | `HAI_CLOUD_MODEL_CHEAP` |
+| `selfhost` | `qwen/qwen3.8-27b` | `HAI_CLOUD_MODEL_SELFHOST` |
 | `wrap` | `google/gemma-4-31b-it` | `HAI_CLOUD_MODEL_WRAP` |
 | `auto` | `openrouter/auto` | opt-in only: `HAI_CLOUD_ALLOW_AUTO=1` |
 
 The gateway may escalate for any purpose. Any other principal may escalate only for
 the purposes `PRINCIPAL_PURPOSES` in `cloud.py` names: today the scheduler, for `wrap`,
-which is how HAI OS's hourly anneal wrap gets compressed.
+which is how HAI OS's hourly anneal wrap gets compressed, and research, for `reason`
+and `cheap`, which its source critic and skill drafts use (hai-os D.83).
 
 Interim picks favoring cost over the prior top-tier pins (the owner 2026-09-05): these
 OpenRouter slugs and prices are unverified against the live API (no network reaches

@@ -73,10 +73,16 @@ class CloudRoute:
 # OpenRouter from this sandboxed process) and are corrected at the first real call — via the
 # env override above — which is the owner's to make.
 DEFAULT_ROUTES = (
-    CloudRoute("reason", "deepseek/deepseek-v4-flash", 0.14, 0.28),
+    # A reasoning model for the steps that judge (the research critic, a hard question).
+    # Priced at its dearest ZDR endpoint on 2026-10-12 (D.83), so a reservation never
+    # undercounts; the ledger records what the provider charged.
+    CloudRoute("reason", "deepseek/deepseek-v4-pro", 1.91, 3.83),
     CloudRoute("code", "qwen/qwen3-coder", 0.22, 1.80),
-    CloudRoute("long-context", "z-ai/glm-4.6", 0.60, 2.20),
+    # A 1M-token window for less than glm-4.6 charged for 205k (D.83).
+    CloudRoute("long-context", "z-ai/glm-5.3-flash", 0.22, 0.75),
     CloudRoute("cheap", "deepseek/deepseek-v4-flash", 0.14, 0.28),
+    # The largest model one machine can serve itself, so the header can pick it too.
+    CloudRoute("selfhost", "qwen/qwen3.8-27b", 0.99, 4.70),
     # Compressing an anneal wrap (hai-os `background/dream_wrap.py`). The owner's OpenRouter
     # account requires zero data retention, which no provider offers for the free variant
     # (refused 2026-09-15). Priced at its dearest ZDR endpoint that day so a reservation
@@ -93,7 +99,12 @@ DEFAULT_ROUTES = (
 #: tools and its stream, forwarded to one of these and to nothing else. Measured on
 #: `machine/evals/orchestra.py`'s ledger fixture (hai-os D.39), and overridable with
 #: `HAI_CLOUD_PASSTHROUGH=slug,slug`. An empty list closes the lane.
-PASSTHROUGH_MODELS = ("deepseek/deepseek-v4.1-flash", "qwen/qwen3.8-27b")
+PASSTHROUGH_MODELS = (
+    "deepseek/deepseek-v4.1-flash",
+    "qwen/qwen3.8-27b",
+    "z-ai/glm-5.3-flash",
+    "deepseek/deepseek-v4-pro",
+)
 PASSTHROUGH_ENV = "HAI_CLOUD_PASSTHROUGH"
 PASSTHROUGH_PURPOSE = "code"
 #: What one pass-through call reserves against the caps before it leaves. These slugs'
@@ -107,7 +118,11 @@ PASSTHROUGH_RESERVE_USD = 0.05
 #: The purposes a principal other than the gateway may escalate for. The gateway may use
 #: every purpose; anyone else only those named here, under the same caps, so a leaked
 #: token can spend on nothing wider than its own job (hai-os DECISIONS D.13).
-PRINCIPAL_PURPOSES: dict[str, tuple[str, ...]] = {"scheduler": ("wrap",)}
+#: `research` judges sources and drafts skills with the reasoning model (D.83).
+PRINCIPAL_PURPOSES: dict[str, tuple[str, ...]] = {
+    "scheduler": ("wrap",),
+    "research": ("reason", "cheap"),
+}
 
 
 def read_api_key(env: dict[str, str] | None = None) -> str:

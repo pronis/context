@@ -47,7 +47,7 @@ async def test_a_cloud_call_writes_one_ledger_row_with_model_tokens_cost_and_rea
     assert response.json()["choices"][0]["message"]["content"] == "escalated answer"
     (row,) = app.state.ledger.entries()
     assert row["status"] == SENT
-    assert row["model"] == "deepseek/deepseek-v4-flash"
+    assert row["model"] == "deepseek/deepseek-v4-pro"
     assert row["purpose"] == "reason"
     assert row["reason"] == "3 consecutive tool failures"
     assert (row["prompt_tokens"], row["completion_tokens"]) == (120, 30)
@@ -62,7 +62,7 @@ async def test_cost_falls_back_to_the_pinned_price_table_and_says_so(client, app
     await escalated(client)
 
     (row,) = app.state.ledger.entries()
-    assert (row["cost_usd"], row["cost_source"]) == (0.14, ESTIMATE)
+    assert (row["cost_usd"], row["cost_source"]) == (1.91, ESTIMATE)
 
 
 async def test_the_ledger_endpoint_reports_the_calls_the_caps_and_the_pinned_table(client):
@@ -72,7 +72,7 @@ async def test_the_ledger_endpoint_reports_the_calls_the_caps_and_the_pinned_tab
 
     assert body["spent_today_usd"] == pytest.approx(0.0123)
     assert body["caps"]["per_day_usd"] > 0
-    assert {"purpose": "reason", "model": "deepseek/deepseek-v4-flash"} in body["routes"]
+    assert {"purpose": "reason", "model": "deepseek/deepseek-v4-pro"} in body["routes"]
     assert len(body["calls"]) == 1
 
 
@@ -137,7 +137,7 @@ async def test_an_unreachable_cloud_is_a_502_and_still_a_ledger_row(client, app,
 async def test_the_caller_does_not_choose_the_model(client, upstream):
     await escalated(client, payload={**PAYLOAD, "model": "some/other-model"})
 
-    assert upstream.cloud_bodies()[0]["model"] == "deepseek/deepseek-v4-flash"
+    assert upstream.cloud_bodies()[0]["model"] == "deepseek/deepseek-v4-pro"
 
 
 async def test_an_unknown_purpose_never_leaves_the_box(client, upstream, app):
@@ -474,7 +474,8 @@ def test_the_pinned_table_favors_cheap_models_over_the_prior_top_tier_pins():
     config = CloudConfig.from_env({})
 
     assert config.route_for("code").model == "qwen/qwen3-coder"
-    assert config.route_for("reason").model == "deepseek/deepseek-v4-flash"
+    assert config.route_for("reason").model == "deepseek/deepseek-v4-pro"
+    assert config.route_for("long-context").model == "z-ai/glm-5.3-flash"
 
 
 def test_the_readme_table_matches_default_routes_so_the_two_cannot_drift():
