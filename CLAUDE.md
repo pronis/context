@@ -17,3 +17,4 @@ are documented in `README.md`.
 - A lane that reaches a model with no agent loop gets no constitution unless it sends `x-hai-audience`.
 - llama-server runs with `LLAMA_ARG_REASONING=off` (D.22 stopgap): with thinking on, Nemotron can return `content` `""` with the answer in `reasoning_content`, so a lane that needs bare JSON still sends `"chat_template_kwargs": {"enable_thinking": false}` itself.
 - `identity.py` injects the composed constitution for the audience `x-hai-audience` names and the kind `x-hai-kind` names (`personas/<audience>/<kind>/`, D.84); a request with no recognised token is composed for `unknown` whatever it claimed, and the audience is checked against the allowlist before it is joined to a path.
+- `memory/sections.py` restates `machine/alignment/compose.py`'s tag-heading parser; change both together, `tests/test_sections.py` fails on any difference between them.

@@ -285,3 +285,27 @@ def test_search_from_the_command_line_prints_json_a_stdlib_caller_can_read(
     assert set(hits[0]) == {
         "id", "title", "score", "skill_name", "source", "generated_by", "excerpt"
     }
+
+
+TAGGED = "Intro for all.\n\n## Use\n\n### Code\n\nRun the fixer.\n\n### Research\n\nCite the docs.\n"
+
+
+def test_a_read_for_one_kind_returns_only_the_sections_for_it(field):
+    page = field.write(TAGGED, metadata={"title": "tagged"})
+    [code, whole, bad] = _session(
+        field,
+        _call(1, "memory_read", page_id=page.page_id, kind="code"),
+        _call(2, "memory_read", page_id=page.page_id),
+        _call(3, "memory_read", page_id=page.page_id, kind="poetry"),
+    )
+    assert "Run the fixer." in _text(code) and "Intro for all." in _text(code)
+    assert "Cite the docs." not in _text(code)
+    assert 'title: "tagged"' in _text(code), "the frontmatter stays"
+    assert "Cite the docs." in _text(whole)
+    assert bad["result"]["isError"] is True
+
+
+def test_a_search_for_one_kind_previews_only_the_sections_for_it(field):
+    field.write(TAGGED, metadata={"title": "tagged"})
+    [hit] = _session(field, _call(1, "memory_search", query="fixer docs", kind="research"))
+    assert "Cite the docs." in _text(hit) and "Run the fixer." not in _text(hit)

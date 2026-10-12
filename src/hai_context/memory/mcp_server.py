@@ -26,7 +26,7 @@ from typing import IO, Any
 
 import httpx
 
-from . import code_seed, proposals, skill_seed
+from . import code_seed, proposals, sections, skill_seed
 from .memoryfield import (
     REFUSED_PROVENANCE,
     ExternalWriteRefused,
@@ -72,6 +72,14 @@ TOOLS = [
                         "`skills/hai-dev`, `code/local-repo`. Each hit names its category."
                     ),
                 },
+                "kind": {
+                    "type": "string",
+                    "enum": list(sections.KINDS),
+                    "description": (
+                        "The work you are doing. Only the sections of a page meant for it "
+                        "come back (an untagged section is for every kind); omit for all."
+                    ),
+                },
             },
             "required": ["query"],
         },
@@ -81,7 +89,17 @@ TOOLS = [
         "description": "Read one memoryfield page in full, by the page_id a search returned.",
         "inputSchema": {
             "type": "object",
-            "properties": {"page_id": {"type": "string"}},
+            "properties": {
+                "page_id": {"type": "string"},
+                "kind": {
+                    "type": "string",
+                    "enum": list(sections.KINDS),
+                    "description": (
+                        "The work you are doing. Only the sections of a page meant for it "
+                        "come back (an untagged section is for every kind); omit for all."
+                    ),
+                },
+            },
             "required": ["page_id"],
         },
     },
@@ -135,6 +153,7 @@ def _search(field: MemoryField, args: dict[str, Any]) -> str:
     if not query:
         raise ValueError("query is empty")
     top_k = max(1, min(int(args.get("top_k", 5)), MAX_TOP_K))
+    kind = sections.kind_of(args.get("kind"))
     blocks = []
     for page, score in field.search(query, top_k, str(args.get("category", ""))):
         where = page.frontmatter.get("pointer") or page.frontmatter.get("source", "")
@@ -143,7 +162,7 @@ def _search(field: MemoryField, args: dict[str, Any]) -> str:
                  + (f"  [{filed}]" if filed else "")]
         if where:
             lines.append(str(where))
-        lines.append(" ".join(page.body.split())[:PREVIEW_CHARS])
+        lines.append(" ".join(_body(page, kind).split())[:PREVIEW_CHARS])
         blocks.append("\n".join(lines))
     return "\n\n".join(blocks) or "No pages yet."
 
@@ -155,7 +174,22 @@ def _read(field: MemoryField, args: dict[str, Any]) -> str:
     page = field.read(page_id)
     if page is None:
         raise ValueError(f"no page {page_id!r}")
-    return page.path.read_text()
+    text = page.path.read_text()
+    kind = sections.kind_of(args.get("kind"))
+    if kind is None or not page.body:
+        return text
+    return text.replace(page.body, _body(page, kind), 1)
+
+
+def _body(page: Any, kind: str | None) -> str:
+    """The page's body as the work at hand needs it (D.84): its tagged sections
+    for other kinds dropped. A malformed tag line costs the filter, never the page."""
+    if kind is None:
+        return page.body
+    try:
+        return sections.select(page.body, kind)
+    except ValueError:
+        return page.body
 
 
 def write_page(field: MemoryField, args: dict[str, Any]) -> tuple[Any, str]:
@@ -291,7 +325,7 @@ def run_seed(field: MemoryField) -> str:
     return "\n".join(report)
 
 
-def run_search(field: MemoryField, query: str, top_k: int) -> str:
+def run_search(field: MemoryField, query: str, top_k: int, kind: str | None = None) -> str:
     """`memory_search` as JSON, for a caller that is not an MCP client — the coding
     lane's runner, which lives on the standard library and cannot embed a query."""
     hits = []
@@ -303,7 +337,7 @@ def run_search(field: MemoryField, query: str, top_k: int) -> str:
             "skill_name": str(page.frontmatter.get("skill_name", "")),
             "source": str(page.frontmatter.get("source", "")),
             "generated_by": str(page.frontmatter.get("generated_by", "")),
-            "excerpt": " ".join(page.body.split())[:PREVIEW_CHARS],
+            "excerpt": " ".join(_body(page, kind).split())[:PREVIEW_CHARS],
         })
     return json.dumps(hits)
 
@@ -343,6 +377,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("query", nargs="?", default="",
                         help="search: what to look for; write: `-`; delete: the page id")
     parser.add_argument("--top-k", type=int, default=5, help="search: how many pages")
+    parser.add_argument("--kind", choices=sections.KINDS, default=None,
+                        help="search: excerpts keep only the sections for this work (D.84)")
     args = parser.parse_args(argv)
     if args.command == "search" and not args.query.strip():
         parser.error("search needs a query")
@@ -375,7 +411,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "seed":
             print(run_seed(field))
         elif args.command == "search":
-            print(run_search(field, args.query, args.top_k))
+            print(run_search(field, args.query, args.top_k, args.kind))
         else:
             serve(field, sys.stdin, sys.stdout)
     finally:
