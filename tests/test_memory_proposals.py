@@ -58,7 +58,9 @@ def test_an_untrusted_code_page_is_staged_not_proposed(field, proposals_elsewher
     assert _records(proposals_elsewhere) == []
 
 
-def test_the_cli_write_is_direct_and_leaves_no_proposal(field, proposals_elsewhere, monkeypatch, capsys):
+def test_the_cli_write_is_direct_and_leaves_no_proposal(
+    field, proposals_elsewhere, monkeypatch, capsys
+):
     monkeypatch.setattr(mcp_server, "field_from_env", lambda heal=True: field)
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(
         {"content": "approved", "title": "t", "category": "code/github-repo"})))

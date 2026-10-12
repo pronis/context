@@ -287,7 +287,10 @@ def test_search_from_the_command_line_prints_json_a_stdlib_caller_can_read(
     }
 
 
-TAGGED = "Intro for all.\n\n## Use\n\n### Code\n\nRun the fixer.\n\n### Research\n\nCite the docs.\n"
+TAGGED = (
+    "Intro for all.\n\n## Use\n\n### Code\n\nRun the fixer.\n\n"
+    "### Research\n\nCite the docs.\n"
+)
 
 
 def test_a_read_for_one_kind_returns_only_the_sections_for_it(field):
