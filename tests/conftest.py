@@ -3,6 +3,7 @@ call, so the fake upstream is an httpx transport in this very process (hai-os RU
 
 from __future__ import annotations
 
+import gzip
 import json
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -60,6 +61,8 @@ class FakeUpstream(httpx.AsyncBaseTransport):
         # An SSE answer for the pass-through lane, used instead of the JSON one when set:
         # a streaming agent gets its usage on a late chunk, not in a whole body.
         self.cloud_stream: bytes | None = None
+        # OpenRouter gzips a whole answer; True makes this fake do the same.
+        self.cloud_gzip = False
         self.cloud_usage: dict | None = {
             "prompt_tokens": 120,
             "completion_tokens": 30,
@@ -89,11 +92,12 @@ class FakeUpstream(httpx.AsyncBaseTransport):
                 payload["usage"] = self.cloud_usage
             # A body the caller may either read whole (an escalation) or stream through
             # (the pass-through lane); a materialised one cannot be streamed twice.
-            return httpx.Response(
-                self.cloud_status,
-                headers={"content-type": "application/json"},
-                content=_chunks([json.dumps(payload).encode()]),
-            )
+            content = json.dumps(payload).encode()
+            headers = {"content-type": "application/json"}
+            if self.cloud_gzip:
+                content = gzip.compress(content)
+                headers["content-encoding"] = "gzip"
+            return httpx.Response(self.cloud_status, headers=headers, content=_chunks([content]))
         if request.url.path == "/tokenize":
             self.tokenize_requests.append(request)
             if self.tokenize_error is not None:

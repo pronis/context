@@ -888,7 +888,9 @@ def create_app(
             chunks: list[bytes] = []
             error: str | None = None
             try:
-                async for chunk in response.aiter_raw():
+                async for chunk in response.aiter_bytes():
+                    # Decoded: `content-encoding` is hop-by-hop here, so gzip bytes would
+                    # reach the agent and the usage parse with nothing saying what they are.
                     chunks.append(chunk)
                     yield chunk
             except httpx.HTTPError as exc:

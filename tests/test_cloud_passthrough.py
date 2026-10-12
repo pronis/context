@@ -184,3 +184,17 @@ def test_every_model_the_lane_names_is_one_the_coding_tiers_use(model, config):
     """The catalogue in `background/tiers.toml` and this allowlist drift apart silently;
     a tier naming a model this refuses reaches the local 4B instead of the cloud."""
     assert config.cloud.passes_through(model)
+
+
+async def test_a_gzipped_answer_reaches_the_agent_decoded_and_is_ledgered(client, app, upstream):
+    """OpenRouter gzips a whole answer, and `content-encoding` is hop-by-hop here, so the
+    bytes must be decoded before they are forwarded: otherwise a non-streaming agent (a
+    `ctx` tier) reads gzip as JSON and the ledger falls back to an estimate."""
+    upstream.cloud_gzip = True
+    upstream.cloud_usage = {"prompt_tokens": 900, "completion_tokens": 40, "cost": 0.0021}
+
+    response = await coded(client)
+
+    assert response.json()["choices"][0]["message"]["content"] == "escalated answer"
+    (row,) = app.state.ledger.entries()
+    assert (row["cost_usd"], row["cost_source"]) == (0.0021, UPSTREAM)
