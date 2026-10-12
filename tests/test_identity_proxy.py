@@ -14,10 +14,11 @@ import httpx
 import pytest
 
 from hai_context.app import create_app
-from hai_context.identity import AUDIENCE_HEADER, IDENTITY
+from hai_context.identity import AUDIENCE_HEADER, IDENTITY, KIND_HEADER
 from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"
+JUDGE = {AUDIENCE_HEADER: "owner", KIND_HEADER: "reasoning"}
 HEADERS = {"x-hai-token": TOKEN, "x-hai-session": "s1"}
 JUDGE_SOUL = "Grade what the run did.\nNever grade what it claimed."
 OWNER_SOUL = "Owner only.\nThe box's map lives here."
@@ -25,9 +26,10 @@ OWNER_SOUL = "Owner only.\nThe box's map lives here."
 
 @pytest.fixture
 def personas(tmp_path, monkeypatch):
-    for audience, text in (("judge", JUDGE_SOUL), ("owner", OWNER_SOUL)):
-        (tmp_path / audience).mkdir()
-        (tmp_path / audience / "SOUL.md").write_text(text)
+    # The judge is the owner's reasoning lane (D.84): its persona sits a kind below.
+    for folder, text in (("owner/reasoning", JUDGE_SOUL), ("owner", OWNER_SOUL)):
+        (tmp_path / folder).mkdir(parents=True, exist_ok=True)
+        (tmp_path / folder / "SOUL.md").write_text(text)
     monkeypatch.setenv("HAI_PERSONAS_ROOT", str(tmp_path))
     return tmp_path
 
@@ -49,7 +51,7 @@ async def test_the_judge_lane_reaches_the_model_with_a_constitution(
 ):
     """`background/plugin.py` sends one user message and no system prompt. This
     is what puts the owner's rules in front of it."""
-    sent = await _forward(config, upstream, {AUDIENCE_HEADER: "judge"})
+    sent = await _forward(config, upstream, JUDGE)
 
     assert sent["messages"][0]["name"] == IDENTITY
     assert sent["messages"][0]["content"] == JUDGE_SOUL
@@ -57,7 +59,7 @@ async def test_the_judge_lane_reaches_the_model_with_a_constitution(
 
 
 async def test_an_audience_never_receives_anothers_constitution(config, upstream, personas):
-    sent = await _forward(config, upstream, {AUDIENCE_HEADER: "judge"})
+    sent = await _forward(config, upstream, JUDGE)
     assert "The box's map lives here" not in json.dumps(sent)
 
 
@@ -81,7 +83,7 @@ async def test_the_injected_block_is_tiered_by_the_step_after_it(config, upstrea
     gets is decided by its size, and neither step knows about the other."""
     sent = await _forward(
         replace(config, instruction_tier="on"), upstream,
-        {AUDIENCE_HEADER: "judge"}, model="qwen3-0.6b-instruct",
+        JUDGE, model="qwen3-0.6b-instruct",
     )
     assert sent["messages"][0]["content"] == "Grade what the run did."
 
@@ -92,6 +94,6 @@ async def test_with_tiering_off_the_small_model_still_gets_the_whole_block(
     """Identity injection is not gated on the tiering flag: the constitution
     reaches the lane either way, and tiering only decides how much of it."""
     sent = await _forward(
-        config, upstream, {AUDIENCE_HEADER: "judge"}, model="qwen3-0.6b-instruct"
+        config, upstream, JUDGE, model="qwen3-0.6b-instruct"
     )
     assert sent["messages"][0]["content"] == JUDGE_SOUL

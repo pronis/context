@@ -13,9 +13,10 @@ cloud escalation lane (no agent loop by construction). The judge grading an
 unattended coding run is about as decision-facing as this box gets, and it has
 been doing it with none of the owner's rules in front of it.
 
-A caller names the audience it is speaking for with `x-hai-audience`, and the
-composed persona for that audience (`machine/alignment/compose.py`, written to
-the engine's own `personas/<audience>/` directory) is prepended as a marked
+A caller names the audience it is speaking for with `x-hai-audience` and the
+kind of work it is doing with `x-hai-kind` (D.84), and the composed persona for
+that pair (`machine/alignment/compose.py`, written to
+the engine's own `personas/<audience>/<kind>/` directory) is prepended as a marked
 `identity` block. Marked, because `policy.section_of` then pins it in the window
 and `instructions.compact_instructions` renders it at the tier the serving model
 resolves to — so "which sections" and "how much detail" compose without either
@@ -35,11 +36,14 @@ from pathlib import Path
 
 IDENTITY = "identity"
 AUDIENCE_HEADER = "x-hai-audience"
+KIND_HEADER = "x-hai-kind"
 
-#: `machine/alignment/compose.py`'s own list, which is the fork's
-#: `security.trust.TrustTier` plus the two loopless lanes. Restated rather than
-#: imported: sidecars integrate over the wire, not over cross-repo imports.
-AUDIENCES = ("owner", "trusted", "unknown", "judge", "synth")
+#: `machine/alignment/compose.py`'s own lists: the fork's
+#: `security.trust.TrustTier`, and the kinds of work a lane declares (D.84).
+#: Restated rather than imported: sidecars integrate over the wire, not over
+#: cross-repo imports.
+AUDIENCES = ("owner", "trusted", "unknown")
+KINDS = ("code", "research", "reasoning", "human", "memory")
 #: What a caller with no recognised token is composed for, whatever it claimed.
 UNAUTHENTICATED = "unknown"
 
@@ -63,7 +67,7 @@ def resolve_audience(claimed: str | None, principal: str | None) -> str | None:
     return claimed if claimed in AUDIENCES else UNAUTHENTICATED
 
 
-def identity_text(audience: str, root: Path | None = None) -> str:
+def identity_text(audience: str, root: Path | None = None, kind: str | None = None) -> str:
     """The composed constitution for one audience, or "" when there is none.
 
     The allowlist check is the containment check: an audience name is a single
@@ -72,7 +76,9 @@ def identity_text(audience: str, root: Path | None = None) -> str:
     """
     if audience not in AUDIENCES:
         return ""
-    target = (root or personas_root()) / audience / "SOUL.md"
+    # A kind outside the list is the agent loop's whole persona, never a path.
+    folder = (root or personas_root()) / audience
+    target = (folder / kind if kind in KINDS else folder) / "SOUL.md"
     try:
         return target.read_text(encoding="utf-8").strip()
     except OSError:
@@ -83,7 +89,10 @@ def identity_text(audience: str, root: Path | None = None) -> str:
 
 
 def inject_identity(
-    messages: list[dict] | None, audience: str | None, root: Path | None = None
+    messages: list[dict] | None,
+    audience: str | None,
+    root: Path | None = None,
+    kind: str | None = None,
 ) -> list[dict] | None:
     """`messages` with the audience's constitution in front, marked `identity`.
 
@@ -96,7 +105,7 @@ def inject_identity(
         return messages
     if any(isinstance(m, dict) and m.get("name") == IDENTITY for m in messages):
         return messages
-    text = identity_text(audience, root)
+    text = identity_text(audience, root, kind)
     if not text:
         return messages
     return [{"role": "system", "name": IDENTITY, "content": text}, *messages]
@@ -105,6 +114,8 @@ def inject_identity(
 __all__ = [
     "AUDIENCES",
     "AUDIENCE_HEADER",
+    "KINDS",
+    "KIND_HEADER",
     "IDENTITY",
     "identity_text",
     "inject_identity",

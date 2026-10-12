@@ -50,7 +50,7 @@ from hai_context.egress import (
     service_of,
 )
 from hai_context.events import EventHub
-from hai_context.identity import AUDIENCE_HEADER, inject_identity, resolve_audience
+from hai_context.identity import AUDIENCE_HEADER, KIND_HEADER, inject_identity, resolve_audience
 from hai_context.instructions import compact_instructions
 from hai_context.ledger import (
     BLOCKED,
@@ -1014,7 +1014,8 @@ def create_app(
             # that names no audience keeps exactly today's behaviour.
             if isinstance(payload, dict) and isinstance(payload.get("messages"), list):
                 audience = resolve_audience(request.headers.get(AUDIENCE_HEADER), who)
-                identified = inject_identity(payload["messages"], audience)
+                kind = (request.headers.get(KIND_HEADER) or "").strip().lower() or None
+                identified = inject_identity(payload["messages"], audience, kind=kind)
                 if identified is not payload["messages"]:
                     payload["messages"] = identified
                     payload_changed = True

@@ -86,3 +86,18 @@ def test_an_uncomposed_box_answers_as_it_does_today(root, tmp_path):
 def test_nothing_is_injected_into_an_empty_request(root):
     assert inject_identity([], "owner", root) == []
     assert inject_identity(None, "owner", root) is None
+
+
+def test_a_kind_reads_its_own_folder_and_nothing_else_becomes_a_path(tmp_path):
+    from hai_context.identity import identity_text
+
+    (tmp_path / "owner" / "code").mkdir(parents=True)
+    (tmp_path / "owner" / "SOUL.md").write_text("whole")
+    (tmp_path / "owner" / "code" / "SOUL.md").write_text("for code")
+    (tmp_path / "secret.md").write_text("outside")
+
+    assert identity_text("owner", tmp_path, "code") == "for code"
+    assert identity_text("owner", tmp_path, None) == "whole"
+    # An unlisted kind is the whole persona, never a folder name.
+    assert identity_text("owner", tmp_path, "../secret.md") == "whole"
+    assert identity_text("owner", tmp_path, "poetry") == "whole"
