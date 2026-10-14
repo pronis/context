@@ -197,3 +197,27 @@ def test_a_category_cannot_leave_the_pages_directory(field, shared):
     page = field.write("Nothing escapes.", provenance="tool_observed",
                        metadata={"category": "../../etc/.hidden"})
     assert page.path.parent == shared / "pages" / "etc" / "hidden"
+
+
+def test_a_checkout_that_may_not_push_keeps_its_pages_committed_here(tmp_path):
+    """a friend's box reads the shared pages but its Forgejo account may not write them:
+    `hai.push false` keeps each page committed locally and tries no push."""
+    remote = tmp_path / "remote.git"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(remote))
+    checkout = tmp_path / "checkout"
+    _git(tmp_path, "clone", "-q", str(remote), str(checkout))
+    _git(checkout, "-c", "user.name=t", "-c", "user.email=t",
+         "commit", "-q", "--allow-empty", "-m", "root")
+    _git(checkout, "push", "-q", "origin", "main")
+    _git(checkout, "config", "user.name", "t")
+    _git(checkout, "config", "user.email", "t")
+    _git(checkout, "config", "hai.push", "false")
+    mf = memoryfield.MemoryField(tmp_path / "local", embed, shared_root=checkout)
+    try:
+        page = mf.write("Kept on this box.", provenance="tool_observed")
+        assert f"pages/{page.page_id}.md" in _git(checkout, "ls-tree", "-r", "--name-only", "HEAD")
+        assert f"pages/{page.page_id}.md" not in _git(remote, "ls-tree", "-r", "--name-only",
+                                                        "main")
+        assert _git(checkout, "status", "--porcelain") == ""
+    finally:
+        mf.close()

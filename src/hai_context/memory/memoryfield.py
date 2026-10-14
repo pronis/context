@@ -564,13 +564,19 @@ class MemoryField:
         whatever state is left, `git_sync` reports rather than pulls over.
         """
         repo = str(self.shared_root)
-        steps = (
+        steps = [
             ["add", "-A", "--", str(path)],
             ["commit", "-q", "-m", message, "--", str(path)],
             ["pull", "-q", "--rebase"],
-            ["push", "-q"],
-        )
+        ]
         try:
+            # A box whose account may read the shared pages but not write them says
+            # so with `git config hai.push false` (git_sync honours the same setting):
+            # its pages stay committed here, and no push the server refuses is tried.
+            opted = subprocess.run(["git", "-C", repo, "config", "--bool", "--get",
+                                    "hai.push"], capture_output=True, text=True, timeout=30)
+            if opted.stdout.strip() != "false":
+                steps.append(["push", "-q"])
             for step in steps:
                 subprocess.run(["git", "-C", repo, *step], check=True, capture_output=True,
                                timeout=30)
