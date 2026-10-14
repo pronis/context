@@ -59,8 +59,13 @@ this same interpreter would just replay the first attempt's cached result.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import subprocess
 import sys
+import threading
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -141,7 +146,40 @@ except Exception as exc:
 """
 
 
-def _run_harness(tmp_path: Path) -> subprocess.CompletedProcess[str]:
+class _Embeddings(BaseHTTPRequestHandler):
+    """llama-server's `POST /v1/embeddings`, in the shape `llamacpp_embedder` reads:
+    a small vector per input, made from its words, so retrieval still ranks."""
+
+    def do_POST(self) -> None:  # noqa: N802 - the stdlib's name
+        texts = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["input"]
+        rows = []
+        for index, text in enumerate(texts):
+            vector = [0.0] * 32
+            for word in text.lower().split():
+                vector[hashlib.sha256(word.encode()).digest()[0] % 32] += 1.0
+            rows.append({"index": index, "embedding": vector, "object": "embedding"})
+        body = json.dumps({"object": "list", "data": rows}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_args) -> None:
+        pass
+
+
+@pytest.fixture
+def embedder() -> Iterator[str]:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Embeddings)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+
+
+def _run_harness(tmp_path: Path, embed_url: str) -> subprocess.CompletedProcess[str]:
     import os
 
     stub_server = tmp_path / "stub_anneal_server.py"
@@ -150,13 +188,12 @@ def _run_harness(tmp_path: Path) -> subprocess.CompletedProcess[str]:
         **os.environ,
         "HAI_ANNEAL_MCP_COMMAND": f"{sys.executable} {stub_server}",
         "HAI_MEMORYFIELD_ROOT": str(tmp_path / "field"),
-        # This test proves the plugin wiring, not which embedder backend
-        # works — that is test_memory_integration*.py's job, each skipped
-        # cleanly when its own backend is not reachable. Pinned to ollama
-        # (D.42 made llamacpp the default) because Ollama is what is already
-        # running on the box this was written against; a box with neither
-        # reachable fails this the same way it always could.
-        "HAI_MEMORYFIELD_EMBED_BACKEND": "ollama",
+        # This test proves the plugin wiring, not an embedder: a stub answers in
+        # the default backend's shape (llamacpp, D.42), so the result no longer
+        # depends on which embedder a box happens to run. It used to pin Ollama,
+        # and failed on every box without it.
+        "HAI_MEMORYFIELD_EMBED_BACKEND": "llamacpp",
+        "HAI_LLAMACPP_EMBED_URL": embed_url,
     }
     return subprocess.run(
         [sys.executable, "-c", _HARNESS, str(EVOLVEJARVIS_SRC), str(HAI_CONTEXT_SRC)],
@@ -167,8 +204,10 @@ def _run_harness(tmp_path: Path) -> subprocess.CompletedProcess[str]:
     )
 
 
-def test_naming_the_plugin_module_lands_both_registry_keys_and_they_work(tmp_path):
-    result = _run_harness(tmp_path)
+def test_naming_the_plugin_module_lands_both_registry_keys_and_they_work(
+    tmp_path, embedder
+):
+    result = _run_harness(tmp_path, embedder)
 
     assert result.returncode == 0, result.stderr
     assert "WARNINGS []" in result.stdout
