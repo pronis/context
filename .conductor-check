@@ -3,6 +3,9 @@
 # Sidecar convention (nexus docs/week/RULES.md): pyproject.toml + committed
 # uv.lock, .venv ignored, tests under tests/. Grows with the repo.
 set -eu
+# Re-run at the lowest CPU and IO priority: a gate drives several cores of
+# headless browser, and the owner's window must never queue behind it.
+[ "${GATE_NICED:-}" ] || GATE_NICED=1 exec nice -n 19 ionice -c 2 -n 7 /bin/sh "$0" "$@"
 unset DISPLAY WAYLAND_DISPLAY
 cd "$(dirname "$0")"
 UV="$HOME/.local/bin/uv"
