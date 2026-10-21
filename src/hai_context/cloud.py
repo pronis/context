@@ -36,6 +36,9 @@ DEFAULT_PER_DAY_USD = 5.0
 DEFAULT_PER_TASK_USD = 1.0
 # The real ceiling for now; day/task are throttles under it.
 DEFAULT_PER_MONTH_USD = 50.0
+#: Seconds a cloud read may sit silent before the call fails (a stream's gap between chunks,
+#: not its whole length); `HAI_CLOUD_TIMEOUT_S` overrides. The shared client has none.
+DEFAULT_TIMEOUT_S = 120.0
 #: Where the owner's own caps are published, as `{"per_task_usd": …,
 #: "per_day_usd": …, "per_month_usd": …}`. He sets them on the trust dial (one
 #: preset per level, each number editable), hai-surface writes this file, and
@@ -150,6 +153,7 @@ class CloudConfig:
     per_day_usd: float = DEFAULT_PER_DAY_USD
     per_task_usd: float = DEFAULT_PER_TASK_USD
     per_month_usd: float = DEFAULT_PER_MONTH_USD
+    timeout_s: float = DEFAULT_TIMEOUT_S
     privacy: Privacy = Privacy()
 
     @property
@@ -200,6 +204,7 @@ class CloudConfig:
             per_day_usd=float(env.get("HAI_CLOUD_DAY_USD", DEFAULT_PER_DAY_USD)),
             per_task_usd=float(env.get("HAI_CLOUD_TASK_USD", DEFAULT_PER_TASK_USD)),
             per_month_usd=float(env.get("HAI_CLOUD_MONTH_USD", DEFAULT_PER_MONTH_USD)),
+            timeout_s=float(env.get("HAI_CLOUD_TIMEOUT_S", DEFAULT_TIMEOUT_S)),
             privacy=Privacy.from_env(env),
         )
 
@@ -242,6 +247,9 @@ class CloudUpstream:
         self._client = client
         self._config = config
 
+    def _timeout(self) -> httpx.Timeout:
+        return httpx.Timeout(self._config.timeout_s, connect=10.0)
+
     def headers(self) -> dict[str, str]:
         return {
             "authorization": f"Bearer {self._config.api_key}",
@@ -254,6 +262,7 @@ class CloudUpstream:
         return await self._client.post(
             f"{self._config.base_url}/chat/completions",
             headers=self.headers(),
+            timeout=self._timeout(),
             json={
                 "model": route.model,
                 "messages": messages,
@@ -281,6 +290,7 @@ class CloudUpstream:
             "POST",
             f"{self._config.base_url}/chat/completions",
             headers=self.headers(),
+            timeout=self._timeout(),
             json=body,
         )
 

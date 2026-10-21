@@ -18,6 +18,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from hai_context.app import create_app
 from hai_context.cloud import (
     DEFAULT_ROUTES,
     RESERVED_COMPLETION_TOKENS,
@@ -518,3 +519,20 @@ async def test_an_escalation_asks_for_no_more_completion_than_it_reserved(client
 
     (sent,) = upstream.cloud_bodies()
     assert sent["max_tokens"] == RESERVED_COMPLETION_TOKENS == 1024
+
+
+async def test_an_escalation_has_a_read_timeout_the_owner_can_set(config, upstream):
+    """The shared client waits forever on a read; a hung cloud answer held the call and its
+    reservation open for good. Default 120 s, `HAI_CLOUD_TIMEOUT_S` sets it."""
+    assert CloudConfig.from_env({}).timeout_s == 120.0
+    assert CloudConfig.from_env({"HAI_CLOUD_TIMEOUT_S": "7"}).timeout_s == 7.0
+    app = create_app(
+        replace(config, cloud=replace(config.cloud, timeout_s=7.0)),
+        httpx.AsyncClient(transport=upstream),
+    )
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://ctx") as client:
+        await escalated(client)
+
+    (request,) = upstream.cloud_requests
+    assert request.extensions["timeout"]["read"] == 7.0

@@ -238,3 +238,10 @@ async def test_a_stream_cut_before_its_usage_chunk_is_recorded_at_an_estimate(
     # "half an" is 7 characters: two tokens by the proxy's own estimate.
     assert row["completion_tokens"] == 2
     assert (row["cost_usd"], row["cost_source"]) == (PASSTHROUGH_RESERVE_USD, ESTIMATE)
+
+
+async def test_a_pass_through_call_has_a_read_timeout(client, upstream):
+    await coded(client, {**BODY, "stream": True})
+
+    (request,) = upstream.cloud_requests
+    assert request.extensions["timeout"]["read"] == 120.0
