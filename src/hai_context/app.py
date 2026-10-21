@@ -61,6 +61,7 @@ from hai_context.ledger import (
     Caps,
     CloudCall,
     Ledger,
+    local_today,
 )
 from hai_context.policy import HISTORY, RETRIEVED
 from hai_context.refine import CloudRefiner, Refiner
@@ -590,7 +591,7 @@ def create_app(
         start, end = local_day_bounds()
         return JSONResponse(
             {
-                "day": datetime.now().astimezone().date().isoformat(),
+                "day": local_today().isoformat(),
                 "since": start,
                 "until": end,
                 "tokens_spent": store.tokens_spent(start=start, end=end),

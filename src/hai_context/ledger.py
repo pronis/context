@@ -41,7 +41,7 @@ import json
 import sqlite3
 import threading
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 SENT = "sent"
@@ -109,6 +109,13 @@ UNREPORTED = "unreported"
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+def local_today() -> date:
+    """The owner's day, in the machine's own timezone: the cap day here and the token
+    meter's day (`app.tokens_spent`) are this one definition, so the caps do not reset at
+    01:00 or 02:00 while the meter resets at midnight."""
+    return _now().astimezone().date()
 
 
 # The fixed, documented field order the row hash is computed over. Changing this order
@@ -219,7 +226,7 @@ class Ledger:
         now = _now()
         values = (
             now.isoformat(),
-            now.date().isoformat(),
+            local_today().isoformat(),
             call.session_key,
             call.task,
             call.purpose,
@@ -362,10 +369,10 @@ class Ledger:
         ]
 
     def spent_today(self) -> float:
-        return self._sum("day = ?", (_now().date().isoformat(),))
+        return self._sum("day = ?", (local_today().isoformat(),))
 
     def spent_this_month(self) -> float:
-        return self._sum("day LIKE ?", (_now().strftime("%Y-%m") + "-%",))
+        return self._sum("day LIKE ?", (local_today().strftime("%Y-%m") + "-%",))
 
     def spent_on_task(self, task: str) -> float:
         return self._sum("task = ?", (task,))
@@ -434,4 +441,5 @@ __all__ = [
     "ChainStatus",
     "CloudCall",
     "Ledger",
+    "local_today",
 ]

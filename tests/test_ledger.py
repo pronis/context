@@ -6,10 +6,14 @@ and recording."""
 from __future__ import annotations
 
 import sqlite3
+import time
+from datetime import UTC, datetime
 
 import pytest
 
+from hai_context import ledger as ledger_module
 from hai_context.ledger import SENT, CloudCall, Ledger
+from tests.conftest import TOKEN
 
 
 def _call(task: str = "t1", cost_usd: float = 0.01) -> CloudCall:
@@ -147,3 +151,29 @@ def test_pre_existing_database_opens_and_reports_unchained(tmp_path):
     assert status_after.truncated is False
     assert ledger.entries(limit=1)[0]["id"] == new_id
     ledger.close()
+
+
+@pytest.fixture
+def half_past_midnight_in_brussels(monkeypatch):
+    """22:30 UTC on 21 Oct is 00:30 on the 22nd in CEST, the hour the UTC and local days
+    disagree. A POSIX zone string, so it needs no tz database on the box."""
+    monkeypatch.setenv("TZ", "CET-1CEST,M3.5.0,M10.5.0/3")
+    time.tzset()
+    monkeypatch.setattr(ledger_module, "_now", lambda: datetime(2026, 10, 21, 22, 30, tzinfo=UTC))
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+async def test_the_cap_day_is_the_local_day_the_token_meter_reports(
+    half_past_midnight_in_brussels, client, app
+):
+    ledger = app.state.ledger
+    ledger.record(_call(cost_usd=1.25))
+
+    (row,) = ledger.entries()
+    assert row["day"] == "2026-10-22"
+    assert ledger.spent_today() == 1.25
+    assert ledger.spent_this_month() == 1.25
+    meter = await client.get("/v1/tokens/spent", headers={"authorization": f"Bearer {TOKEN}"})
+    assert meter.json()["day"] == row["day"]
