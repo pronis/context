@@ -188,7 +188,8 @@ async def refine_outgoing_prompt(
             **fields,
         )
 
-    stop = ledger.over_cap(caps, task, route.cost(prompt_tokens, RESERVED_COMPLETION_TOKENS))
+    reserved = route.cost(prompt_tokens, RESERVED_COMPLETION_TOKENS)
+    stop = ledger.over_cap(caps, task, reserved, hold=True)
     if stop is not None:
         ledger.record(entry(BLOCKED, prompt_tokens=prompt_tokens, detail=stop))
         return False
@@ -244,6 +245,7 @@ async def refine_outgoing_prompt(
         ledger.record(
             entry(FAILED, prompt_tokens=prompt_tokens, detail=f"{type(exc).__name__}: {exc}")
         )
+        ledger.release(task, reserved)
         resolve(None)
         return False
     ledger.record(
@@ -254,6 +256,7 @@ async def refine_outgoing_prompt(
             cost_source=ESTIMATE,
         )
     )
+    ledger.release(task, reserved)
     resolve(None)
     message["content"] = refined
     return True
@@ -671,104 +674,106 @@ def create_app(
                 **fields,
             )
 
-        stop = ledger.over_cap(
-            caps_now(), task, route.cost(prompt_tokens, RESERVED_COMPLETION_TOKENS)
-        )
+        reserve = route.cost(prompt_tokens, RESERVED_COMPLETION_TOKENS)
+        stop = ledger.over_cap(caps_now(), task, reserve, hold=True)
         if stop is not None:
             ledger.record(entry(BLOCKED, prompt_tokens=prompt_tokens, detail=stop))
             return _error(402, stop, "budget_exhausted")
 
-        # Announced before it leaves, never after: the descriptor names the destination
-        # (pinned in the table, so it is knowable in advance), what kinds of data are in the
-        # assembled body, why R4 sent it, and how bad it would be. The model that actually
-        # answers is compared with this promise below.
-        descriptor = describe(
-            service=config.cloud.service,
-            model_requested=route.model,
-            auto=route.purpose == AUTO,
-            turns=turns,
-            reason=reason,
-        )
-        event_id = ledger.record_egress(
-            session_key=key, task=task, purpose=purpose, descriptor=descriptor
-        )
-        events.publish(
-            "egress",
-            {
-                "id": event_id,
-                "session": key,
-                "task": task,
-                "purpose": purpose,
-                **descriptor.asdict(),
-            },
-        )
-
-        def resolve(model_answered: str | None, status: int | None) -> None:
-            verdict = ledger.resolve_egress(event_id, model_answered)
+        try:
+            # Announced before it leaves, never after: the descriptor names the destination
+            # (pinned in the table, so it is knowable in advance), what kinds of data are in the
+            # assembled body, why R4 sent it, and how bad it would be. The model that actually
+            # answers is compared with this promise below.
+            descriptor = describe(
+                service=config.cloud.service,
+                model_requested=route.model,
+                auto=route.purpose == AUTO,
+                turns=turns,
+                reason=reason,
+            )
+            event_id = ledger.record_egress(
+                session_key=key, task=task, purpose=purpose, descriptor=descriptor
+            )
             events.publish(
-                "egress_result",
+                "egress",
                 {
                     "id": event_id,
-                    "model_requested": descriptor.model_requested,
-                    "model_answered": model_answered,
-                    "model_match": verdict,
-                    "status": status,
+                    "session": key,
+                    "task": task,
+                    "purpose": purpose,
+                    **descriptor.asdict(),
                 },
             )
 
-        # The transcript row for this hop is what actually crossed the boundary — the
-        # assembled, redacted body, not the caller's own (that is verbatim on the scroll).
-        sent = json.dumps({"model": route.model, "messages": messages}).encode()
-        exchange_id = store.begin(
-            method="POST",
-            path=request.url.path,
-            upstream=f"{config.cloud.base_url}/chat/completions#{route.model}",
-            headers=redact(cloud.headers()),
-            body=sent,
-        )
-        try:
-            response = await cloud.complete(route, messages)
-        except httpx.HTTPError as exc:
-            detail = f"{type(exc).__name__}: {exc}"
-            store.finish(exchange_id, status=None, error=detail)
-            ledger.record(entry(FAILED, prompt_tokens=prompt_tokens, detail=detail))
-            resolve(None, None)
-            return _error(502, f"cloud upstream unreachable: {exc}", "upstream_error")
+            def resolve(model_answered: str | None, status: int | None) -> None:
+                verdict = ledger.resolve_egress(event_id, model_answered)
+                events.publish(
+                    "egress_result",
+                    {
+                        "id": event_id,
+                        "model_requested": descriptor.model_requested,
+                        "model_answered": model_answered,
+                        "model_match": verdict,
+                        "status": status,
+                    },
+                )
 
-        store.finish(
-            exchange_id,
-            status=response.status_code,
-            headers=dict(response.headers),
-            body=response.content,
-        )
-        try:
-            payload = response.json()
-        except ValueError:
-            payload = {"error": {"message": "cloud upstream returned no JSON"}}
-        # What answered, against what we announced: `auto` is exactly the case where these
-        # can differ, which is why the descriptor said so before sending.
-        answered = payload.get("model") if isinstance(payload, dict) else None
-        resolve(answered if isinstance(answered, str) else None, response.status_code)
-        used_in, used_out, reported = usage_of(payload)
-        ledger.record(
-            entry(
-                SENT if response.status_code == 200 else FAILED,
-                prompt_tokens=used_in or prompt_tokens,
-                completion_tokens=used_out,
-                cost_usd=(
-                    reported
-                    if reported is not None
-                    else route.cost(used_in or prompt_tokens, used_out)
-                ),
-                cost_source=UPSTREAM if reported is not None else ESTIMATE,
-                detail=None if response.status_code == 200 else response.text[:500],
+            # The transcript row for this hop is what actually crossed the boundary — the
+            # assembled, redacted body, not the caller's own (that is verbatim on the scroll).
+            sent = json.dumps({"model": route.model, "messages": messages}).encode()
+            exchange_id = store.begin(
+                method="POST",
+                path=request.url.path,
+                upstream=f"{config.cloud.base_url}/chat/completions#{route.model}",
+                headers=redact(cloud.headers()),
+                body=sent,
             )
-        )
-        if response.status_code == 200:
-            reply = assistant_reply(response.content, response.headers.get("content-type", ""))
-            if reply:
-                await record(key, "assistant", reply, model=route.model)
-        return JSONResponse(payload, status_code=response.status_code)
+            try:
+                response = await cloud.complete(route, messages)
+            except httpx.HTTPError as exc:
+                detail = f"{type(exc).__name__}: {exc}"
+                store.finish(exchange_id, status=None, error=detail)
+                ledger.record(entry(FAILED, prompt_tokens=prompt_tokens, detail=detail))
+                resolve(None, None)
+                return _error(502, f"cloud upstream unreachable: {exc}", "upstream_error")
+
+            store.finish(
+                exchange_id,
+                status=response.status_code,
+                headers=dict(response.headers),
+                body=response.content,
+            )
+            try:
+                payload = response.json()
+            except ValueError:
+                payload = {"error": {"message": "cloud upstream returned no JSON"}}
+            # What answered, against what we announced: `auto` is exactly the case where these
+            # can differ, which is why the descriptor said so before sending.
+            answered = payload.get("model") if isinstance(payload, dict) else None
+            resolve(answered if isinstance(answered, str) else None, response.status_code)
+            used_in, used_out, reported = usage_of(payload)
+            ledger.record(
+                entry(
+                    SENT if response.status_code == 200 else FAILED,
+                    prompt_tokens=used_in or prompt_tokens,
+                    completion_tokens=used_out,
+                    cost_usd=(
+                        reported
+                        if reported is not None
+                        else route.cost(used_in or prompt_tokens, used_out)
+                    ),
+                    cost_source=UPSTREAM if reported is not None else ESTIMATE,
+                    detail=None if response.status_code == 200 else response.text[:500],
+                )
+            )
+            if response.status_code == 200:
+                reply = assistant_reply(response.content, response.headers.get("content-type", ""))
+                if reply:
+                    await record(key, "assistant", reply, model=route.model)
+            return JSONResponse(payload, status_code=response.status_code)
+        finally:
+            ledger.release(task, reserve)
 
     async def cloud_passthrough(
         request: Request, payload: dict, key: str, who: str
@@ -835,117 +840,124 @@ def create_app(
                 **fields,
             )
 
-        stop = ledger.over_cap(caps_now(), task, PASSTHROUGH_RESERVE_USD)
+        stop = ledger.over_cap(caps_now(), task, PASSTHROUGH_RESERVE_USD, hold=True)
         if stop is not None:
             ledger.record(entry(BLOCKED, prompt_tokens=prompt_tokens, detail=stop))
             return _error(402, stop, "budget_exhausted")
 
-        # An agent's body is its own conversation plus whatever its tools read, which is
-        # what `describe` calls retrieved: `high`, before the `auto` bump that cannot
-        # apply here because the model is named.
-        turns = [{"section": RETRIEVED, "content": "", "provenance": LOCAL}]
-        descriptor = describe(
-            service=cloud_config.service,
-            model_requested=model,
-            auto=False,
-            turns=turns,
-            reason=reason,
-        )
-        event_id = ledger.record_egress(
-            session_key=key, task=task, purpose=PASSTHROUGH_PURPOSE, descriptor=descriptor
-        )
-        events.publish(
-            "egress",
-            {
-                "id": event_id,
-                "session": key,
-                "task": task,
-                "purpose": PASSTHROUGH_PURPOSE,
-                **descriptor.asdict(),
-            },
-        )
-
-        upstream_request = cloud.passthrough_request(payload)
-        exchange_id = store.begin(
-            method="POST",
-            path=request.url.path,
-            upstream=f"{cloud_config.base_url}/chat/completions#{model}",
-            headers=redact(cloud.headers()),
-            body=upstream_request.content,
-        )
         try:
-            response = await client.send(upstream_request, stream=True)
-        except httpx.HTTPError as exc:
-            detail = f"{type(exc).__name__}: {exc}"
-            store.finish(exchange_id, status=None, error=detail)
-            ledger.record(entry(FAILED, prompt_tokens=prompt_tokens, detail=detail))
-            ledger.resolve_egress(event_id, None)
-            return _error(502, f"cloud upstream unreachable: {exc}", "upstream_error")
+            # An agent's body is its own conversation plus whatever its tools read, which is
+            # what `describe` calls retrieved: `high`, before the `auto` bump that cannot
+            # apply here because the model is named.
+            turns = [{"section": RETRIEVED, "content": "", "provenance": LOCAL}]
+            descriptor = describe(
+                service=cloud_config.service,
+                model_requested=model,
+                auto=False,
+                turns=turns,
+                reason=reason,
+            )
+            event_id = ledger.record_egress(
+                session_key=key, task=task, purpose=PASSTHROUGH_PURPOSE, descriptor=descriptor
+            )
+            events.publish(
+                "egress",
+                {
+                    "id": event_id,
+                    "session": key,
+                    "task": task,
+                    "purpose": PASSTHROUGH_PURPOSE,
+                    **descriptor.asdict(),
+                },
+            )
 
-        response_headers = _returned_response_headers(response)
-
-        async def stream() -> AsyncIterator[bytes]:
-            chunks: list[bytes] = []
-            error: str | None = None
+            upstream_request = cloud.passthrough_request(payload)
+            exchange_id = store.begin(
+                method="POST",
+                path=request.url.path,
+                upstream=f"{cloud_config.base_url}/chat/completions#{model}",
+                headers=redact(cloud.headers()),
+                body=upstream_request.content,
+            )
             try:
-                async for chunk in response.aiter_bytes():
-                    # Decoded: `content-encoding` is hop-by-hop here, so gzip bytes would
-                    # reach the agent and the usage parse with nothing saying what they are.
-                    chunks.append(chunk)
-                    yield chunk
+                response = await client.send(upstream_request, stream=True)
             except httpx.HTTPError as exc:
-                error = f"{type(exc).__name__}: {exc}"
-                raise
-            finally:
-                await response.aclose()
-                answer = b"".join(chunks)
-                store.finish(
-                    exchange_id,
-                    status=response.status_code,
-                    headers=response_headers,
-                    body=answer,
-                    error=error,
-                )
-                # The row and the descriptor's verdict are written from the finished
-                # answer, so a stream the caller abandoned still ends in a measurement.
-                seen = usage_of_answer(answer, response_headers.get("content-type", ""))
-                used_in, used_out, reported = usage_of(seen)
-                ledger.record(
-                    entry(
-                        SENT if response.status_code == 200 and not error else FAILED,
-                        prompt_tokens=used_in or prompt_tokens,
-                        completion_tokens=used_out,
-                        cost_usd=reported if reported is not None else 0.0,
-                        cost_source=UPSTREAM if reported is not None else ESTIMATE,
-                        detail=error
-                        or (
-                            None
-                            if response.status_code == 200
-                            else answer.decode("utf-8", "replace")[:500]
-                        ),
-                    )
-                )
-                answered = seen.get("model")
-                verdict = ledger.resolve_egress(
-                    event_id, answered if isinstance(answered, str) else None
-                )
-                events.publish(
-                    "egress_result",
-                    {
-                        "id": event_id,
-                        "model_requested": model,
-                        "model_answered": answered,
-                        "model_match": verdict,
-                        "status": response.status_code,
-                    },
-                )
+                detail = f"{type(exc).__name__}: {exc}"
+                store.finish(exchange_id, status=None, error=detail)
+                ledger.record(entry(FAILED, prompt_tokens=prompt_tokens, detail=detail))
+                ledger.release(task, PASSTHROUGH_RESERVE_USD)
+                ledger.resolve_egress(event_id, None)
+                return _error(502, f"cloud upstream unreachable: {exc}", "upstream_error")
 
-        return StreamingResponse(
-            stream(),
-            status_code=response.status_code,
-            headers=response_headers,
-            media_type=response.headers.get("content-type"),
-        )
+            response_headers = _returned_response_headers(response)
+
+            async def stream() -> AsyncIterator[bytes]:
+                chunks: list[bytes] = []
+                error: str | None = None
+                try:
+                    async for chunk in response.aiter_bytes():
+                        # Decoded: `content-encoding` is hop-by-hop here, so gzip bytes would
+                        # reach the agent and the usage parse with nothing saying what they are.
+                        chunks.append(chunk)
+                        yield chunk
+                except httpx.HTTPError as exc:
+                    error = f"{type(exc).__name__}: {exc}"
+                    raise
+                finally:
+                    await response.aclose()
+                    # No await from here to the row below, so no other call sees the gap.
+                    ledger.release(task, PASSTHROUGH_RESERVE_USD)
+                    answer = b"".join(chunks)
+                    store.finish(
+                        exchange_id,
+                        status=response.status_code,
+                        headers=response_headers,
+                        body=answer,
+                        error=error,
+                    )
+                    # The row and the descriptor's verdict are written from the finished
+                    # answer, so a stream the caller abandoned still ends in a measurement.
+                    seen = usage_of_answer(answer, response_headers.get("content-type", ""))
+                    used_in, used_out, reported = usage_of(seen)
+                    ledger.record(
+                        entry(
+                            SENT if response.status_code == 200 and not error else FAILED,
+                            prompt_tokens=used_in or prompt_tokens,
+                            completion_tokens=used_out,
+                            cost_usd=reported if reported is not None else 0.0,
+                            cost_source=UPSTREAM if reported is not None else ESTIMATE,
+                            detail=error
+                            or (
+                                None
+                                if response.status_code == 200
+                                else answer.decode("utf-8", "replace")[:500]
+                            ),
+                        )
+                    )
+                    answered = seen.get("model")
+                    verdict = ledger.resolve_egress(
+                        event_id, answered if isinstance(answered, str) else None
+                    )
+                    events.publish(
+                        "egress_result",
+                        {
+                            "id": event_id,
+                            "model_requested": model,
+                            "model_answered": answered,
+                            "model_match": verdict,
+                            "status": response.status_code,
+                        },
+                    )
+
+            return StreamingResponse(
+                stream(),
+                status_code=response.status_code,
+                headers=response_headers,
+                media_type=response.headers.get("content-type"),
+            )
+        except BaseException:
+            ledger.release(task, PASSTHROUGH_RESERVE_USD)
+            raise
 
     async def proxy(request: Request) -> StreamingResponse | JSONResponse:
         body = await request.body()

@@ -3,6 +3,7 @@ call, so the fake upstream is an httpx transport in this very process (hai-os RU
 
 from __future__ import annotations
 
+import asyncio
 import gzip
 import json
 from collections.abc import AsyncIterator
@@ -63,6 +64,8 @@ class FakeUpstream(httpx.AsyncBaseTransport):
         self.cloud_stream: bytes | None = None
         # OpenRouter gzips a whole answer; True makes this fake do the same.
         self.cloud_gzip = False
+        # Seconds a cloud answer takes, so concurrent calls are all in flight together.
+        self.cloud_delay = 0.0
         self.cloud_usage: dict | None = {
             "prompt_tokens": 120,
             "completion_tokens": 30,
@@ -76,6 +79,8 @@ class FakeUpstream(httpx.AsyncBaseTransport):
         request.read()
         if request.url.host == "openrouter.ai":
             self.cloud_requests.append(request)
+            if self.cloud_delay:
+                await asyncio.sleep(self.cloud_delay)
             if self.cloud_error is not None:
                 raise self.cloud_error
             if self.cloud_stream is not None:

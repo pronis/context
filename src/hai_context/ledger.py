@@ -39,6 +39,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -195,6 +196,11 @@ class Ledger:
         self._db.executescript(SCHEMA)
         self._migrate_row_hash_columns()
         self._db.commit()
+        # Calls that have been cleared to leave and have no row yet, at what each reserved.
+        # `over_cap` counts them, so a call near the cap is judged against what is already
+        # in flight and not only against what has settled.
+        self._held: list[tuple[str, float]] = []
+        self._held_lock = threading.Lock()
 
     def _migrate_row_hash_columns(self) -> None:
         """A database created before the hash chain existed has `cloud_calls` without
@@ -370,25 +376,42 @@ class Ledger:
         ).fetchone()
         return float(row["c"])
 
-    def over_cap(self, caps: Caps, task: str, estimate: float) -> str | None:
+    def over_cap(
+        self, caps: Caps, task: str, estimate: float, *, hold: bool = False
+    ) -> str | None:
         """The hard stop: the sentence to refuse with, or None to let the call leave.
 
         Charged against what this call would cost at the table's prices — a call is refused
-        before it is sent, never merely noticed once the money is gone.
+        before it is sent, never merely noticed once the money is gone. Calls still in flight
+        count at their reservation. `hold=True` reserves `estimate` in the same step as the
+        check, so ten calls started together cannot each see an empty ledger; the caller
+        gives it back with `release` once the call's row is written or the send failed.
         """
-        day = self.spent_today()
+        with self._held_lock:
+            stop = self._stop(caps, task, estimate)
+            if stop is None and hold:
+                self._held.append((task, estimate))
+            return stop
+
+    def release(self, task: str, estimate: float) -> None:
+        with self._held_lock:
+            self._held.remove((task, estimate))
+
+    def _stop(self, caps: Caps, task: str, estimate: float) -> str | None:
+        held = sum(amount for _, amount in self._held)
+        day = self.spent_today() + held
         if day + estimate > caps.per_day_usd:
             return (
                 f"daily cloud budget exhausted: ${day:.4f} spent today, this call is worth"
                 f" ${estimate:.4f}, cap is ${caps.per_day_usd:.2f}"
             )
-        month = self.spent_this_month()
+        month = self.spent_this_month() + held
         if month + estimate > caps.per_month_usd:
             return (
                 f"monthly cloud budget exhausted: ${month:.4f} spent this month, this call is"
                 f" worth ${estimate:.4f}, cap is ${caps.per_month_usd:.2f}"
             )
-        on_task = self.spent_on_task(task)
+        on_task = self.spent_on_task(task) + sum(a for t, a in self._held if t == task)
         if on_task + estimate > caps.per_task_usd:
             return (
                 f"task cloud budget exhausted for {task!r}: ${on_task:.4f} spent, this call is"

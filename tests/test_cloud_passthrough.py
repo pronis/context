@@ -12,6 +12,7 @@ Fake key, fake upstream, this process (`conftest.FakeUpstream`) — no network, 
 
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import replace
 
@@ -20,7 +21,7 @@ import pytest
 
 from hai_context.app import create_app
 from hai_context.cloud import PASSTHROUGH_MODELS, PASSTHROUGH_RESERVE_USD
-from hai_context.ledger import BLOCKED, SENT, UPSTREAM
+from hai_context.ledger import BLOCKED, SENT, UPSTREAM, Caps
 from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"
@@ -198,3 +199,23 @@ async def test_a_gzipped_answer_reaches_the_agent_decoded_and_is_ledgered(client
     assert response.json()["choices"][0]["message"]["content"] == "escalated answer"
     (row,) = app.state.ledger.entries()
     assert (row["cost_usd"], row["cost_source"]) == (0.0021, UPSTREAM)
+
+
+async def test_concurrent_calls_near_the_cap_are_judged_against_what_is_in_flight(
+    config, upstream, caps_file
+):
+    """The caps judged settled rows only and the row is written after the answer, so ten
+    calls started together all saw an empty ledger and all left. A call in flight counts
+    at its reservation: $0.22 holds four of the $0.05 reservations and refuses six."""
+    upstream.cloud_delay = 0.05
+    caps_file.write_text(json.dumps({"per_day_usd": 0.22}))
+    app = create_app(config, httpx.AsyncClient(transport=upstream))
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://ctx") as client:
+        responses = await asyncio.gather(*(coded(client) for _ in range(10)))
+
+    assert sorted(r.status_code for r in responses) == [200] * 4 + [402] * 6
+    assert len(upstream.cloud_requests) == 4
+    # Settled, the reservations are gone: only the four real rows count.
+    assert app.state.ledger.spent_today() == pytest.approx(4 * 0.0123)
+    assert app.state.ledger.over_cap(Caps(0.22, 1.0, 5.0), "t", PASSTHROUGH_RESERVE_USD) is None

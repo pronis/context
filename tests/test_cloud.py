@@ -7,6 +7,7 @@ process — no network, no credential.
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import logging
@@ -484,3 +485,22 @@ def test_the_readme_table_matches_default_routes_so_the_two_cannot_drift():
 
     missing = [route.model for route in DEFAULT_ROUTES if route.model not in readme]
     assert missing == []
+
+
+@pytest.mark.parametrize("cloud", [CloudConfig(api_key=CLOUD_KEY, per_day_usd=0.001)])
+async def test_concurrent_escalations_near_the_cap_are_judged_against_what_is_in_flight(
+    client, upstream, app
+):
+    """Ten escalations started together, each reserving ~$0.00029 of a $0.001 day: three
+    fit. Judged on settled rows alone all ten saw an empty ledger and left."""
+    upstream.cloud_delay = 0.05
+
+    responses = await asyncio.gather(
+        *(
+            escalated(client, {**ESCALATE, "x-hai-escalate": "cheap", "x-hai-session": f"s{i}"})
+            for i in range(10)
+        )
+    )
+
+    assert sorted(r.status_code for r in responses) == [200] * 3 + [402] * 7
+    assert len(upstream.cloud_requests) == 3
