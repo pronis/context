@@ -32,6 +32,7 @@ from .memoryfield import (
     ExternalWriteRefused,
     MemoryField,
     Provenance,
+    _category,
     field_from_env,
 )
 
@@ -219,7 +220,8 @@ def write_page(field: MemoryField, args: dict[str, Any]) -> tuple[Any, str]:
 
 def _write(field: MemoryField, args: dict[str, Any]) -> str:
     """An agent's write: every one shows in the owner's evening review (D.83)."""
-    if (str(args.get("category", "")).startswith("code/")
+    # The writer's own normaliser, so `Code/x` and `./code/x` meet the gate as `code/x`.
+    if (f"{_category(args.get('category'))}/".startswith("code/")
             and args.get("provenance") not in REFUSED_PROVENANCE):
         # Validate now so a bad call fails for the agent, not at the owner's approval.
         if not str(args.get("content", "")).strip() or not str(args.get("title", "")).strip():

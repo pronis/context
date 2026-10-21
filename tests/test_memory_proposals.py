@@ -50,6 +50,17 @@ def test_a_code_page_waits_for_approval_and_is_not_written(field, proposals_else
     assert "repo X passed" in record["diff"]
 
 
+@pytest.mark.parametrize("category", ["Code/x", "CODE/x", "./code/x", " code/x", "code//x"])
+def test_a_code_category_is_gated_however_it_is_spelled(field, proposals_elsewhere, category):
+    out = mcp_server.call_tool(field, "memory_write", {
+        "content": "repo X passed", "title": "x", "category": category})
+
+    [record] = _records(proposals_elsewhere)
+    assert record["state"] == "pending"
+    assert "waits for the owner's approval" in out["content"][0]["text"]
+    assert field.page_ids() == []
+
+
 def test_an_untrusted_code_page_is_staged_not_proposed(field, proposals_elsewhere):
     out = mcp_server.call_tool(field, "memory_write", {
         "content": "x", "title": "x", "category": "code/a", "provenance": "external_untrusted"})
