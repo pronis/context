@@ -12,7 +12,7 @@ are documented in `README.md`.
 - The caps a call is judged against are `caps_now()` — the dial's `~/.config/hai/cloud-caps.json` over `config.cloud.*`, field by field, per request; a test must point `cloud.CAPS_FILE` at `tmp_path` or it reads the owner's live caps.
 - A test that isolates the token file must isolate the token store too: `TOKEN_FILE`/`--token-file` alone leaves `~/.config/hai/tokens/<principal>` answering, and the fail-closed path under test never runs.
 
-- `compact_tools` strips a tool's `parameters` only once the request's own history carries a tool call; nothing re-sends a schema, so a stripped tool's first call is made blind (`toolschemas.py`, `retry.py` forces it anyway as a last resort).
+- `compact_tools` strips a tool's `parameters` only once that tool has itself been called in the request's own history (D.37, amended 2026-10-21); a sibling's call leaves it whole, and nothing re-sends a schema once stripped (`toolschemas.py`, `retry.py` forces it anyway as a last resort).
 
 - A lane that reaches a model with no agent loop gets no constitution unless it sends `x-hai-audience`.
 - llama-server runs with `LLAMA_ARG_REASONING=off` (D.22 stopgap): with thinking on, Nemotron can return `content` `""` with the answer in `reasoning_content`, so a lane that needs bare JSON still sends `"chat_template_kwargs": {"enable_thinking": false}` itself.

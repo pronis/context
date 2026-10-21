@@ -1,9 +1,9 @@
 """Progressive tool schema loading (B2): tools group into skills by name — the part
 before the first "__" (MCP-style, e.g. `git__commit`), or the whole name when there is
-none. A skill already used somewhere in this request's own history, or one the latest
-user turn plainly names, is sent in full; every other skill's tools keep only a name and
-the first line of their description — no parameters — until the model actually calls
-one, which is how full schemas come back for the rest of the session.
+none. A tool keeps its full schema until it has itself been called in this request's own
+history; then it keeps only a name and the first line of its description — no
+parameters — unless the latest user turn plainly names its skill. A sibling's call
+never strips it: a first `edit` after a `read` would be made blind (D.37, amended).
 
 Compaction starts only once this request's history carries a tool call of its own. A
 model that has never been handed a schema cannot call the tool it names correctly:
@@ -33,17 +33,17 @@ def _one_line(description: str) -> str:
     return description.strip().split("\n", 1)[0].strip()
 
 
-def _used_skills(messages: list[dict]) -> set[str]:
+def _called_tools(messages: list[dict]) -> set[str]:
     used: set[str] = set()
     for message in messages:
         if not isinstance(message, dict):
             continue
         if message.get("role") == "tool" and message.get("name"):
-            used.add(skill_of(message["name"]))
+            used.add(message["name"])
         for call in message.get("tool_calls") or []:
             name = (call.get("function") or {}).get("name")
             if name:
-                used.add(skill_of(name))
+                used.add(name)
     return used
 
 
@@ -62,23 +62,24 @@ def _mentioned_skills(messages: list[dict], skills: set[str]) -> set[str]:
 def compact_tools(
     tools: list[dict] | None, messages: list[dict], *, force: bool = False
 ) -> list[dict] | None:
-    """`tools` as the model should see them this turn: matched or already-used skills
-    stay whole, the rest keep only a name and the first line of their description.
+    """`tools` as the model should see them this turn: a tool already called, and not
+    named by the latest user turn, keeps only a name and the first line of its description.
 
-    `force` compacts even a request that has landed no tool call yet — `retry.py`'s
-    last resort, where the alternative to a blind call is no answer at all.
+    `force` compacts every tool, called or not, even in a request that has landed no
+    tool call yet — `retry.py`'s last resort, where the alternative to a blind call is
+    no answer at all.
     """
     if not tools:
         return tools
-    used = _used_skills(messages)
-    if not used and not force:
+    called = _called_tools(messages)
+    if not called and not force:
         return tools
     skills = {
         skill_of(t.get("function", {}).get("name", ""))
         for t in tools
         if isinstance(t, dict) and t.get("type") == "function"
     }
-    active = used | _mentioned_skills(messages, skills)
+    mentioned = _mentioned_skills(messages, skills)
     out = []
     for tool in tools:
         if not isinstance(tool, dict) or tool.get("type") != "function":
@@ -86,7 +87,9 @@ def compact_tools(
             continue
         function = tool.get("function") or {}
         name = function.get("name", "")
-        if skill_of(name) in active:
+        # A tool is compacted only once it has itself been called (D.37, amended
+        # 2026-10-21): a sibling's call must not strip a schema still to be used.
+        if skill_of(name) in mentioned or (name not in called and not force):
             out.append(tool)
             continue
         out.append(

@@ -61,12 +61,34 @@ def test_no_tools_field_is_unaffected():
     assert compact_tools([], []) == []
 
 
-def test_unmatched_and_unused_skills_compact_to_name_and_one_line():
-    messages = [*A_CALL, {"role": "user", "content": "what time is it"}]
-    out = compact_tools(TOOLS, messages)
-    for tool in out:
-        assert set(tool["function"]) == {"name", "description"}
-        assert "\n" not in tool["function"]["description"]
+def _called(name):
+    return [
+        {"role": "assistant", "content": None,
+         "tool_calls": [{"function": {"name": name, "arguments": "{}"}}]},
+        {"role": "tool", "name": name, "content": "done"},
+    ]
+
+
+def _by_name(tools):
+    return {t["function"]["name"]: t for t in tools}
+
+
+def test_a_tool_that_has_been_called_compacts_to_name_and_one_line():
+    messages = [*_called("git__commit"), {"role": "user", "content": "what time is it"}]
+    out = _by_name(compact_tools(TOOLS, messages))
+    assert out["git__commit"] == {
+        "type": "function",
+        "function": {"name": "git__commit", "description": "Commit staged changes."},
+    }
+
+
+def test_a_tool_keeps_its_schema_until_it_has_itself_been_called():
+    """D.37 amended 2026-10-21: a `read` landing must not strip `edit`, whose first call
+    would otherwise be made blind. Even a sibling of the called tool (same skill) is whole."""
+    messages = [*_called("git__commit"), {"role": "user", "content": "what time is it"}]
+    out = _by_name(compact_tools(TOOLS, messages))
+    assert out["git__status"] == TOOLS[1]
+    assert out["vault__search"] == TOOLS[2]
 
 
 def test_a_request_that_has_landed_no_tool_call_crosses_in_full():
@@ -84,46 +106,21 @@ def test_the_last_resort_compacts_a_request_that_has_called_nothing():
         assert set(tool["function"]) == {"name", "description"}
 
 
-def test_a_skill_named_in_the_latest_user_turn_stays_in_full():
-    messages = [*A_CALL, {"role": "user", "content": "please run git status for me"}]
-    out = compact_tools(TOOLS, messages)
-    by_name = {t["function"]["name"]: t for t in out}
-    assert by_name["git__commit"] == TOOLS[0]
-    assert by_name["git__status"] == TOOLS[1]
-    assert by_name["vault__search"] != TOOLS[2]  # never mentioned, never used: compacted
+def test_a_called_tool_named_in_the_latest_user_turn_stays_in_full():
+    messages = [*_called("git__commit"), *_called("vault__search"),
+                {"role": "user", "content": "please run git status for me"}]
+    out = _by_name(compact_tools(TOOLS, messages))
+    assert out["git__commit"] == TOOLS[0]
+    assert out["vault__search"] != TOOLS[2]  # called, not mentioned: compacted
 
 
 def test_only_the_latest_user_turn_is_read_for_a_match():
     messages = [
         {"role": "user", "content": "commit this for me"},
-        {
-            "role": "assistant",
-            "content": None,
-            "tool_calls": [{"function": {"name": "git__commit", "arguments": "{}"}}],
-        },
-        {"role": "tool", "name": "git__commit", "content": "committed"},
+        *_called("git__commit"),
         {"role": "user", "content": "what time is it"},
     ]
-    out = compact_tools(TOOLS, messages)
-    by_name = {t["function"]["name"]: t for t in out}
-    assert by_name["vault__search"] != TOOLS[2]
-
-
-def test_a_skill_used_earlier_expands_from_then_on_even_off_topic_now():
-    messages = [
-        {"role": "user", "content": "search my notes"},
-        {
-            "role": "assistant",
-            "content": None,
-            "tool_calls": [{"function": {"name": "vault__search", "arguments": "{}"}}],
-        },
-        {"role": "tool", "name": "vault__search", "content": "3 results"},
-        {"role": "user", "content": "what time is it"},
-    ]
-    out = compact_tools(TOOLS, messages)
-    by_name = {t["function"]["name"]: t for t in out}
-    assert by_name["vault__search"] == TOOLS[2]
-    assert by_name["git__commit"] != TOOLS[0]
+    assert _by_name(compact_tools(TOOLS, messages))["git__commit"] != TOOLS[0]
 
 
 def test_non_function_tools_pass_through_unexamined():
