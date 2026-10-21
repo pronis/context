@@ -312,3 +312,21 @@ def test_a_search_for_one_kind_previews_only_the_sections_for_it(field):
     field.write(TAGGED, metadata={"title": "tagged"})
     [hit] = _session(field, _call(1, "memory_search", query="fixer docs", kind="research"))
     assert "Cite the docs." in _text(hit) and "Run the fixer." not in _text(hit)
+
+
+def test_a_write_whose_commit_failed_says_written_not_published(tmp_path):
+    repo = tmp_path / "hai-memoryfield"
+    repo.mkdir()
+    for args in (("init", "-q", "-b", "main"), ("config", "user.name", "t"),
+                 ("config", "user.email", "t")):
+        subprocess.run(["git", "-C", str(repo), *args], check=True)
+    (repo / ".git" / "index.lock").write_text("")  # another git process holds the index
+    mf = memoryfield.MemoryField(tmp_path / "local", embed, shared_root=repo)
+    try:
+        out = mcp_server.call_tool(mf, "memory_write", {"content": "a fact", "title": "t"})
+    finally:
+        mf.close()
+    text = out["content"][0]["text"]
+    assert out["isError"] is False
+    assert text.startswith("written, not published: ")
+    assert "wrote " not in text

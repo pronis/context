@@ -23,6 +23,8 @@ injected wholesale.
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import getpass
 import hashlib
 import json
@@ -35,7 +37,7 @@ import subprocess
 import unicodedata
 from array import array
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -126,6 +128,8 @@ class Page:
     frontmatter: dict[str, Any]
     body: str
     path: Path | None = None
+    #: False when the page is on disk but its commit in the shared checkout failed.
+    published: bool = True
 
     def render(self) -> str:
         return f"---\n{_dump_frontmatter(self.frontmatter)}---\n\n{self.body.strip()}\n"
@@ -473,9 +477,12 @@ class MemoryField:
                 len(rendered.encode()),
                 PAGE_SOFT_CAP,
             )
-        page.path.write_text(rendered)
-        if shared:
-            self._commit(page.path, f"memoryfield: add {page_id}")
+        with self._publishing(shared):
+            tmp = page.path.with_name(f".{page.path.name}.tmp")
+            tmp.write_text(rendered)
+            os.replace(tmp, page.path)
+            if shared and not self._commit(page.path, f"memoryfield: add {page_id}"):
+                page = replace(page, published=False)
         self.index.add(page_id, page.path, f"{title}\n\n{content}")
         return page
 
@@ -550,7 +557,20 @@ class MemoryField:
         self.index.remove(page_id)
         return existed
 
-    def _commit(self, path: Path, message: str) -> None:
+    @contextlib.contextmanager
+    def _publishing(self, shared: bool):
+        """Serialise write + commit across threads and processes: two agents committing at
+        once collide on git's index lock or a rebase. The lock file sits beside the
+        checkout, never inside the tracked tree."""
+        if not shared:
+            yield
+            return
+        lock = self.shared_root.parent / f".{self.shared_root.name}.lock"
+        with open(lock, "a") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            yield
+
+    def _commit(self, path: Path, message: str) -> bool:
         """Commit one page file in the shared checkout and publish it (D.52).
 
         Only this file is staged and committed, so nothing else in the checkout
@@ -561,7 +581,8 @@ class MemoryField:
         conflict. Offline, the commit waits and the next write publishes it.
 
         A failure is logged, never raised: the page is already on disk, and
-        whatever state is left, `git_sync` reports rather than pulls over.
+        whatever state is left, `git_sync` reports rather than pulls over. Returns
+        whether the page was published, so the caller can say so.
         """
         repo = str(self.shared_root)
         steps = [
@@ -584,6 +605,8 @@ class MemoryField:
             stderr = getattr(exc, "stderr", b"") or b""
             log.warning("memoryfield: could not commit %s in %s: %s %s",
                         path.name, repo, exc, stderr.decode(errors="replace").strip())
+            return False
+        return True
 
     def reindex(self) -> int:
         """Rebuild the index from the pages — the recovery path when it is thrown away."""

@@ -7,6 +7,7 @@ test is the commit itself — a fake would record only its author's guess of it.
 from __future__ import annotations
 
 import subprocess
+import threading
 
 import pytest
 
@@ -111,6 +112,7 @@ def test_a_commit_that_fails_keeps_the_page_on_disk(tmp_path, shared):
         page = mf.write("A learned fact survives a failed commit.", provenance="tool_observed")
         assert page.path.exists()
         assert page.page_id in mf.index.page_ids()
+        assert page.published is False
     finally:
         mf.close()
 
@@ -152,6 +154,50 @@ def test_two_writers_on_one_remote_converge_without_a_merge(tmp_path):
         assert f"pages/{first.page_id}.md" in listed
         assert f"pages/{second.page_id}.md" in listed
         assert _git(tmp_path / "b", "status", "--porcelain") == ""
+    finally:
+        for mf in fields:
+            mf.close()
+
+
+def test_concurrent_writers_on_one_checkout_all_reach_a_commit(tmp_path):
+    """Two agents writing at once collided on git's index lock; the page stayed untracked
+    and `write()` said nothing. One lock beside the checkout serialises write + commit."""
+    remote = tmp_path / "remote.git"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(remote))
+    seed = tmp_path / "seed"
+    _git(tmp_path, "clone", "-q", str(remote), str(seed))
+    _git(seed, "-c", "user.name=t", "-c", "user.email=t",
+         "commit", "-q", "--allow-empty", "-m", "root")
+    _git(seed, "push", "-q", "origin", "main")
+    checkout = tmp_path / "checkout"
+    _git(tmp_path, "clone", "-q", str(remote), str(checkout))
+    _git(checkout, "config", "user.name", "w")
+    _git(checkout, "config", "user.email", "w")
+
+    fields = [memoryfield.MemoryField(tmp_path / f"local-{i}", embed, shared_root=checkout)
+              for i in range(2)]
+    start, pages, errors = threading.Barrier(6), [], []
+
+    def writer(i):
+        start.wait()
+        try:
+            pages.append(fields[i % 2].write(f"Fact number {i}.", provenance="tool_observed"))
+        except Exception as exc:  # noqa: BLE001 - the assertion below names it
+            errors.append(exc)
+
+    try:
+        threads = [threading.Thread(target=writer, args=(i,)) for i in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert errors == []
+        assert [p.published for p in pages] == [True] * 6
+        listed = _git(remote, "ls-tree", "--name-only", "main", "pages/")
+        for page in pages:
+            assert f"pages/{page.page_id}.md" in listed
+        assert _git(checkout, "status", "--porcelain") == ""
+        assert (tmp_path / ".checkout.lock").exists()  # beside the checkout, not in it
     finally:
         for mf in fields:
             mf.close()

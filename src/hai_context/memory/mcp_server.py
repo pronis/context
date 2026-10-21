@@ -234,7 +234,7 @@ def _write(field: MemoryField, args: dict[str, Any]) -> str:
                 f"(proposal {rec['id']})")
     page, replaced = write_page(field, args)
     rec = proposals.record(args, "applied", page.page_id)
-    text = f"wrote {page.page_id}\n{page.path}"
+    text = f"{'wrote' if page.published else 'written, not published:'} {page.page_id}\n{page.path}"
     if replaced:
         text += f"\nreplaced {replaced}"
     return f"{text}\nshown in the owner's evening review (proposal {rec['id']})"
