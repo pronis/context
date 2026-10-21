@@ -18,7 +18,12 @@ from pathlib import Path
 import httpx
 import pytest
 
-from hai_context.cloud import DEFAULT_ROUTES, CloudConfig, read_api_key
+from hai_context.cloud import (
+    DEFAULT_ROUTES,
+    RESERVED_COMPLETION_TOKENS,
+    CloudConfig,
+    read_api_key,
+)
 from hai_context.egress import CLOUD_EXCLUDED_PROVENANCE, redact_secrets
 from hai_context.ledger import BLOCKED, ESTIMATE, FAILED, SENT, UPSTREAM
 from hai_context.scroll import ScrollStore
@@ -504,3 +509,12 @@ async def test_concurrent_escalations_near_the_cap_are_judged_against_what_is_in
 
     assert sorted(r.status_code for r in responses) == [200] * 3 + [402] * 7
     assert len(upstream.cloud_requests) == 3
+
+
+async def test_an_escalation_asks_for_no_more_completion_than_it_reserved(client, upstream):
+    """The preflight prices RESERVED_COMPLETION_TOKENS of answer; a body with no limit let
+    the model run past what the cap was judged against."""
+    await escalated(client)
+
+    (sent,) = upstream.cloud_bodies()
+    assert sent["max_tokens"] == RESERVED_COMPLETION_TOKENS == 1024

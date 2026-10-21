@@ -258,6 +258,8 @@ class CloudUpstream:
                 "model": route.model,
                 "messages": messages,
                 "stream": False,
+                # What the preflight reserved against the caps, and no more.
+                "max_tokens": RESERVED_COMPLETION_TOKENS,
                 # Ask for the price the provider actually charged, so the ledger records a
                 # measurement rather than our own arithmetic.
                 "usage": {"include": True},
