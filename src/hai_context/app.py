@@ -919,12 +919,25 @@ def create_app(
                     # answer, so a stream the caller abandoned still ends in a measurement.
                     seen = usage_of_answer(answer, response_headers.get("content-type", ""))
                     used_in, used_out, reported = usage_of(seen)
+                    cost = reported if reported is not None else 0.0
+                    if reported is None and response.status_code == 200:
+                        # Cut before the usage chunk, but the provider ran it: record what
+                        # it would charge at the table's price for the tokens seen, never
+                        # less than the reservation, so the caps still see the money.
+                        used_out = used_out or estimate(
+                            assistant_reply(answer, response_headers.get("content-type", ""))
+                        )
+                        priced = cloud_config.route_for(PASSTHROUGH_PURPOSE)
+                        cost = max(
+                            PASSTHROUGH_RESERVE_USD,
+                            priced.cost(used_in or prompt_tokens, used_out) if priced else 0.0,
+                        )
                     ledger.record(
                         entry(
                             SENT if response.status_code == 200 and not error else FAILED,
                             prompt_tokens=used_in or prompt_tokens,
                             completion_tokens=used_out,
-                            cost_usd=reported if reported is not None else 0.0,
+                            cost_usd=cost,
                             cost_source=UPSTREAM if reported is not None else ESTIMATE,
                             detail=error
                             or (

@@ -21,7 +21,7 @@ import pytest
 
 from hai_context.app import create_app
 from hai_context.cloud import PASSTHROUGH_MODELS, PASSTHROUGH_RESERVE_USD
-from hai_context.ledger import BLOCKED, SENT, UPSTREAM, Caps
+from hai_context.ledger import BLOCKED, ESTIMATE, SENT, UPSTREAM, Caps
 from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"
@@ -219,3 +219,22 @@ async def test_concurrent_calls_near_the_cap_are_judged_against_what_is_in_fligh
     # Settled, the reservations are gone: only the four real rows count.
     assert app.state.ledger.spent_today() == pytest.approx(4 * 0.0123)
     assert app.state.ledger.over_cap(Caps(0.22, 1.0, 5.0), "t", PASSTHROUGH_RESERVE_USD) is None
+
+
+async def test_a_stream_cut_before_its_usage_chunk_is_recorded_at_an_estimate(
+    client, app, upstream
+):
+    """A stream that ends before the provider's usage chunk reports no cost, and recording
+    that as $0 let a whole run of cut streams spend nothing against the caps."""
+    upstream.cloud_stream = (
+        b'data: {"model":"' + MODEL.encode() + b'","choices":[{"delta":{"content":"half an"}}]}\n\n'
+    )
+
+    response = await coded(client, {**BODY, "stream": True})
+    assert response.status_code == 200
+
+    (row,) = app.state.ledger.entries()
+    assert row["status"] == SENT
+    # "half an" is 7 characters: two tokens by the proxy's own estimate.
+    assert row["completion_tokens"] == 2
+    assert (row["cost_usd"], row["cost_source"]) == (PASSTHROUGH_RESERVE_USD, ESTIMATE)
