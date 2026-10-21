@@ -125,6 +125,8 @@ PASSTHROUGH_RESERVE_USD = 0.05
 PRINCIPAL_PURPOSES: dict[str, tuple[str, ...]] = {
     "scheduler": ("wrap",),
     "research": ("reason", "cheap"),
+    # The omp agents' own token: the pass-through their cloud tiers call through.
+    "omp": (PASSTHROUGH_PURPOSE,),
 }
 
 

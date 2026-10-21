@@ -190,3 +190,21 @@ async def test_an_unknown_token_is_still_a_401_not_a_403(peers):
 
     assert response.status_code == 401
     assert response.json()["error"]["code"] == "invalid_api_key"
+
+
+async def test_the_omp_agents_spend_on_the_code_lane_and_nothing_wider(config, upstream):
+    """The agents' own token (`omp`): what a cloud coding tier calls through, and no
+    escalation for any other purpose — it is a secret the agent can read."""
+    from hai_context.cloud import PASSTHROUGH_MODELS
+
+    app = create_app(replace(config, tokens={GATEWAY: TOKEN, "omp": "omp-only-secret"}),
+                     httpx.AsyncClient(transport=upstream))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://ctx") as omp:
+        coded = await omp.post(CHAT, json={**PAYLOAD, "model": PASSTHROUGH_MODELS[0]},
+                               headers={"authorization": "Bearer omp-only-secret"})
+        escalated = await omp.post(CHAT, json=PAYLOAD, headers=escalation("omp-only-secret"))
+
+    assert coded.status_code == 200
+    assert escalated.status_code == 403
+    assert [row["purpose"] for row in app.state.ledger.entries()] == ["code"]
