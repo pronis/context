@@ -689,7 +689,11 @@ def llamacpp_embedder(
     def embed(texts: Sequence[str]) -> list[list[float]]:
         import httpx
 
-        with httpx.Client(base_url=url, timeout=timeout) as client:
+        from hai_context.config import backend_key
+
+        key = backend_key()
+        headers = {"Authorization": f"Bearer {key}"} if key else {}
+        with httpx.Client(base_url=url, timeout=timeout, headers=headers) as client:
             response = client.post("/v1/embeddings", json={"model": model, "input": list(texts)})
             response.raise_for_status()
             rows = sorted(response.json()["data"], key=lambda row: row["index"])

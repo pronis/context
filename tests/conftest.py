@@ -186,6 +186,17 @@ def memoryfield_elsewhere(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("HAI_MEMORYFIELD_SHARED_ROOT", str(tmp_path / "no-shared-memoryfield"))
 
 
+@pytest.fixture(autouse=True)
+def backend_key_file(tmp_path, monkeypatch) -> Path:
+    """No test reads, or forwards to a fake upstream, the box's real llama-server key.
+
+    Absent by default, so a forward carries no Authorization; a test writes it to opt in.
+    """
+    path = tmp_path / "credentials" / "llama"
+    monkeypatch.setenv("HAI_LLAMA_KEY_FILE", str(path))
+    return path
+
+
 @pytest.fixture
 def app(config: Config, upstream: FakeUpstream):
     return create_app(config, httpx.AsyncClient(transport=upstream))

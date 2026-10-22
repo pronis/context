@@ -292,6 +292,31 @@ def test_llamacpp_embedder_posts_v1_embeddings_and_sorts_by_index(monkeypatch):
     assert seen_requests == [{"model": "nomic-embed-text", "input": ["a", "b"]}]
 
 
+def test_llamacpp_embedder_presents_the_backend_key(monkeypatch, backend_key_file):
+    """hai-llama-embed.service asks the key llama-key.sh mints; no key minted, no header."""
+    import httpx as httpx_module
+
+    seen = []
+
+    def handler(request: httpx_module.Request) -> httpx_module.Response:
+        seen.append(request.headers.get("authorization"))
+        return httpx_module.Response(200, json={"data": [{"embedding": [1.0], "index": 0}]})
+
+    original_client = httpx_module.Client
+    mock_transport = httpx_module.MockTransport(handler)
+    def patched_client(*args, **kwargs):
+        return original_client(*args, **{**kwargs, "transport": mock_transport})
+
+    monkeypatch.setattr(httpx_module, "Client", patched_client)
+    embedder = memoryfield.llamacpp_embedder(url="http://embed.test")
+    embedder(["a"])
+    backend_key_file.parent.mkdir()
+    backend_key_file.write_text("backend-secret\n")
+    embedder(["a"])
+
+    assert seen == [None, "Bearer backend-secret"]
+
+
 def _tagged_embedder(identity: str):
     """`embed`, with the `.embedder_identity` real embedders stamp themselves —
     the attribute D.42's `_heal_stale_index` reads to notice a switched embedder.

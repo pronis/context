@@ -9,7 +9,7 @@ from dataclasses import replace
 import httpx
 import pytest
 
-from hai_context.app import BUDGET_HEADER, create_app
+from hai_context.app import BUDGET_HEADER, BackendKey, create_app
 from hai_context.tokens import estimate
 from tests.conftest import TOKEN
 
@@ -74,6 +74,34 @@ async def test_request_is_forwarded_verbatim_without_the_local_credential(client
     assert forwarded.content == body
     assert "authorization" not in forwarded.headers
     assert forwarded.headers["content-type"] == "application/json"
+
+
+async def test_the_backend_key_replaces_the_callers_credential_upstream(
+    client, upstream, backend_key_file
+):
+    # llama-server asks this key of every caller (hai-os machine/boot/llama-key.sh); the
+    # proxy presents it, never the caller's own token.
+    backend_key_file.parent.mkdir()
+    backend_key_file.write_text("backend-secret\n")
+    await client.post(
+        CHAT, content=json.dumps(PAYLOAD), headers={"authorization": f"Bearer {TOKEN}"}
+    )
+
+    (forwarded,) = upstream.requests
+    assert forwarded.headers["authorization"] == "Bearer backend-secret"
+
+
+async def test_the_backend_key_never_reaches_another_host(config, upstream, backend_key_file):
+    backend_key_file.parent.mkdir()
+    backend_key_file.write_text("backend-secret")
+    flow = BackendKey(config.upstream)
+    for url, keyed in (
+        (config.upstream + "/v1/chat/completions", True),
+        (config.upstream + "9/v1/chat/completions", False),
+        ("https://openrouter.ai/api/v1/chat/completions", False),
+    ):
+        request = next(flow.auth_flow(httpx.Request("POST", url)))
+        assert ("authorization" in request.headers) is keyed, url
 
 
 async def test_upstream_response_is_returned_unchanged(client, upstream):

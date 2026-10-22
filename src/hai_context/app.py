@@ -37,6 +37,7 @@ from hai_context.config import (
     DOUBLESHOT_OFF,
     INSTRUCTION_TIER_OFF,
     Config,
+    backend_key,
 )
 from hai_context.egress import (
     AUTO,
@@ -310,6 +311,23 @@ def _error(status: int, message: str, code: str) -> JSONResponse:
     )
 
 
+class BackendKey(httpx.Auth):
+    """Presents the local backend's key on every request to `upstream`, and on nothing else.
+
+    On the client rather than at each call site: the forward, /tokenize, /props and /slots
+    all go through it, and the cloud requests sharing the client never see the key.
+    """
+
+    def __init__(self, upstream: str) -> None:
+        self.upstream = upstream
+
+    def auth_flow(self, request: httpx.Request):
+        url = str(request.url)
+        if (url == self.upstream or url.startswith(self.upstream + "/")) and (key := backend_key()):
+            request.headers["Authorization"] = f"Bearer {key}"
+        yield request
+
+
 def _forwarded_request_headers(request: Request) -> list[tuple[str, str]]:
     # The local token authenticates the client to us and stops here; the upstream key
     # (this port fronts it) is the upstream's own business, never the caller's.
@@ -357,6 +375,7 @@ def create_app(
     juice = JuiceStash(config.db_path)
     ledger = Ledger(config.db_path)
     client = upstream_client or httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10.0))
+    client.auth = BackendKey(config.upstream)
     counter = TokenCounter(client, config.upstream)
     window_probe = WindowProbe(client, config.upstream, config.window_tokens)
     slots = SlotClient(client, config.upstream, n_parallel=config.slot_parallel)

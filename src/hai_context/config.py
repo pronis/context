@@ -22,6 +22,9 @@ DEFAULT_TOKEN_FILE = "~/.config/hai/token"
 # what makes a caller nameable; the single file above is the pre-migration shape and
 # stays readable so a box that has not re-run install.sh keeps working (see read_tokens).
 DEFAULT_TOKEN_DIR = "~/.config/hai/tokens"
+# The key the local llama-server units ask of every caller (hai-os machine/boot/llama-key.sh
+# mints it). Never under tokens/: every file there names a principal of this proxy.
+DEFAULT_BACKEND_KEY_FILE = "~/.config/hai/credentials/llama"
 DEFAULT_DB = "~/.local/share/hai/context/transcripts.sqlite3"
 # The context the upstream model serves; eviction starts at 80% of it (scroll.EVICT_AT).
 DEFAULT_WINDOW_TOKENS = 8192
@@ -149,6 +152,19 @@ def token_for(tokens: Mapping[str, str], principal: str) -> str:
     if set(tokens) == {GATEWAY}:
         return tokens[GATEWAY]
     raise ConfigError(f"no token for principal {principal!r} in the token store")
+
+
+def backend_key(env: Mapping[str, str] | None = None) -> str:
+    """The upstream llama-server's key, or "" when none is minted (a backend that asks none).
+
+    Read per call, so a key minted after this process started is picked up without a restart.
+    """
+    env = os.environ if env is None else env
+    path = Path(env.get("HAI_LLAMA_KEY_FILE", DEFAULT_BACKEND_KEY_FILE)).expanduser()
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return ""
 
 
 def read_token(path: Path) -> str:
