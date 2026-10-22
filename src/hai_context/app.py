@@ -675,7 +675,7 @@ def create_app(
                 **fields,
             )
 
-        reserve = route.cost(prompt_tokens, RESERVED_COMPLETION_TOKENS)
+        reserve = route.cost(prompt_tokens, route.max_tokens)
         stop = ledger.over_cap(caps_now(), task, reserve, hold=True)
         if stop is not None:
             ledger.record(entry(BLOCKED, prompt_tokens=prompt_tokens, detail=stop))

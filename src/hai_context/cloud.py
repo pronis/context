@@ -62,6 +62,9 @@ class CloudRoute:
     model: str
     usd_per_mtok_in: float
     usd_per_mtok_out: float
+    #: The answer's cap, reserved against the caps before the call: a purpose whose
+    #: answer is a whole document (meeting notes) needs more than a wrap does.
+    max_tokens: int = RESERVED_COMPLETION_TOKENS
 
     def cost(self, prompt_tokens: int, completion_tokens: int) -> float:
         return (
@@ -91,6 +94,10 @@ DEFAULT_ROUTES = (
     # (refused 2026-09-15). Priced at its dearest ZDR endpoint that day so a reservation
     # never undercounts; the ledger records what the provider actually charged.
     CloudRoute("wrap", "google/gemma-4-31b-it", 0.75, 1.15),
+    # Drafting meeting notes from a transcript (whisperX `scripts/meeting_inbox.py`):
+    # the local 4B model paired real quotes with invented claims (2026-10-22). Same ZDR
+    # pin and price as `wrap`; 6000 tokens because a merge writes the whole note.
+    CloudRoute("meeting", "google/gemma-4-31b-it", 0.75, 1.15, max_tokens=6000),
     # `auto` picks its model after the request has left, so nothing here can name the
     # destination in advance: it is priced at the table's ceiling and the upstream's own
     # reported cost overrides that in the ledger.
@@ -123,7 +130,7 @@ PASSTHROUGH_RESERVE_USD = 0.05
 #: token can spend on nothing wider than its own job (hai-os DECISIONS D.13).
 #: `research` judges sources and drafts skills with the reasoning model (D.83).
 PRINCIPAL_PURPOSES: dict[str, tuple[str, ...]] = {
-    "scheduler": ("wrap",),
+    "scheduler": ("wrap", "meeting"),
     "research": ("reason", "cheap"),
     # The omp agents' own token: the pass-through their cloud tiers call through.
     "omp": (PASSTHROUGH_PURPOSE,),
@@ -270,7 +277,7 @@ class CloudUpstream:
                 "messages": messages,
                 "stream": False,
                 # What the preflight reserved against the caps, and no more.
-                "max_tokens": RESERVED_COMPLETION_TOKENS,
+                "max_tokens": route.max_tokens,
                 # Ask for the price the provider actually charged, so the ledger records a
                 # measurement rather than our own arithmetic.
                 "usage": {"include": True},

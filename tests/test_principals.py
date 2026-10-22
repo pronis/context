@@ -165,6 +165,20 @@ async def test_the_scheduler_escalates_for_the_wrap_and_gets_its_pinned_model(
     assert [body["model"] for body in upstream.cloud_bodies()] == ["google/gemma-4-31b-it"]
 
 
+async def test_the_scheduler_drafts_meeting_notes_with_room_for_the_whole_note(
+    scheduler, with_scheduler, upstream
+):
+    response = await scheduler.post(
+        CHAT, json=PAYLOAD, headers=escalation(SCHEDULER_TOKEN, "meeting")
+    )
+
+    assert response.status_code == 200
+    (row,) = with_scheduler.state.ledger.entries()
+    assert row["purpose"] == "meeting"
+    (body,) = upstream.cloud_bodies()
+    assert (body["model"], body["max_tokens"]) == ("google/gemma-4-31b-it", 6000)
+
+
 async def test_the_scheduler_may_not_escalate_for_any_other_purpose(
     scheduler, with_scheduler, upstream
 ):
