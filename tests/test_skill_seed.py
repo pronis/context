@@ -79,6 +79,12 @@ def test_discovers_personal_and_plugin_skills(claude_dir):
     )
 
 
+def test_the_default_claude_dir_follows_the_setting(claude_dir, monkeypatch):
+    monkeypatch.setenv("HAI_CLAUDE_CONFIG_DIR", str(claude_dir))
+    docs, _ = skill_seed.discover_skills()
+    assert {doc.name for doc in docs} == {"systematic-debugging", "verification-before-completion"}
+
+
 def test_a_skill_md_without_frontmatter_fields_is_skipped_not_invented(tmp_path):
     root = tmp_path / "claude_home"
     skill_dir = root / "skills" / "broken"

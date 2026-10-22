@@ -22,6 +22,7 @@ the owner or the agent wrote by hand — is never touched.
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -33,7 +34,14 @@ GENERATED_BY = "skill_library_seed"
 #: the description are added on top.
 BODY_EXCERPT_LIMIT = 3000
 
-DEFAULT_CLAUDE_DIR = Path.home() / ".claude"
+#: The Claude configuration directory skills and plugins are read from: one setting, shared
+#: with the coding lane (`background/coder.py`), so a separate Claude Code profile
+#: (CLAUDE_CONFIG_DIR, e.g. ~/.claude-hai) seeds the same pages the lane searches.
+CLAUDE_CONFIG_DIR_ENV = "HAI_CLAUDE_CONFIG_DIR"
+
+
+def default_claude_dir() -> Path:
+    return Path(os.environ.get(CLAUDE_CONFIG_DIR_ENV) or Path.home() / ".claude").expanduser()
 
 
 @dataclass(frozen=True)
@@ -162,11 +170,12 @@ def _plugin_skill_dirs(claude_dir: Path) -> list[tuple[Path, str]]:
     return out
 
 
-def discover_skills(claude_dir: Path = DEFAULT_CLAUDE_DIR) -> tuple[list[SkillDoc], list[Path]]:
+def discover_skills(claude_dir: Path | None = None) -> tuple[list[SkillDoc], list[Path]]:
     """Every skill under `claude_dir/skills` and each installed plugin's own
     `skills/` dir. Returns `(docs, skipped)` — `skipped` is a SKILL.md that
     parsed with no `name` or `description`, never silently invented.
     """
+    claude_dir = claude_dir or default_claude_dir()
     candidates: list[tuple[Path, str, str]] = []
     personal_dir = claude_dir / "skills"
     if personal_dir.is_dir():
@@ -202,7 +211,7 @@ def _stale_generated_page_ids(field: MemoryField) -> list[str]:
     return stale
 
 
-def seed(field: MemoryField, claude_dir: Path = DEFAULT_CLAUDE_DIR) -> SeedResult:
+def seed(field: MemoryField, claude_dir: Path | None = None) -> SeedResult:
     """Rewrite every generated skill page from the current skill set.
 
     Deletes stale generated pages first so a skill that was removed or
@@ -211,6 +220,7 @@ def seed(field: MemoryField, claude_dir: Path = DEFAULT_CLAUDE_DIR) -> SeedResul
     deletion and never overwritten.
     """
     removed_stale = _stale_generated_page_ids(field)
+    claude_dir = claude_dir or default_claude_dir()
     for page_id in removed_stale:
         field.delete(page_id)
 
