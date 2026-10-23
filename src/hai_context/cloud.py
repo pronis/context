@@ -81,8 +81,9 @@ class CloudRoute:
 DEFAULT_ROUTES = (
     # A reasoning model for the steps that judge (the research critic, a hard question).
     # Priced at its dearest ZDR endpoint on 2026-10-12 (D.83), so a reservation never
-    # undercounts; the ledger records what the provider charged.
-    CloudRoute("reason", "deepseek/deepseek-v4-pro", 1.91, 3.83),
+    # undercounts; the ledger records what the provider charged. Its thinking counts
+    # against max_tokens: at 1024 the critic spent 1095 reasoning and answered null.
+    CloudRoute("reason", "deepseek/deepseek-v4-pro", 1.91, 3.83, max_tokens=8000),
     CloudRoute("code", "qwen/qwen3-coder", 0.22, 1.80),
     # A 1M-token window for less than glm-4.6 charged for 205k (D.83).
     CloudRoute("long-context", "z-ai/glm-5.3-flash", 0.22, 0.75),

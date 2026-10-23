@@ -515,10 +515,19 @@ async def test_concurrent_escalations_near_the_cap_are_judged_against_what_is_in
 async def test_an_escalation_asks_for_no_more_completion_than_it_reserved(client, upstream):
     """The preflight prices RESERVED_COMPLETION_TOKENS of answer; a body with no limit let
     the model run past what the cap was judged against."""
-    await escalated(client)
+    await escalated(client, {**ESCALATE, "x-hai-escalate": "cheap"})
 
     (sent,) = upstream.cloud_bodies()
     assert sent["max_tokens"] == RESERVED_COMPLETION_TOKENS == 1024
+
+
+async def test_the_reasoning_route_leaves_room_to_answer_after_it_thinks(client, upstream):
+    """deepseek-v4-pro counts its thinking against max_tokens: at 1024 the research critic
+    spent 1095 tokens reasoning and came back with `content` null (2026-10-23)."""
+    await escalated(client)
+
+    (sent,) = upstream.cloud_bodies()
+    assert sent["max_tokens"] == 8000
 
 
 async def test_an_escalation_has_a_read_timeout_the_owner_can_set(config, upstream):
