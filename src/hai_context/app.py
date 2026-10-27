@@ -748,6 +748,7 @@ def create_app(
                 upstream=f"{config.cloud.base_url}/chat/completions#{route.model}",
                 headers=redact(cloud.headers()),
                 body=sent,
+                principal=who,
             )
             try:
                 response = await cloud.complete(route, messages)
@@ -898,6 +899,7 @@ def create_app(
                 upstream=f"{cloud_config.base_url}/chat/completions#{model}",
                 headers=redact(cloud.headers()),
                 body=upstream_request.content,
+                principal=who,
             )
             try:
                 response = await client.send(upstream_request, stream=True)
@@ -1109,6 +1111,7 @@ def create_app(
             headers=recorded_headers,
             body=body,
             concept_sources=concept_summary,
+            principal=who,
         )
 
         upstream_request = client.build_request(

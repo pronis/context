@@ -28,7 +28,12 @@ CREATE TABLE IF NOT EXISTS exchanges (
 # to this exchange, `"none"` if composition ran and found nothing, NULL if it never
 # ran. Migrated in rather than added to CREATE TABLE alone, so a store opened against
 # an existing db (scroll.py's own ADDED_COLUMNS pattern) still gets the column.
-ADDED_COLUMNS = (("exchanges", "concept_sources", "TEXT"),)
+# `principal` (auth.principal): which token's holder sent the request, NULL when none
+# matched; with the `x-hai-task` it sent, it is how the bar names who is using the model.
+ADDED_COLUMNS = (
+    ("exchanges", "concept_sources", "TEXT"),
+    ("exchanges", "principal", "TEXT"),
+)
 
 
 def _tokens_in(body: bytes | None) -> int:
@@ -96,11 +101,13 @@ class TranscriptStore:
         headers: dict[str, str],
         body: bytes,
         concept_sources: str | None = None,
+        principal: str | None = None,
     ) -> int:
         cur = self._db.execute(
             "INSERT INTO exchanges (started_at, method, path, upstream, request_headers,"
-            " request_body, concept_sources) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (_now(), method, path, upstream, json.dumps(headers), body, concept_sources),
+            " request_body, concept_sources, principal) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (_now(), method, path, upstream, json.dumps(headers), body, concept_sources,
+             principal),
         )
         self._db.commit()
         return int(cur.lastrowid)
