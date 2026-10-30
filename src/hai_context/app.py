@@ -51,7 +51,7 @@ from hai_context.egress import (
     service_of,
 )
 from hai_context.events import EventHub
-from hai_context.guests import Gate
+from hai_context.guests import Gate, ReleasingStream
 from hai_context.identity import AUDIENCE_HEADER, KIND_HEADER, inject_identity, resolve_audience
 from hai_context.instructions import compact_instructions
 from hai_context.ledger import (
@@ -1255,8 +1255,9 @@ def create_app(
                             await slots.save(key, slot_filename(key, after["id"]))
 
             handed_off = True
-            return StreamingResponse(
+            return ReleasingStream(
                 stream(),
+                release=release_owner,
                 status_code=response.status_code,
                 headers=_with_budget_header(response_headers, tracked_tokens, scroll.window_tokens),
                 media_type=response.headers.get("content-type"),

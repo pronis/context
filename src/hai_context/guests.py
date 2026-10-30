@@ -24,6 +24,7 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
+from starlette.types import Receive, Scope, Send
 
 from hai_context.cloud import usage_of, usage_of_answer
 from hai_context.config import Config
@@ -147,7 +148,11 @@ class Gate:
         self._cancel = asyncio.Event()
         return self._cancel
 
-    def release_guest(self) -> None:
+    def release_guest(self, held: asyncio.Event) -> None:
+        """Give back the hold `admit_guest` returned. Only that hold: a late second release
+        must not free the model from the next guest admitted in between."""
+        if self._cancel is not held:
+            return
         self._cancel = None
         self._wake()
 
@@ -157,7 +162,27 @@ class Gate:
         try:
             yield cancel
         finally:
-            self.release_guest()
+            self.release_guest(cancel)
+
+
+class ReleasingStream(StreamingResponse):
+    """A streaming response that runs `release` however it ends.
+
+    A generator's own `finally` runs only once it has started. Starlette sends the response
+    start before the first `__anext__`, so a client that left while queued at the gate fails
+    that send and the generator never starts: its release would never run, and the gate
+    would stay held. `release` must be idempotent and must not await.
+    """
+
+    def __init__(self, content, *, release: Callable[[], None], **kwargs) -> None:
+        super().__init__(content, **kwargs)
+        self._release = release
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._release()
 
 
 class GuestUsage:
@@ -223,15 +248,35 @@ def _error(status: int, message: str, kind: str) -> JSONResponse:
     )
 
 
-def _loaded_shared(upstream_ids: list[str], shared: tuple[str, ...]) -> list[str]:
-    """The upstream's model ids the owner shares. An entry names the id, the GGUF file name
-    or its stem, so `sharing.json` can say `nemotron-3-nano` for `nemotron-3-nano.gguf`."""
+@dataclass(frozen=True)
+class Loaded:
+    """The model the server has loaded: the name guests see, and the id the server answers to."""
+
+    name: str
+    upstream_id: str
+
+
+def _shared_loaded(
+    upstream_ids: list[str], model_path: str, shared: tuple[str, ...]
+) -> Loaded | None:
+    """The loaded model if the owner shares it, else None.
+
+    The server answers to an alias (`hai-local` on every box), which says nothing about which
+    weights are loaded, so the file from `/props` decides: a `sharing.json` entry names the
+    GGUF file or its stem. Only a server that names no file is matched by its id. Guests see
+    the stem, so a host that switches models shows a new name rather than the same alias.
+    """
+    if not upstream_ids:
+        return None
+    # shortcut: one loaded model, as llama-server with -m serves; a router-mode server with
+    # several would need /props per model.
+    upstream_id = upstream_ids[0]
     wanted = {name.lower() for name in shared}
-    return [
-        model
-        for model in upstream_ids
-        if {model.lower(), Path(model).name.lower(), Path(model).stem.lower()} & wanted
-    ]
+    file = Path(model_path).name
+    names = {file, Path(file).stem} if file else {upstream_id}
+    if not {n.lower() for n in names} & wanted:
+        return None
+    return Loaded(Path(file).stem if file else upstream_id, upstream_id)
 
 
 def create_guest_app(config: Config, gate: Gate, client: httpx.AsyncClient) -> Starlette:
@@ -239,10 +284,13 @@ def create_guest_app(config: Config, gate: Gate, client: httpx.AsyncClient) -> S
     own headers are never forwarded."""
     usage = GuestUsage(config.db_path)
 
-    async def loaded_models() -> list[str]:
+    async def loaded(shared: tuple[str, ...]) -> Loaded | None:
         response = await client.get(config.upstream + "/v1/models")
         response.raise_for_status()
-        return [m["id"] for m in response.json().get("data", []) if isinstance(m.get("id"), str)]
+        ids = [m["id"] for m in response.json().get("data", []) if isinstance(m.get("id"), str)]
+        props = await client.get(config.upstream + "/props")
+        model_path = props.json().get("model_path") if props.status_code == 200 else None
+        return _shared_loaded(ids, model_path if isinstance(model_path, str) else "", shared)
 
     async def door(request: Request) -> Response:
         route = (request.method, request.url.path)
@@ -259,24 +307,29 @@ def create_guest_app(config: Config, gate: Gate, client: httpx.AsyncClient) -> S
         if login not in settings.guests:
             return _error(403, "this login is not on the owner's guest list", "not_a_guest")
         try:
-            shared = _loaded_shared(await loaded_models(), settings.models)
+            shared = await loaded(settings.models)
         except (httpx.HTTPError, ValueError, AttributeError) as exc:
             return _error(502, f"the model server did not answer: {type(exc).__name__}", "upstream")
         if request.method == "GET":
-            return JSONResponse(
-                {"object": "list", "data": [{"id": m, "object": "model"} for m in shared]}
-            )
-        if not shared:
+            listed = [{"id": shared.name, "object": "model"}] if shared else []
+            return JSONResponse({"object": "list", "data": listed})
+        if shared is None:
             return _error(403, "the loaded model is not one the owner shares", "model_not_shared")
         if usage.spent_today(login) >= settings.guests[login]:
             return _error(429, "daily token cap reached", "daily_cap")
         body = guest_body(await request.body())
         if body is None:
             return _error(400, "expected a JSON chat body with messages", "invalid_request")
-        # The model server serves the one model it loaded; naming it keeps a router-mode
-        # backend from honouring a model the owner did not share.
-        model = body["model"] if body.get("model") in shared else shared[0]
-        body["model"] = model
+        # A model the owner lists but has not loaded comes from a picker that still shows the
+        # one shared before: say which one is shared now. Any other name is a client's
+        # placeholder (llama-server ignores the field) and gets the loaded model.
+        wanted = str(body.get("model", "")).lower()
+        if wanted != shared.name.lower() and wanted in {m.lower() for m in settings.models}:
+            return _error(
+                404, f"the owner now shares {shared.name}, not {body['model']}", "model_not_found"
+            )
+        model = shared.name
+        body["model"] = shared.upstream_id
 
         cancel = await gate.admit_guest()
         handed_off = False
@@ -300,12 +353,20 @@ def create_guest_app(config: Config, gate: Gate, client: httpx.AsyncClient) -> S
                     usage.add(login, model, prompt, completion)
                 return Response(raw, status_code=response.status_code, media_type=content_type)
             handed_off = True
-            return StreamingResponse(
-                stream(response, cancel, login, model), media_type=content_type
+
+            def release() -> None:
+                gate.release_guest(cancel)
+                # Never started, the generator never closes the upstream answer either; a
+                # task, since this may run under a cancelled disconnect where await raises.
+                if not response.is_closed:
+                    asyncio.get_running_loop().create_task(response.aclose())
+
+            return ReleasingStream(
+                stream(response, cancel, login, model), release=release, media_type=content_type
             )
         finally:
             if not handed_off:
-                gate.release_guest()
+                gate.release_guest(cancel)
 
     async def stream(
         response: httpx.Response, cancel: asyncio.Event, login: str, model: str
@@ -338,7 +399,7 @@ def create_guest_app(config: Config, gate: Gate, client: httpx.AsyncClient) -> S
                 # each); upgrade by tokenizing the request through llama-server's /tokenize.
                 completion = raw.count(b'"content"')
             usage.add(login, model, prompt, completion)
-            gate.release_guest()
+            gate.release_guest(cancel)
             cut.cancel()
             if step is not None and not step.done():
                 step.cancel()
@@ -367,4 +428,12 @@ def create_guest_app(config: Config, gate: Gate, client: httpx.AsyncClient) -> S
     return app
 
 
-__all__ = ["Gate", "GuestUsage", "Sharing", "create_guest_app", "guest_body", "read_sharing"]
+__all__ = [
+    "Gate",
+    "GuestUsage",
+    "ReleasingStream",
+    "Sharing",
+    "create_guest_app",
+    "guest_body",
+    "read_sharing",
+]

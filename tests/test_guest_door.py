@@ -8,6 +8,7 @@ import sqlite3
 
 import httpx
 import pytest
+from starlette.requests import ClientDisconnect
 
 from hai_context.app import create_app
 from hai_context.guests import (
@@ -35,7 +36,9 @@ class ModelServer(httpx.AsyncBaseTransport):
     its first chunk until `go` is set; `closed` is set when the reader walks away mid-answer."""
 
     def __init__(self) -> None:
-        self.models = ["model-a.gguf"]
+        # llama-server answers to an alias; only /props names the weights it loaded.
+        self.alias = "hai-local"
+        self.file: str | None = "model-a.gguf"
         self.chats: list[httpx.Request] = []
         self.probed: list[str] = []
         self.go = asyncio.Event()
@@ -44,9 +47,11 @@ class ModelServer(httpx.AsyncBaseTransport):
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         request.read()
         if request.url.path == "/v1/models":
-            return httpx.Response(200, json={"data": [{"id": m} for m in self.models]})
+            return httpx.Response(200, json={"data": [{"id": self.alias}]})
+        if request.url.path == "/props" and self.file:
+            return httpx.Response(200, json={"model_path": f"/models/{self.file}"})
         if request.url.path != CHAT:
-            # /tokenize, /props, /slots: the owner's app probes them, the door never does.
+            # /tokenize, /slots: the owner's app probes them, the door never does.
             self.probed.append(request.url.path)
             return httpx.Response(404, json={})
         self.chats.append(request)
@@ -190,11 +195,11 @@ async def test_no_identity_unknown_login_unshared_model_and_spent_cap_are_refuse
         stranger = await guest.post(
             CHAT, headers={"tailscale-user-login": "stranger@github"}, json=chat()
         )
-        model.models = ["other-model.gguf"]
+        model.file = "other-model.gguf"
         unshared = await guest.post(CHAT, headers=LOGIN, json=chat())
         listing = await guest.get("/v1/models", headers=LOGIN)
-        model.models = ["model-a.gguf"]
-        door.state.usage.add("friend@github", "model-a.gguf", 60, 40)
+        model.file = "model-a.gguf"
+        door.state.usage.add("friend@github", "model-a", 60, 40)
         capped = await guest.post(CHAT, headers=LOGIN, json=chat())
 
     assert [r.status_code for r in (bearer, stranger, unshared, capped)] == [401, 403, 403, 429]
@@ -202,12 +207,43 @@ async def test_no_identity_unknown_login_unshared_model_and_spent_cap_are_refuse
     assert model.chats == [] and model.probed == []
 
 
-async def test_models_lists_only_the_shared_loaded_model(door, sharing, model):
-    model.models = ["model-a.gguf", "other.gguf"]
+async def test_models_lists_the_loaded_weights_by_name_only_when_shared(door, sharing, model):
     async with talk(door) as guest:
-        response = await guest.get("/v1/models", headers=LOGIN)
+        shared = await guest.get("/v1/models", headers=LOGIN)
+        model.file = "other.gguf"
+        unshared = await guest.get("/v1/models", headers=LOGIN)
 
-    assert [m["id"] for m in response.json()["data"]] == ["model-a.gguf"]
+    assert [m["id"] for m in shared.json()["data"]] == ["model-a"]
+    assert unshared.json()["data"] == []
+
+
+async def test_sharing_the_alias_does_not_share_whatever_weights_are_loaded(door, sharing, model):
+    sharing(models=["hai-local"])
+    async with talk(door) as guest:
+        listing = await guest.get("/v1/models", headers=LOGIN)
+        refused = await guest.post(CHAT, headers=LOGIN, json=chat())
+        model.file = None  # a server that names no file is matched by the id it answers to
+        by_id = await guest.get("/v1/models", headers=LOGIN)
+
+    assert listing.json()["data"] == [] and refused.status_code == 403
+    assert [m["id"] for m in by_id.json()["data"]] == ["hai-local"]
+    assert model.chats == []
+
+
+async def test_a_guest_asking_for_the_model_shared_before_is_told_the_current_one(
+    door, sharing, model
+):
+    sharing(models=["model-a", "model-b"])
+    model.file = "model-b.gguf"
+    async with talk(door) as guest:
+        stale = await guest.post(CHAT, headers=LOGIN, json=chat(model="model-a"))
+        current = await guest.post(CHAT, headers=LOGIN, json=chat(model="model-b"))
+        placeholder = await guest.post(CHAT, headers=LOGIN, json=chat(model="gpt-4o"))
+
+    assert stale.status_code == 404
+    assert "model-b" in stale.json()["error"]["message"]
+    assert (current.status_code, placeholder.status_code) == (200, 200)
+    assert [json.loads(r.content)["model"] for r in model.chats] == ["hai-local", "hai-local"]
 
 
 async def test_only_allowlisted_fields_reach_the_model_and_usage_is_forced(
@@ -232,15 +268,13 @@ async def test_only_allowlisted_fields_reach_the_model_and_usage_is_forced(
     assert set(sent) <= set(ALLOWED_FIELDS)
     assert not set(junk) - {"stream_options"} & set(sent)
     assert sent["stream_options"] == {"include_usage": True}
-    assert sent["model"] == "model-a.gguf"
+    assert sent["model"] == "hai-local"
     assert upstream_request.headers["authorization"] == "Bearer fake-llama-key"
     assert "tailscale-user-login" not in upstream_request.headers
     assert "x-extra" not in upstream_request.headers
 
 
-async def test_a_guest_waits_while_an_owner_request_is_in_flight(
-    door, owner_app, sharing, model
-):
+async def test_a_guest_waits_while_an_owner_request_is_in_flight(door, owner_app, sharing, model):
     async with talk(owner_app) as owner, talk(door) as guest:
         owner_call = owner_chat(owner, "slow")
         await settle()
@@ -280,9 +314,7 @@ async def test_stop_policy_cuts_a_running_guest_stream_when_the_owner_starts(
     assert rows == [(0, 1), (7, 3)]
 
 
-async def test_finish_policy_lets_the_guest_answer_run_to_its_end(
-    door, owner_app, sharing, model
-):
+async def test_finish_policy_lets_the_guest_answer_run_to_its_end(door, owner_app, sharing, model):
     async with talk(owner_app) as owner, talk(door) as guest:
         guest_call = asyncio.ensure_future(guest.post(CHAT, headers=LOGIN, json=chat("slow")))
         await settle()
@@ -312,7 +344,7 @@ async def test_a_guest_chat_leaves_only_token_counts(door, owner_app, config, sh
     assert tables(db) == before
     assert owner_app.state.store.exchanges() == []
     assert db.execute("SELECT login, model, prompt_tokens, completion_tokens FROM guest_usage"
-                      ).fetchall() == [("friend@github", "model-a.gguf", 7, 3)]  # fmt: skip
+                      ).fetchall() == [("friend@github", "model-a", 7, 3)]  # fmt: skip
     on_disk = b"".join(p.read_bytes() for p in config.db_path.parent.glob("transcripts.sqlite3*"))
     assert SECRET_TEXT.encode() not in on_disk
 
@@ -346,3 +378,58 @@ async def test_the_owner_mark_is_released_on_every_exit(owner_app, model):
 
     assert down.status_code == 502
     assert gate._owners == 0
+
+
+def _gone_before_the_first_byte(path: str, body: dict, headers: dict):
+    """An ASGI 2.4 exchange whose client left while queued: sending the response start fails,
+    so Starlette never starts the body generator and its own `finally` never runs."""
+    scope = {
+        "type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"}, "http_version": "1.1",
+        "method": "POST", "scheme": "http", "path": path, "raw_path": path.encode(),
+        "query_string": b"", "root_path": "", "client": ("127.0.0.1", 1),
+        "server": ("127.0.0.1", 18710),
+        "headers": [(k.encode(), v.encode()) for k, v in
+                    {**headers, "content-type": "application/json"}.items()],
+    }  # fmt: skip
+    sent = False
+
+    async def receive():
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}
+        await asyncio.Event().wait()
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            raise OSError("client gone")
+
+    return scope, receive, send
+
+
+async def test_a_guest_gone_before_the_first_byte_frees_the_model(door, owner_app, sharing, model):
+    gate: Gate = owner_app.state.gate
+    with pytest.raises(ClientDisconnect):
+        await door(*_gone_before_the_first_byte(CHAT, chat(stream=True), LOGIN))
+    assert gate._cancel is None
+    await within(gate.admit_guest())  # the next guest gets the model at once
+
+
+async def test_an_owner_gone_before_the_first_byte_hands_the_mark_back(owner_app, model):
+    gate: Gate = owner_app.state.gate
+    with pytest.raises(ClientDisconnect):
+        await owner_app(
+            *_gone_before_the_first_byte(
+                CHAT, chat(stream=True), {"authorization": f"Bearer {TOKEN}"}
+            )
+        )
+    assert gate._owners == 0
+
+
+async def test_a_late_second_release_never_frees_the_next_guest():
+    gate = Gate()
+    first = await gate.admit_guest()
+    gate.release_guest(first)
+    second = await within(gate.admit_guest())
+    gate.release_guest(first)
+    assert gate._cancel is second
