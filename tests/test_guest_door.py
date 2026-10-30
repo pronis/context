@@ -57,7 +57,22 @@ class ModelServer(httpx.AsyncBaseTransport):
             self.probed.append(request.url.path)
             return httpx.Response(404, json={})
         self.chats.append(request)
-        slow = json.loads(request.content)["messages"][-1]["content"] == "slow"
+        sent = json.loads(request.content)
+        slow = sent["messages"][-1]["content"] == "slow"
+
+        async def whole():
+            try:
+                yield b'{"choices":[{"message":{"content":"hi"}}],'
+                if slow:
+                    await self.go.wait()
+                yield b'"usage":{"prompt_tokens":7,"completion_tokens":3}}'
+            except (asyncio.CancelledError, GeneratorExit):
+                self.closed.set()
+                raise
+
+        if not sent.get("stream"):
+            return httpx.Response(200, headers={"content-type": "application/json"},
+                                  content=whole())  # fmt: skip
 
         async def body():
             try:
@@ -356,10 +371,90 @@ async def test_stop_policy_cuts_a_running_guest_stream_when_the_owner_starts(
     assert model.closed.is_set()
     # The cut answer is counted (no usage frame arrived: estimated), and the model is free again.
     assert b"[DONE]" in again.content
-    rows = door.state.usage._db.execute(
+    assert _rows(door) == [(SLOW_ESTIMATE, 1), (7, 3)]
+
+
+# chat("slow")'s messages as JSON, at four bytes a token: what a cut answer's prompt costs.
+SLOW_ESTIMATE = len(json.dumps([{"role": "user", "content": "slow"}])) // 4
+
+
+def _rows(door) -> list[tuple[int, int]]:
+    return door.state.usage._db.execute(
         "SELECT prompt_tokens, completion_tokens FROM guest_usage ORDER BY rowid"
     ).fetchall()
-    assert rows == [(0, 1), (7, 3)]
+
+
+async def test_stop_policy_cuts_a_non_streamed_answer_too(door, owner_app, sharing, model):
+    sharing(policy="stop")
+    async with talk(owner_app) as owner, talk(door) as guest:
+        guest_call = asyncio.ensure_future(
+            guest.post(CHAT, headers=LOGIN, json=chat("slow", stream=False))
+        )
+        await settle()
+        owner_reply = await within(owner_chat(owner))
+        cut = await within(guest_call)
+
+    assert owner_reply.status_code == 200
+    assert (cut.status_code, cut.json()["error"]["type"]) == (503, "owner_priority")
+    assert model.closed.is_set()
+    assert _rows(door) == [(SLOW_ESTIMATE, 0)]
+
+
+async def test_a_non_streamed_answer_is_counted_from_its_usage(door, sharing, model):
+    async with talk(door) as guest:
+        answer = await within(guest.post(CHAT, headers=LOGIN, json=chat(stream=False)))
+
+    assert answer.status_code == 200
+    assert answer.json()["usage"]["completion_tokens"] == 3
+    assert _rows(door) == [(7, 3)]
+
+
+async def test_an_answer_is_no_longer_than_the_owners_max_tokens(door, sharing, model):
+    sharing(max_tokens=50)
+    async with talk(door) as guest:
+        for extra in ({"max_tokens": 1000}, {"max_completion_tokens": 10}, {}, {"max_tokens": "x"}):
+            await within(guest.post(CHAT, headers=LOGIN, json=chat(**extra)))
+
+    sent = [json.loads(r.content) for r in model.chats]
+    assert [s["max_tokens"] for s in sent] == [50, 10, 50, 50]
+    assert not any("max_completion_tokens" in s for s in sent)
+
+
+async def test_one_request_per_login_running_or_queued(door, owner_app, sharing, model):
+    async with talk(owner_app) as owner, talk(door) as guest:
+        owner_call = owner_chat(owner, "slow")
+        await settle()
+        queued = asyncio.ensure_future(guest.post(CHAT, headers=LOGIN, json=chat()))
+        await settle()
+        while_queued = await within(guest.post(CHAT, headers=LOGIN, json=chat()))
+        model.go.set()
+        await within(owner_call)
+        await within(queued)
+        model.go = asyncio.Event()
+        running = asyncio.ensure_future(guest.post(CHAT, headers=LOGIN, json=chat("slow")))
+        await settle()
+        while_running = await within(guest.post(CHAT, headers=LOGIN, json=chat()))
+        model.go.set()
+        await within(running)
+        after = await within(guest.post(CHAT, headers=LOGIN, json=chat()))
+
+    assert [r.json()["error"]["code"] for r in (while_queued, while_running)] == ["busy", "busy"]
+    assert (while_queued.status_code, while_running.status_code) == (429, 429)
+    assert after.status_code == 200
+    assert len(model.chats) == 4  # the owner's, the queued one, the running one, the one after
+
+
+async def test_a_body_over_the_limit_is_refused_before_it_is_held(
+    door, sharing, model, monkeypatch
+):
+    monkeypatch.setattr("hai_context.guests.MAX_BODY_BYTES", 1000)
+    async with talk(door) as guest:
+        big = await guest.post(CHAT, headers=LOGIN, json=chat("x" * 2000))
+        small = await guest.post(CHAT, headers=LOGIN, json=chat("x" * 100))
+
+    assert (big.status_code, big.json()["error"]["code"]) == (413, "too_large")
+    assert small.status_code == 200
+    assert len(model.chats) == 1
 
 
 async def test_finish_policy_lets_the_guest_answer_run_to_its_end(door, owner_app, sharing, model):

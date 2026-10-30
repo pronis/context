@@ -36,6 +36,12 @@ POLICY_STOP = "stop"
 # A client that must get the model it named (a box using this one through its shared lane)
 # sends this; the door then refuses any other name instead of serving whatever is loaded.
 STRICT_HEADER = "x-hai-model-strict"
+# The most one answer may generate unless `sharing.json` says otherwise: under the `finish`
+# policy the owner waits for it, so it bounds how long a guest can hold the model.
+DEFAULT_MAX_TOKENS = 4096
+# A whole 128k-token conversation is well under 1 MB of JSON; past this the body is refused
+# before it is held in memory.
+MAX_BODY_BYTES = 4 * 1024 * 1024
 
 # Everything else a llama-server body can carry (id_slot, lora, cache_prompt, grammar,
 # n_probs, samplers, ...) steers the host's server, not the model's answer: dropped.
@@ -61,6 +67,7 @@ class Sharing:
     policy: str = POLICY_FINISH
     models: tuple[str, ...] = ()
     guests: dict[str, int] = field(default_factory=dict)  # lowercased login -> daily tokens
+    max_tokens: int = DEFAULT_MAX_TOKENS  # per answer, whatever the guest asked for
 
 
 def sharing_path() -> Path:
@@ -92,7 +99,12 @@ def read_sharing(path: Path | None = None) -> Sharing:
         policy=POLICY_STOP if raw.get("policy") == POLICY_STOP else POLICY_FINISH,
         models=tuple(m for m in models if isinstance(m, str)) if isinstance(models, list) else (),
         guests=guests,
+        max_tokens=_positive(raw.get("max_tokens")) or DEFAULT_MAX_TOKENS,
     )
+
+
+def _positive(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
 
 
 class Gate:
@@ -248,11 +260,12 @@ class GuestUsage:
 _ZERO = {"prompt_tokens": 0, "completion_tokens": 0, "requests": 0}
 
 
-def guest_body(raw: bytes) -> dict | None:
+def guest_body(raw: bytes, max_tokens: int = DEFAULT_MAX_TOKENS) -> dict | None:
     """The guest's request rebuilt from the allowlist, or None if it is not a chat request.
 
-    `n` is not allowed, so one request is one generation on the one slot. A streamed answer
-    always carries a usage frame, because the door counts from it."""
+    `n` is not allowed, so one request is one generation on the one slot. The answer's length
+    is the guest's own limit or `max_tokens`, whichever is lower. A streamed answer always
+    carries a usage frame, because the door counts from it."""
     try:
         parsed = json.loads(raw)
     except ValueError:
@@ -260,6 +273,8 @@ def guest_body(raw: bytes) -> dict | None:
     if not isinstance(parsed, dict) or not isinstance(parsed.get("messages"), list):
         return None
     body = {key: parsed[key] for key in ALLOWED_FIELDS if key in parsed}
+    asked = [_positive(body.pop(key, None)) for key in ("max_tokens", "max_completion_tokens")]
+    body["max_tokens"] = min([n for n in asked if n] + [max_tokens])
     body.pop("stream_options", None)
     body["stream"] = parsed.get("stream") is True
     if body["stream"]:
@@ -308,6 +323,18 @@ def _stem(name: str) -> str:
     return name[: -len(".gguf")] if name.lower().endswith(".gguf") else name
 
 
+async def _read_capped(request: Request) -> bytes | None:
+    """The body, or None once it passes `MAX_BODY_BYTES`, without holding more than that."""
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > MAX_BODY_BYTES:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 async def _asleep(backend: str) -> bool:
     """True when llama-server's own port refuses: stopped until the next request loads it."""
     if not backend:
@@ -325,6 +352,7 @@ def create_guest_app(config: Config, gate: Gate, client: httpx.AsyncClient) -> S
     """`client` is the owner app's, so the llama key is added by its `BackendKey`; the guest's
     own headers are never forwarded."""
     usage = GuestUsage(config.db_path)
+    busy: dict[str, object] = {}  # login -> the mark of its request running or queued
 
     async def loaded(shared: tuple[str, ...]) -> Loaded | None:
         response = await client.get(config.upstream + "/v1/models")
@@ -364,7 +392,10 @@ def create_guest_app(config: Config, gate: Gate, client: httpx.AsyncClient) -> S
             return _error(403, "the loaded model is not one the owner shares", "model_not_shared")
         if usage.spent_today(login) >= settings.guests[login]:
             return _error(429, "daily token cap reached", "daily_cap")
-        body = guest_body(await request.body())
+        raw = await _read_capped(request)
+        if raw is None:
+            return _error(413, f"the request is over {MAX_BODY_BYTES} bytes", "too_large")
+        body = guest_body(raw, settings.max_tokens)
         if body is None:
             return _error(400, "expected a JSON chat body with messages", "invalid_request")
         # A model the owner lists but has not loaded comes from a picker that still shows the
@@ -383,10 +414,25 @@ def create_guest_app(config: Config, gate: Gate, client: httpx.AsyncClient) -> S
             )
         model = shared.name
         body["model"] = shared.upstream_id
+        # What an answer that never reports its usage (cut, or left by the guest) is charged
+        # for its prompt: the prefill was spent all the same. About four bytes a token.
+        estimate = len(json.dumps(body["messages"])) // 4
 
-        cancel = await gate.admit_guest()
+        # One request per login, running or queued: the cap is checked before a request
+        # runs, so requests sent at once would all pass it.
+        if login in busy:
+            return _error(429, "one request at a time; the previous one is not done", "busy")
+        mark = busy[login] = object()
+
+        def unmark() -> None:
+            # Only this request's mark: a late release must not free the login's next one.
+            if busy.get(login) is mark:
+                del busy[login]
+
+        cancel: asyncio.Event | None = None
         handed_off = False
         try:
+            cancel = await gate.admit_guest()
             upstream_request = client.build_request(
                 "POST",
                 config.upstream + "/v1/chat/completions",
@@ -398,31 +444,66 @@ def create_guest_app(config: Config, gate: Gate, client: httpx.AsyncClient) -> S
             except httpx.HTTPError as exc:
                 return _error(502, f"model server unreachable: {type(exc).__name__}", "upstream")
             content_type = response.headers.get("content-type", "")
-            if response.status_code != 200 or not body["stream"]:
+            if response.status_code != 200:
                 raw = await response.aread()
                 await response.aclose()
-                if response.status_code == 200:
-                    prompt, completion, _ = usage_of(usage_of_answer(raw, content_type))
-                    usage.add(login, model, prompt, completion)
                 return Response(raw, status_code=response.status_code, media_type=content_type)
+            if not body["stream"]:
+                return await whole(response, cancel, login, model, estimate)
             handed_off = True
+            held = cancel
 
             def release() -> None:
-                gate.release_guest(cancel)
+                gate.release_guest(held)
+                unmark()
                 # Never started, the generator never closes the upstream answer either; a
                 # task, since this may run under a cancelled disconnect where await raises.
                 if not response.is_closed:
                     asyncio.get_running_loop().create_task(response.aclose())
 
             return ReleasingStream(
-                stream(response, cancel, login, model), release=release, media_type=content_type
+                stream(response, cancel, login, model, estimate),
+                release=release,
+                media_type=content_type,
             )
         finally:
             if not handed_off:
-                gate.release_guest(cancel)
+                unmark()
+                if cancel is not None:
+                    gate.release_guest(cancel)
+
+    async def whole(
+        response: httpx.Response, cancel: asyncio.Event, login: str, model: str, estimate: int
+    ) -> Response:
+        """A non-streamed answer, read whole unless the owner takes the model back first."""
+        content_type = response.headers.get("content-type", "")
+        read = asyncio.ensure_future(response.aread())
+        cut = asyncio.ensure_future(cancel.wait())
+        prompt, completion = estimate, 0
+        try:
+            await asyncio.wait({read, cut}, return_when=asyncio.FIRST_COMPLETED)
+            if not read.done():
+                return JSONResponse(OWNER_PRIORITY_ERROR, status_code=503)
+            raw = read.result()
+            counted = usage_of(usage_of_answer(raw, content_type))
+            if counted[0] or counted[1]:
+                prompt, completion = counted[0], counted[1]
+            return Response(raw, status_code=200, media_type=content_type)
+        finally:
+            # Counted before any await, as in `stream`: a guest that left cancels this.
+            usage.add(login, model, prompt, completion)
+            cut.cancel()
+            if not read.done():
+                read.cancel()
+                await asyncio.gather(read, return_exceptions=True)
+            await response.aclose()
 
     async def stream(
-        response: httpx.Response, cancel: asyncio.Event, login: str, model: str
+        response: httpx.Response,
+        cancel: asyncio.Event,
+        login: str,
+        model: str,
+        estimate: int,
     ) -> AsyncIterator[bytes]:
         chunks: list[bytes] = []
         cut = asyncio.ensure_future(cancel.wait())
@@ -448,9 +529,9 @@ def create_guest_app(config: Config, gate: Gate, client: httpx.AsyncClient) -> S
             prompt, completion, _ = usage_of(usage_of_answer(raw, "text/event-stream"))
             if not prompt and not completion:
                 # shortcut: a cut stream never reaches its final usage frame, so the prompt is
-                # counted as 0 and the completion as the content frames seen (about one token
+                # the byte estimate and the completion the content frames seen (about one token
                 # each); upgrade by tokenizing the request through llama-server's /tokenize.
-                completion = raw.count(b'"content"')
+                prompt, completion = estimate, raw.count(b'"content"')
             usage.add(login, model, prompt, completion)
             gate.release_guest(cancel)
             cut.cancel()

@@ -26,12 +26,17 @@ here and nothing else. This repo never reaches into the core, and never decides
   and `POST /v1/chat/completions` only, names a guest by the
   `Tailscale-User-Login` header `tailscale serve` adds (no header is 401, an
   unlisted login 403, sharing off 503, a spent daily cap 429), rebuilds the body
-  from an allowlist, and stores only token counts (`guest_usage`). While
+  from an allowlist, and stores only token counts (`guest_usage`). A login has one
+  request running or queued at a time (a second is 429 `busy`), a body over 4 MB is
+  413 before it is held, and `max_tokens` is the guest's own or `sharing.json`'s
+  `max_tokens` (default 4096), whichever is lower. An answer that ends without its
+  usage (cut, or the guest left) is charged its messages' bytes / 4 as prompt. While
   llama-server's own port (`HAI_LLAMA_BACKEND`, `127.0.0.1:18713`) refuses, the
   model is unloaded until needed, and `GET /v1/models` lists the owner's
   `models` without asking the upstream, which would load it. Guests wait
   while an owner request to the local model is in flight; with `policy: stop` an
-  owner request cuts a running guest answer. A caller sending `X-HAI-Model-Strict: 1`
+  owner request cuts a running guest answer, streamed (an `owner_priority` frame) or
+  not (503 `owner_priority`). A caller sending `X-HAI-Model-Strict: 1`
   gets 404 `model_not_found`, naming the model shared now, for any `model` other than
   the loaded one (case-insensitive); without it a placeholder name is still served.
 - The shared lane is the other direction: a model a friend lends this box. A chat
