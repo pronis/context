@@ -16,7 +16,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 from starlette.routing import Route
 
-from hai_context.auth import CREDENTIAL_HEADERS, GATEWAY, principal, redact
+from hai_context.auth import CREDENTIAL_HEADERS, GATEWAY, SURFACE, principal, redact
 from hai_context.cloud import (
     PASSTHROUGH_PURPOSE,
     PASSTHROUGH_RESERVE_USD,
@@ -54,7 +54,7 @@ from hai_context.egress import (
     settle_egress,
 )
 from hai_context.events import EventHub
-from hai_context.guests import Gate, ReleasingStream
+from hai_context.guests import Gate, GuestUsage, ReleasingStream, read_sharing
 from hai_context.identity import AUDIENCE_HEADER, KIND_HEADER, inject_identity, resolve_audience
 from hai_context.instructions import compact_instructions
 from hai_context.ledger import (
@@ -380,6 +380,7 @@ def create_app(
     scroll = ScrollStore(config.db_path, window_tokens=config.window_tokens)
     juice = JuiceStash(config.db_path)
     ledger = Ledger(config.db_path)
+    guest_usage = GuestUsage(config.db_path)
     client = upstream_client or httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10.0))
     # Shared with the guest door (guests.py): it is how the door sees the owner's requests.
     gate = gate or Gate()
@@ -625,6 +626,32 @@ def create_app(
                 "tokens_spent": store.tokens_spent(start=start, end=end),
             }
         )
+
+    async def guests_usage(request: Request) -> JSONResponse:
+        """What the owner's guests used, from the door's token counts: per login today and over
+        the last 30 days, beside each login's daily cap. Counts only, and only the cockpit's
+        backend reads them: another principal's token is a leaked one, not a reader."""
+        who = principal(request.headers, config.tokens)
+        if who is None:
+            return _error(401, "local token missing or wrong", "invalid_api_key")
+        if who != SURFACE:
+            return _error(
+                403, f"principal {who!r} may not read guest usage: that is the {SURFACE}'s",
+                "principal_forbidden",
+            )
+        sharing = read_sharing()
+        counted = guest_usage.report()
+        zero = {"prompt_tokens": 0, "completion_tokens": 0, "requests": 0}
+        # A login removed from sharing.json keeps its history; a listed one with none shows zeros.
+        guests = {
+            login: {
+                "daily_tokens": sharing.guests.get(login),
+                "today": counted.get(login, {}).get("today", zero),
+                "last_30_days": counted.get(login, {}).get("window", zero),
+            }
+            for login in sorted(set(sharing.guests) | set(counted))
+        }
+        return JSONResponse({"day": datetime.now(UTC).date().isoformat(), "guests": guests})
 
     async def egress_stream(request: Request) -> Response:
         """The descriptors as they happen, SSE on this box's own port: the cockpit sees what
@@ -1288,6 +1315,7 @@ def create_app(
             scroll.close()
             juice.close()
             ledger.close()
+            guest_usage.close()
 
     app = Starlette(
         routes=[
@@ -1301,6 +1329,7 @@ def create_app(
             Route("/v1/cloud/ledger", cloud_ledger),
             Route("/v1/cloud/egress", egress_stream),
             Route("/v1/tokens/spent", tokens_spent),
+            Route("/v1/guests/usage", guests_usage),
             Route("/v1/models", models_route, methods=["GET"]),
             Route("/v1/{rest:path}", proxy, methods=["GET", "POST", "DELETE"]),
         ],
@@ -1312,6 +1341,7 @@ def create_app(
     app.state.juice = juice
     app.state.slots = slots
     app.state.ledger = ledger
+    app.state.guest_usage = guest_usage
     app.state.events = events
     app.state.gate = gate
     app.state.client = client

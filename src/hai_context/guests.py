@@ -16,7 +16,7 @@ import sqlite3
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -224,6 +224,28 @@ class GuestUsage:
             (day, login),
         ).fetchone()
         return int(total)
+
+    def report(self, days: int = 30, now: datetime | None = None) -> dict[str, dict[str, dict]]:
+        """Per login, today and the last `days` days (today included): prompt tokens,
+        completion tokens and requests. The day is the UTC day the caps count by."""
+        today = (now or datetime.now(UTC)).date()
+        since = (today - timedelta(days=days - 1)).isoformat()
+        out: dict[str, dict[str, dict]] = {}
+        for login, day, prompt, completion, requests in self._db.execute(
+            "SELECT login, day, SUM(prompt_tokens), SUM(completion_tokens), COUNT(*)"
+            " FROM guest_usage WHERE day >= ? AND day <= ? GROUP BY login, day",
+            (since, today.isoformat()),
+        ):
+            entry = out.setdefault(login, {"today": dict(_ZERO), "window": dict(_ZERO)})
+            for key, value in (("prompt_tokens", prompt), ("completion_tokens", completion),
+                               ("requests", requests)):  # fmt: skip
+                entry["window"][key] += value
+                if day == today.isoformat():
+                    entry["today"][key] += value
+        return out
+
+
+_ZERO = {"prompt_tokens": 0, "completion_tokens": 0, "requests": 0}
 
 
 def guest_body(raw: bytes) -> dict | None:

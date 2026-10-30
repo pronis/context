@@ -11,6 +11,8 @@ from collections.abc import Mapping
 
 # The engine (`jarvis serve`), the one principal allowed to escalate to the cloud.
 GATEWAY = "gateway"
+# The cockpit's backend: the one principal that may read what guests used (app.guests_usage).
+SURFACE = "surface"
 
 # An OpenAI client sends the key as a bearer; the sense adapters send a plain header.
 CREDENTIAL_HEADERS = ("authorization", "x-api-key", "api-key", "x-hai-token")

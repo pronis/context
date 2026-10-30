@@ -132,6 +132,7 @@ is a separate decision.
 | endpoint | answer |
 | --- | --- |
 | `GET /v1/tokens/spent` | `{day, since, until, tokens_spent}` for today |
+| `GET /v1/guests/usage` | `surface` only: per guest login, `{daily_tokens, today, last_30_days}` token counts and requests |
 
 `since`/`until` bracket the owner's local calendar day, not UTC's, converted to the UTC
 bounds `started_at` is stored in — drawn proxy-side so every caller gets the same day

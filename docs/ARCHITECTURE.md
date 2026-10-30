@@ -47,6 +47,12 @@ here and nothing else. This repo never reaches into the core, and never decides
   model each remote lends (asked at once, 3 seconds each), or one unavailable
   `shared/<name>` entry with the reason; with no remotes the answer is the upstream's
   own bytes.
+- `GET /v1/guests/usage` is the cockpit's read of the door's token counts: per login,
+  today (UTC day, the day the caps count by) and the last 30 days, each as prompt
+  tokens, completion tokens and requests, beside the login's `daily_tokens` from
+  `sharing.json` (`null` for a login since removed; a listed login with no use shows
+  zeros). Only the `surface` principal reads it (401 with no token, 403 for any other);
+  the door itself answers 404 there. It reads the local database and calls nothing out.
 
 ## How it enters OpenJarvis
 
