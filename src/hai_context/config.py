@@ -66,6 +66,8 @@ class Config:
     # on any connection. The guest door asks it only when this port answers, so a friend's
     # listing never wakes a model unloaded until needed; "" asks the upstream every time.
     llama_backend: str = ""
+    # The host's SearXNG, which the door lends guests through `GET /v1/search`; "" offers none.
+    searxng: str = ""
     window_tokens: int = DEFAULT_WINDOW_TOKENS
     # llama-server slots serving this session; correct only at -np 1 (slots.py).
     slot_parallel: int = 1
@@ -117,6 +119,7 @@ class Config:
             port=int(env.get("HAI_CONTEXT_PORT", DEFAULT_PORT)),
             guest_port=int(env.get("HAI_GUEST_PORT", DEFAULT_GUEST_PORT)),
             llama_backend=env.get("HAI_LLAMA_BACKEND", "127.0.0.1:18713"),
+            searxng=env.get("HAI_SEARXNG_URL", "http://127.0.0.1:18711").rstrip("/"),
             window_tokens=int(env.get("HAI_CONTEXT_WINDOW", DEFAULT_WINDOW_TOKENS)),
             slot_parallel=int(env.get("HAI_CONTEXT_SLOT_PARALLEL", "1")),
             artifact_floor_bytes=int(env.get("HAI_CONTEXT_ARTIFACT_FLOOR", str(FLOOR_BYTES))),

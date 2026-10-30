@@ -50,6 +50,12 @@ DEFAULT_MAX_BODY_BYTES = 4 * 1024 * 1024
 # Requests one login may have running or queued: the cap is checked before a request runs,
 # so requests sent at once would all pass it.
 DEFAULT_REQUESTS_PER_LOGIN = 1
+# Web searches one login may run a day through the host's SearXNG (`GET /v1/search`).
+DEFAULT_DAILY_SEARCHES = 200
+# Longer than any question a person types; past it a body is being smuggled in a query.
+MAX_QUERY_CHARS = 500
+SEARCH_PAGES = 10
+_LANGUAGE = re.compile(r"all|auto|[a-z]{2,3}(-[a-z]{2,4})?", re.IGNORECASE)
 
 # Everything else a llama-server body can carry (id_slot, lora, cache_prompt, grammar,
 # n_probs, samplers, ...) steers the host's server, not the model's answer: dropped.
@@ -89,6 +95,7 @@ class Sharing:
     gpu_yield: bool = True  # another program on the card holds guests back
     gpu_unload: bool = True  # another program taking the card unloads the model, once
     gpu_ignore: tuple[str, ...] = ()  # programs the owner knows are fine on the card
+    daily_searches: int = DEFAULT_DAILY_SEARCHES  # per login, through `GET /v1/search`
 
 
 def gpu_users(proc: str | Path = "/proc", ignore: tuple[str, ...] = ()) -> list[str]:
@@ -168,6 +175,7 @@ def read_sharing(path: Path | None = None) -> Sharing:
         max_tokens=_positive(raw.get("max_tokens")) or DEFAULT_MAX_TOKENS,
         max_body_bytes=_positive(raw.get("max_body_bytes")) or DEFAULT_MAX_BODY_BYTES,
         requests_per_login=_positive(raw.get("requests_per_login")) or DEFAULT_REQUESTS_PER_LOGIN,
+        daily_searches=_positive(raw.get("daily_searches")) or DEFAULT_DAILY_SEARCHES,
         gpu_yield=raw.get("gpu_yield") is not False,
         gpu_unload=raw.get("gpu_unload") is not False,
         gpu_ignore=tuple(
@@ -320,6 +328,10 @@ class GuestUsage:
             " login TEXT NOT NULL, model TEXT NOT NULL, prompt_tokens INTEGER NOT NULL,"
             " completion_tokens INTEGER NOT NULL)"
         )
+        # One row per search: the day and the login, never the query.
+        self._db.execute(
+            "CREATE TABLE IF NOT EXISTS guest_searches (day TEXT NOT NULL, login TEXT NOT NULL)"
+        )
         self._db.commit()
 
     def close(self) -> None:
@@ -344,9 +356,21 @@ class GuestUsage:
         ).fetchone()
         return int(total)
 
+    def add_search(self, login: str, now: datetime | None = None) -> None:
+        day = (now or datetime.now(UTC)).date().isoformat()
+        self._db.execute("INSERT INTO guest_searches VALUES (?, ?)", (day, login))
+        self._db.commit()
+
+    def searches_today(self, login: str, now: datetime | None = None) -> int:
+        day = (now or datetime.now(UTC)).date().isoformat()
+        (count,) = self._db.execute(
+            "SELECT COUNT(*) FROM guest_searches WHERE day = ? AND login = ?", (day, login)
+        ).fetchone()
+        return int(count)
+
     def report(self, days: int = 30, now: datetime | None = None) -> dict[str, dict[str, dict]]:
         """Per login, today and the last `days` days (today included): prompt tokens,
-        completion tokens and requests. The day is the UTC day the caps count by."""
+        completion tokens, requests and searches. The day is the UTC day the caps count by."""
         today = (now or datetime.now(UTC)).date()
         since = (today - timedelta(days=days - 1)).isoformat()
         out: dict[str, dict[str, dict]] = {}
@@ -355,16 +379,25 @@ class GuestUsage:
             " FROM guest_usage WHERE day >= ? AND day <= ? GROUP BY login, day",
             (since, today.isoformat()),
         ):
-            entry = out.setdefault(login, {"today": dict(_ZERO), "window": dict(_ZERO)})
+            entry = out.setdefault(login, {"today": dict(USAGE_ZERO), "window": dict(USAGE_ZERO)})
             for key, value in (("prompt_tokens", prompt), ("completion_tokens", completion),
                                ("requests", requests)):  # fmt: skip
                 entry["window"][key] += value
                 if day == today.isoformat():
                     entry["today"][key] += value
+        for login, day, searches in self._db.execute(
+            "SELECT login, day, COUNT(*) FROM guest_searches WHERE day >= ? AND day <= ?"
+            " GROUP BY login, day",
+            (since, today.isoformat()),
+        ):
+            entry = out.setdefault(login, {"today": dict(USAGE_ZERO), "window": dict(USAGE_ZERO)})
+            entry["window"]["searches"] += searches
+            if day == today.isoformat():
+                entry["today"]["searches"] += searches
         return out
 
 
-_ZERO = {"prompt_tokens": 0, "completion_tokens": 0, "requests": 0}
+USAGE_ZERO = {"prompt_tokens": 0, "completion_tokens": 0, "requests": 0, "searches": 0}
 
 
 def guest_body(raw: bytes, max_tokens: int = DEFAULT_MAX_TOKENS) -> dict | None:
@@ -455,10 +488,49 @@ async def _asleep(backend: str) -> bool:
     return False
 
 
-def create_guest_app(config: Config, gate: Gate, client: httpx.AsyncClient) -> Starlette:
+def search_params(query: dict[str, str]) -> dict[str, str] | None:
+    """What a guest search passes on to SearXNG: the query, and the language and page when they
+    are well formed, else None. Every other parameter (engines, categories, a time range, a
+    result format) stays the host's, so a guest cannot steer the service."""
+    q = query.get("q", "").strip()
+    if not q or len(q) > MAX_QUERY_CHARS:
+        return None
+    params = {"q": q, "format": "json"}
+    language = query.get("language", "")
+    if _LANGUAGE.fullmatch(language):
+        params["language"] = language
+    page = query.get("pageno", "")
+    if page.isdigit() and 1 <= int(page) <= SEARCH_PAGES:
+        params["pageno"] = page
+    return params
+
+
+def search_results(payload: object) -> list[dict[str, str]]:
+    """SearXNG's answer cut to what a reader cites: title, address and summary of each web
+    result. Infoboxes, engine names and the instance's own fields stay on the host."""
+    results = payload.get("results") if isinstance(payload, dict) else None
+    out = []
+    for item in results if isinstance(results, list) else []:
+        url = item.get("url") if isinstance(item, dict) else None
+        if isinstance(url, str) and url.startswith(("http://", "https://")):
+            out.append({
+                "title": str(item.get("title") or ""),
+                "url": url,
+                "content": str(item.get("content") or ""),
+            })  # fmt: skip
+    return out
+
+
+def create_guest_app(
+    config: Config,
+    gate: Gate,
+    client: httpx.AsyncClient,
+    search_client: httpx.AsyncClient | None = None,
+) -> Starlette:
     """`client` is the owner app's, so the llama key is added by its `BackendKey`; the guest's
-    own headers are never forwarded."""
+    own headers are never forwarded. `search_client` reaches SearXNG and carries no key."""
     usage = GuestUsage(config.db_path)
+    searcher = search_client or httpx.AsyncClient(timeout=httpx.Timeout(15.0))
     busy: dict[str, set[object]] = {}  # login -> the marks of its requests running or queued
 
     async def loaded(shared: tuple[str, ...]) -> Loaded | None:
@@ -471,7 +543,9 @@ def create_guest_app(config: Config, gate: Gate, client: httpx.AsyncClient) -> S
 
     async def door(request: Request) -> Response:
         route = (request.method, request.url.path)
-        if route not in (("GET", "/v1/models"), ("POST", "/v1/chat/completions")):
+        if route not in (
+            ("GET", "/v1/models"), ("POST", "/v1/chat/completions"), ("GET", "/v1/search")
+        ):
             return _error(404, "not found", "not_found")
         settings = read_sharing()
         if not settings.on:
@@ -483,6 +557,8 @@ def create_guest_app(config: Config, gate: Gate, client: httpx.AsyncClient) -> S
             return _error(401, "no Tailscale identity on the request", "unauthenticated")
         if login not in settings.guests:
             return _error(403, "this login is not on the owner's guest list", "not_a_guest")
+        if request.url.path == "/v1/search":
+            return await search(request, settings, login)
         # Before anything asks the model server, which could load the model onto the card. The
         # program is not named: what the owner runs is not the guest's to know.
         if request.method == "POST" and await gate.gpu_busy():
@@ -598,6 +674,31 @@ def create_guest_app(config: Config, gate: Gate, client: httpx.AsyncClient) -> S
                 if cancel is not None:
                     gate.release_guest(cancel)
 
+    async def search(request: Request, settings: Sharing, login: str) -> Response:
+        """A web search through the host's SearXNG. Not the model: no gate, no card check.
+        The query is passed on and forgotten: only the day's count per login is kept."""
+        if not config.searxng:
+            return _error(503, "the owner offers no web search", "search_off")
+        params = search_params(dict(request.query_params))
+        if params is None:
+            return _error(
+                400, f"expected a query `q` of 1 to {MAX_QUERY_CHARS} characters", "invalid_request"
+            )
+        if usage.searches_today(login) >= settings.daily_searches:
+            return _error(429, "daily search cap reached", "daily_search_cap")
+        # Counted before it runs, so a failing search still uses one: a guest cannot retry a
+        # broken service into a flood of upstream queries.
+        usage.add_search(login)
+        try:
+            # A form body rather than a query string: no URL carrying the words reaches a log.
+            response = await searcher.post(config.searxng + "/search", data=params)
+            response.raise_for_status()
+            payload = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            return _error(502, f"the search service did not answer: {type(exc).__name__}",
+                          "upstream")  # fmt: skip
+        return JSONResponse({"query": params["q"], "results": search_results(payload)})
+
     async def whole(
         response: httpx.Response, cancel: asyncio.Event, login: str, model: str, estimate: int
     ) -> Response:
@@ -675,6 +776,8 @@ def create_guest_app(config: Config, gate: Gate, client: httpx.AsyncClient) -> S
         finally:
             watch.cancel()
             usage.close()
+            if search_client is None:
+                await searcher.aclose()
 
     app = Starlette(
         # One catch-all, so a wrong method or path is a 404 and not a 405 that names a route.
@@ -694,6 +797,7 @@ def create_guest_app(config: Config, gate: Gate, client: httpx.AsyncClient) -> S
 
 __all__ = [
     "STRICT_HEADER",
+    "USAGE_ZERO",
     "Gate",
     "GuestUsage",
     "ReleasingStream",
@@ -701,4 +805,6 @@ __all__ = [
     "create_guest_app",
     "guest_body",
     "read_sharing",
+    "search_params",
+    "search_results",
 ]

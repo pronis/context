@@ -16,7 +16,12 @@ from tests.conftest import TOKEN
 
 SURFACE_TOKEN = "surface-only-secret"
 USAGE = "/v1/guests/usage"
-ZERO = {"prompt_tokens": 0, "completion_tokens": 0, "requests": 0}
+ZERO = {"prompt_tokens": 0, "completion_tokens": 0, "requests": 0, "searches": 0}
+
+
+def used(prompt: int, completion: int, requests: int, searches: int = 0) -> dict[str, int]:
+    return {"prompt_tokens": prompt, "completion_tokens": completion, "requests": requests,
+            "searches": searches}  # fmt: skip
 
 
 @pytest.fixture
@@ -47,11 +52,11 @@ def test_report_sums_per_login_for_today_and_the_window_and_drops_older_days(tmp
 
     report = usage.report(now=now)
 
-    assert report["a@x"]["today"] == {"prompt_tokens": 11, "completion_tokens": 6, "requests": 2}
+    assert report["a@x"]["today"] == used(11, 6, 2)
     assert report["a@x"]["window"] == {
-        "prompt_tokens": 111, "completion_tokens": 56, "requests": 3}  # fmt: skip
+        "prompt_tokens": 111, "completion_tokens": 56, "requests": 3, "searches": 0}  # fmt: skip
     assert report["b@x"]["today"] == ZERO
-    assert report["b@x"]["window"] == {"prompt_tokens": 7, "completion_tokens": 3, "requests": 1}
+    assert report["b@x"]["window"] == used(7, 3, 1)
 
 
 async def test_surface_reads_counts_beside_the_caps_and_nothing_else(app, ctx, sharing_file):
@@ -72,8 +77,8 @@ async def test_surface_reads_counts_beside_the_caps_and_nothing_else(app, ctx, s
     assert body["guests"] == {
         "friend@github": {
             "daily_tokens": 500,
-            "today": {"prompt_tokens": 7, "completion_tokens": 3, "requests": 1},
-            "last_30_days": {"prompt_tokens": 27, "completion_tokens": 13, "requests": 2},
+            "today": used(7, 3, 1),
+            "last_30_days": used(27, 13, 2),
         },
         # Listed, never used: zeros, so the panel shows a row for every person named.
         "quiet@github": {"daily_tokens": 9, "today": ZERO, "last_30_days": ZERO},
@@ -81,7 +86,7 @@ async def test_surface_reads_counts_beside_the_caps_and_nothing_else(app, ctx, s
         "gone@github": {
             "daily_tokens": None,
             "today": ZERO,
-            "last_30_days": {"prompt_tokens": 4, "completion_tokens": 4, "requests": 1},
+            "last_30_days": used(4, 4, 1),
         },
     }
 

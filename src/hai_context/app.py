@@ -54,7 +54,7 @@ from hai_context.egress import (
     settle_egress,
 )
 from hai_context.events import EventHub
-from hai_context.guests import Gate, GuestUsage, ReleasingStream, read_sharing
+from hai_context.guests import USAGE_ZERO, Gate, GuestUsage, ReleasingStream, read_sharing
 from hai_context.identity import AUDIENCE_HEADER, KIND_HEADER, inject_identity, resolve_audience
 from hai_context.instructions import compact_instructions
 from hai_context.ledger import (
@@ -641,7 +641,7 @@ def create_app(
             )
         sharing = read_sharing()
         counted = guest_usage.report()
-        zero = {"prompt_tokens": 0, "completion_tokens": 0, "requests": 0}
+        zero = dict(USAGE_ZERO)
         # A login removed from sharing.json keeps its history; a listed one with none shows zeros.
         guests = {
             login: {
@@ -651,7 +651,11 @@ def create_app(
             }
             for login in sorted(set(sharing.guests) | set(counted))
         }
-        return JSONResponse({"day": datetime.now(UTC).date().isoformat(), "guests": guests})
+        return JSONResponse({
+            "day": datetime.now(UTC).date().isoformat(),
+            "daily_searches": sharing.daily_searches,
+            "guests": guests,
+        })  # fmt: skip
 
     async def egress_stream(request: Request) -> Response:
         """The descriptors as they happen, SSE on this box's own port: the cockpit sees what
