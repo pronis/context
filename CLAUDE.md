@@ -9,6 +9,8 @@ are documented in `README.md`.
 - `escalate()` assembles its own messages from the scroll and forwards role and content only, with no tools and no stream, so an agent's tool loop never fits through it (DECISIONS D.24).
 - An agent reaches a cloud model through `cloud_passthrough` instead: a body naming a `cloud.PASSTHROUGH_MODELS` slug is forwarded whole — tools and stream included — under the caps, the redaction pass, the egress descriptor and the ledger (DECISIONS D.43).
 - That lane cannot assert provenance, because the body is not one this proxy assembled; a new cloud socket is classified `metered-no-provenance` in `machine/contracts/test_every_outbound_route_is_fenced.py`, never `fenced`.
+- A change that adds, moves or removes an outbound call also runs hai-os's `machine/contracts/` tests: only they enumerate the routes, and hai-context's own gate stays green on a stale record.
+- `/v1/models` is the engine's 2 s health probe: nothing that waits on the network (a friend's box) joins it; such entries go behind `?shared=only`.
 - The caps a call is judged against are `caps_now()` — the dial's `~/.config/hai/cloud-caps.json` over `config.cloud.*`, field by field, per request; a test must point `cloud.CAPS_FILE` at `tmp_path` or it reads the owner's live caps.
 - A test that isolates the token file must isolate the token store too: `TOKEN_FILE`/`--token-file` alone leaves `~/.config/hai/tokens/<principal>` answering, and the fail-closed path under test never runs.
 
