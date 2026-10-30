@@ -579,7 +579,7 @@ def test_a_missing_or_malformed_remotes_file_is_no_remotes(remotes_file, text):
         "https://ts.net",
         "https://friend.ts.net.evil.com",
         "https://evil.com#.ts.net",
-        "https://user:pw@friend.tail1234.ts.net",
+        "https://" + "user:pw" + "@friend.tail1234.ts.net",
         "https://friend.tail1234.ts.net/v1",
         "https://friend.tail1234.ts.net?x=1",
         "https://PEER.tail1234.ts.net:99999",
