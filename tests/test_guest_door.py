@@ -1,0 +1,348 @@
+"""The guest door: what a shared-model guest can and cannot reach, and who goes first."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sqlite3
+
+import httpx
+import pytest
+
+from hai_context.app import create_app
+from hai_context.guests import (
+    ALLOWED_FIELDS,
+    Gate,
+    GuestUsage,
+    create_guest_app,
+    read_sharing,
+)
+from tests.conftest import TOKEN
+
+CHAT = "/v1/chat/completions"
+LOGIN = {"tailscale-user-login": "friend@github"}
+SECRET_TEXT = "the-guest-prompt-nobody-may-keep"
+USAGE_FRAME = b'data: {"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":3}}\n\n'
+SHARING = {
+    "on": True,
+    "models": ["model-a"],
+    "guests": {"friend@github": {"daily_tokens": 100}},
+}
+
+
+class ModelServer(httpx.AsyncBaseTransport):
+    """A llama-server with one model loaded. A chat whose last message says `slow` stops after
+    its first chunk until `go` is set; `closed` is set when the reader walks away mid-answer."""
+
+    def __init__(self) -> None:
+        self.models = ["model-a.gguf"]
+        self.chats: list[httpx.Request] = []
+        self.probed: list[str] = []
+        self.go = asyncio.Event()
+        self.closed = asyncio.Event()
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        request.read()
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": m} for m in self.models]})
+        if request.url.path != CHAT:
+            # /tokenize, /props, /slots: the owner's app probes them, the door never does.
+            self.probed.append(request.url.path)
+            return httpx.Response(404, json={})
+        self.chats.append(request)
+        slow = json.loads(request.content)["messages"][-1]["content"] == "slow"
+
+        async def body():
+            try:
+                yield b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n'
+                if slow:
+                    await self.go.wait()
+                yield USAGE_FRAME
+                yield b"data: [DONE]\n\n"
+            except (asyncio.CancelledError, GeneratorExit):
+                self.closed.set()
+                raise
+
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body())
+
+
+@pytest.fixture
+def model() -> ModelServer:
+    return ModelServer()
+
+
+@pytest.fixture
+def sharing(sharing_file):
+    def write(**changes) -> None:
+        sharing_file.write_text(json.dumps({**SHARING, **changes}))
+
+    write()
+    return write
+
+
+@pytest.fixture
+def owner_app(config, model):
+    return create_app(config, httpx.AsyncClient(transport=model))
+
+
+@pytest.fixture
+def door(config, owner_app):
+    return create_guest_app(config, owner_app.state.gate, owner_app.state.client)
+
+
+def talk(app) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://ctx")
+
+
+def chat(content: str = "hello", **extra) -> dict:
+    return {"model": "whatever", "messages": [{"role": "user", "content": content}],
+            "stream": True, **extra}  # fmt: skip
+
+
+def owner_chat(owner, content: str = "owner") -> asyncio.Task:
+    return asyncio.ensure_future(
+        owner.post(CHAT, json=chat(content), headers={"authorization": f"Bearer {TOKEN}"})
+    )
+
+
+async def within(awaitable):
+    """A gate that leaks hangs a request forever; fail instead of hanging the suite."""
+    return await asyncio.wait_for(awaitable, 5)
+
+
+async def settle() -> None:
+    await asyncio.sleep(0.05)
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", CHAT),
+        ("POST", "/v1/models"),
+        ("GET", "/v1/context/search"),
+        ("GET", "/v1/context/sessions/x"),
+        ("POST", "/v1/context/compactions/1/restore"),
+        ("GET", "/v1/cloud/ledger"),
+        ("GET", "/v1/cloud/egress"),
+        ("GET", "/v1/tokens/spent"),
+        ("GET", "/healthz"),
+        ("GET", "/slots"),
+        ("POST", "/lora-adapters"),
+        ("POST", "/v1/responses"),
+        ("POST", "/v1/messages"),
+        ("POST", "/infill"),
+        ("DELETE", CHAT),
+    ],
+)
+async def test_every_other_route_is_404_even_for_a_valid_guest(door, sharing, model, method, path):
+    async with talk(door) as guest:
+        response = await guest.request(method, path, headers=LOGIN, json=chat())
+
+    assert response.status_code == 404
+    assert model.chats == [] and model.probed == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [None, "not json", "[]", '{"on": "yes"}', '{"on": 1, "models": ["model-a"]}'],
+)
+async def test_missing_or_malformed_sharing_file_is_off(door, sharing_file, model, text):
+    if text is not None:
+        sharing_file.write_text(text)
+    async with talk(door) as guest:
+        response = await guest.post(CHAT, headers=LOGIN, json=chat())
+
+    assert response.status_code == 503
+    assert model.chats == []
+
+
+def test_malformed_guest_entries_are_absent_not_unlimited(sharing_file):
+    sharing_file.write_text(
+        json.dumps(
+            {
+                "on": True,
+                "policy": "sideways",
+                "models": ["a", 7],
+                "guests": {
+                    "ok@x": {"daily_tokens": 5},
+                    "str@x": {"daily_tokens": "5"},
+                    "bool@x": {"daily_tokens": True},
+                    "zero@x": {"daily_tokens": 0},
+                    "bare@x": 5,
+                },
+            }
+        )
+    )
+
+    settings = read_sharing()
+
+    assert settings.guests == {"ok@x": 5}
+    assert settings.models == ("a",)
+    assert settings.policy == "finish"
+
+
+async def test_no_identity_unknown_login_unshared_model_and_spent_cap_are_refused(
+    door, owner_app, sharing, model
+):
+    async with talk(door) as guest:
+        # A bearer token is not an identity here; only the Tailscale header is.
+        bearer = await guest.post(CHAT, headers={"authorization": f"Bearer {TOKEN}"}, json=chat())
+        stranger = await guest.post(
+            CHAT, headers={"tailscale-user-login": "stranger@github"}, json=chat()
+        )
+        model.models = ["other-model.gguf"]
+        unshared = await guest.post(CHAT, headers=LOGIN, json=chat())
+        listing = await guest.get("/v1/models", headers=LOGIN)
+        model.models = ["model-a.gguf"]
+        door.state.usage.add("friend@github", "model-a.gguf", 60, 40)
+        capped = await guest.post(CHAT, headers=LOGIN, json=chat())
+
+    assert [r.status_code for r in (bearer, stranger, unshared, capped)] == [401, 403, 403, 429]
+    assert listing.json()["data"] == []
+    assert model.chats == [] and model.probed == []
+
+
+async def test_models_lists_only_the_shared_loaded_model(door, sharing, model):
+    model.models = ["model-a.gguf", "other.gguf"]
+    async with talk(door) as guest:
+        response = await guest.get("/v1/models", headers=LOGIN)
+
+    assert [m["id"] for m in response.json()["data"]] == ["model-a.gguf"]
+
+
+async def test_only_allowlisted_fields_reach_the_model_and_usage_is_forced(
+    door, sharing, model, backend_key_file
+):
+    backend_key_file.parent.mkdir(parents=True, exist_ok=True)
+    backend_key_file.write_text("fake-llama-key")
+    junk = {
+        "id_slot": 3, "lora": [{"id": 0}], "cache_prompt": True, "grammar": "root ::= x",
+        "n_probs": 5, "samplers": ["top_k"], "n": 4, "stream_options": {"include_usage": False},
+    }  # fmt: skip
+    async with talk(door) as guest:
+        await guest.post(
+            CHAT,
+            headers={**LOGIN, "authorization": "Bearer guest-supplied", "x-extra": "1"},
+            json=chat(temperature=0.2, **junk),
+        )
+
+    (upstream_request,) = model.chats
+    sent = json.loads(upstream_request.content)
+    assert sent["temperature"] == 0.2
+    assert set(sent) <= set(ALLOWED_FIELDS)
+    assert not set(junk) - {"stream_options"} & set(sent)
+    assert sent["stream_options"] == {"include_usage": True}
+    assert sent["model"] == "model-a.gguf"
+    assert upstream_request.headers["authorization"] == "Bearer fake-llama-key"
+    assert "tailscale-user-login" not in upstream_request.headers
+    assert "x-extra" not in upstream_request.headers
+
+
+async def test_a_guest_waits_while_an_owner_request_is_in_flight(
+    door, owner_app, sharing, model
+):
+    async with talk(owner_app) as owner, talk(door) as guest:
+        owner_call = owner_chat(owner, "slow")
+        await settle()
+        guest_call = asyncio.ensure_future(guest.post(CHAT, headers=LOGIN, json=chat()))
+        await settle()
+        assert len(model.chats) == 1 and not guest_call.done()
+
+        model.go.set()
+        await within(owner_call)
+        answer = await within(guest_call)
+
+    assert len(model.chats) == 2
+    assert b"[DONE]" in answer.content
+
+
+async def test_stop_policy_cuts_a_running_guest_stream_when_the_owner_starts(
+    door, owner_app, sharing, model
+):
+    sharing(policy="stop")
+    async with talk(owner_app) as owner, talk(door) as guest:
+        guest_call = asyncio.ensure_future(guest.post(CHAT, headers=LOGIN, json=chat("slow")))
+        await settle()
+        owner_reply = await within(owner_chat(owner))
+        cut = await within(guest_call)
+        again = await within(guest.post(CHAT, headers=LOGIN, json=chat()))
+
+    assert owner_reply.status_code == 200
+    assert b'"type": "owner_priority"' in cut.content
+    assert cut.content.rstrip().endswith(b"data: [DONE]")
+    assert b'"usage"' not in cut.content
+    assert model.closed.is_set()
+    # The cut answer is counted (no usage frame arrived: estimated), and the model is free again.
+    assert b"[DONE]" in again.content
+    rows = door.state.usage._db.execute(
+        "SELECT prompt_tokens, completion_tokens FROM guest_usage ORDER BY rowid"
+    ).fetchall()
+    assert rows == [(0, 1), (7, 3)]
+
+
+async def test_finish_policy_lets_the_guest_answer_run_to_its_end(
+    door, owner_app, sharing, model
+):
+    async with talk(owner_app) as owner, talk(door) as guest:
+        guest_call = asyncio.ensure_future(guest.post(CHAT, headers=LOGIN, json=chat("slow")))
+        await settle()
+        owner_call = owner_chat(owner)
+        await settle()
+        model.go.set()
+        answer = await within(guest_call)
+        await within(owner_call)
+
+    assert b"owner_priority" not in answer.content
+    assert USAGE_FRAME in answer.content
+    assert not model.closed.is_set()
+
+
+async def test_a_guest_chat_leaves_only_token_counts(door, owner_app, config, sharing, model):
+    tables = lambda db: {  # noqa: E731
+        name: db.execute(f"SELECT count(*) FROM {name}").fetchone()[0]
+        for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        if name != "guest_usage" and not name.startswith("sqlite_")
+    }
+    db = sqlite3.connect(config.db_path)
+    before = tables(db)
+    assert {"exchanges"} <= set(before)
+    async with talk(door) as guest:
+        await guest.post(CHAT, headers=LOGIN, json=chat(SECRET_TEXT))
+
+    assert tables(db) == before
+    assert owner_app.state.store.exchanges() == []
+    assert db.execute("SELECT login, model, prompt_tokens, completion_tokens FROM guest_usage"
+                      ).fetchall() == [("friend@github", "model-a.gguf", 7, 3)]  # fmt: skip
+    on_disk = b"".join(p.read_bytes() for p in config.db_path.parent.glob("transcripts.sqlite3*"))
+    assert SECRET_TEXT.encode() not in on_disk
+
+
+def test_usage_is_summed_per_login_and_day(tmp_path):
+    from datetime import UTC, datetime
+
+    usage = GuestUsage(tmp_path / "u.sqlite3")
+    monday = datetime(2026, 10, 26, 23, 59, tzinfo=UTC)
+    tuesday = datetime(2026, 10, 27, 0, 1, tzinfo=UTC)
+    usage.add("a@x", "m", 10, 5, now=monday)
+    usage.add("a@x", "m", 1, 1, now=monday)
+    usage.add("b@x", "m", 100, 100, now=monday)
+    usage.add("a@x", "m", 2, 2, now=tuesday)
+
+    assert usage.spent_today("a@x", now=monday) == 17
+    assert usage.spent_today("a@x", now=tuesday) == 4
+    assert usage.spent_today("b@x", now=monday) == 200
+    assert usage.spent_today("nobody@x", now=monday) == 0
+
+
+async def test_the_owner_mark_is_released_on_every_exit(owner_app, model):
+    gate: Gate = owner_app.state.gate
+    async with talk(owner_app) as owner:
+        await within(owner.post(CHAT, json=chat(), headers={"authorization": f"Bearer {TOKEN}"}))
+        assert gate._owners == 0
+        owner_app.state.client._transport = httpx.MockTransport(
+            lambda request: (_ for _ in ()).throw(httpx.ConnectError("down"))
+        )
+        down = await owner.post(CHAT, json=chat(), headers={"authorization": f"Bearer {TOKEN}"})
+
+    assert down.status_code == 502
+    assert gate._owners == 0

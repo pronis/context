@@ -51,6 +51,7 @@ from hai_context.egress import (
     service_of,
 )
 from hai_context.events import EventHub
+from hai_context.guests import Gate
 from hai_context.identity import AUDIENCE_HEADER, KIND_HEADER, inject_identity, resolve_audience
 from hai_context.instructions import compact_instructions
 from hai_context.ledger import (
@@ -363,6 +364,7 @@ def create_app(
     upstream_client: httpx.AsyncClient | None = None,
     doubleshot_refiner: Refiner | None = None,
     concept_catalog: dict[str, str] | None = None,
+    gate: Gate | None = None,
 ) -> Starlette:
     # Privacy mode refuses to construct, never merely to call: both upstreams are checked
     # here, at boot, and the error names the service and the config line that enables it.
@@ -375,6 +377,8 @@ def create_app(
     juice = JuiceStash(config.db_path)
     ledger = Ledger(config.db_path)
     client = upstream_client or httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10.0))
+    # Shared with the guest door (guests.py): it is how the door sees the owner's requests.
+    gate = gate or Gate()
     client.auth = BackendKey(config.upstream)
     counter = TokenCounter(client, config.upstream)
     window_probe = WindowProbe(client, config.upstream, config.window_tokens)
@@ -1114,140 +1118,152 @@ def create_app(
             principal=who,
         )
 
-        upstream_request = client.build_request(
-            request.method, url, content=body, headers=_forwarded_request_headers(request)
-        )
+        # Held from the send to the end of the stream, so a guest never reaches the model
+        # while the owner is using it. Every exit but the stream hands the mark back here.
+        release_owner = gate.owner_start()
+        handed_off = False
         try:
-            response = await client.send(upstream_request, stream=True)
-        except httpx.HTTPError as exc:
-            store.finish(exchange_id, status=None, error=f"{type(exc).__name__}: {exc}")
-            return _error(502, f"upstream {config.upstream} unreachable: {exc}", "upstream_error")
-
-        if messages is not None and response.status_code in CONTEXT_LENGTH_STATUSES:
-            first_body = await response.aread()
-            await response.aclose()
-            if not is_context_length_error(response.status_code, first_body):
-                # A 400/413 for some other reason: pass it through unchanged, just
-                # already read rather than streamed (there is nothing left to stream).
-                headers = _returned_response_headers(response)
-                store.finish(
-                    exchange_id, status=response.status_code, headers=headers, body=first_body
-                )
-                return Response(
-                    first_body,
-                    status_code=response.status_code,
-                    headers=_with_budget_header(headers, tracked_tokens, scroll.window_tokens),
-                    media_type=response.headers.get("content-type"),
-                )
-
-            # B3: one compacted retry — every tool result forced into an artifact
-            # preview and every tool schema down to a name and one line — before the
-            # loud failure. Not a policy decision, a last resort.
-            retried_body = compact_body(body, juice)
-            retry_request = client.build_request(
-                request.method,
-                url,
-                content=retried_body,
-                headers=_forwarded_request_headers(request),
+            upstream_request = client.build_request(
+                request.method, url, content=body, headers=_forwarded_request_headers(request)
             )
             try:
-                retry_response = await client.send(retry_request, stream=True)
-                retry_answer = await retry_response.aread()
-                await retry_response.aclose()
+                response = await client.send(upstream_request, stream=True)
             except httpx.HTTPError as exc:
-                retry_response, retry_answer = None, f"{type(exc).__name__}: {exc}".encode()
-
-            still_failing = retry_response is None or is_context_length_error(
-                retry_response.status_code, retry_answer
-            )
-            if not still_failing:
-                headers = _returned_response_headers(retry_response)
-                store.finish(
-                    exchange_id,
-                    status=retry_response.status_code,
-                    headers=headers,
-                    body=retry_answer,
-                )
-                if key is not None and retry_response.status_code == 200:
-                    reply = assistant_reply(retry_answer, headers.get("content-type", ""))
-                    if reply:
-                        await record(key, "assistant", reply, model=model)
-                    before = scroll.active_compaction(key)
-                    scroll.evict_to_budget(key)
-                    after = scroll.active_compaction(key)
-                    if after is not None and (before is None or after["id"] != before["id"]):
-                        await slots.save(key, slot_filename(key, after["id"]))
-                return Response(
-                    retry_answer,
-                    status_code=retry_response.status_code,
-                    headers=_with_budget_header(headers, tracked_tokens, scroll.window_tokens),
-                    media_type=retry_response.headers.get("content-type"),
+                store.finish(exchange_id, status=None, error=f"{type(exc).__name__}: {exc}")
+                return _error(
+                    502, f"upstream {config.upstream} unreachable: {exc}", "upstream_error"
                 )
 
-            detail = retry_answer.decode("utf-8", "replace")[:500]
-            store.finish(
-                exchange_id,
-                status=response.status_code,
-                headers=_returned_response_headers(response),
-                body=first_body,
-                error="context_length_exceeded: compacted retry did not fit either",
-            )
-            sections = scroll.section_tokens(key)
-            return JSONResponse(
-                {
-                    "error": {
-                        "message": (
-                            "context window exceeded, even after squeezing every tool"
-                            " result into an artifact and every tool schema to a name"
-                            " and one line"
-                        ),
-                        "type": "context_length_exceeded",
-                        "code": "context_length_exceeded",
-                        "upstream_detail": detail,
-                        "breakdown": scroll.policy.breakdown(sections, scroll.window_tokens),
-                    }
-                },
-                status_code=422,
-            )
-
-        response_headers = _returned_response_headers(response)
-
-        async def stream() -> AsyncIterator[bytes]:
-            chunks: list[bytes] = []
-            error: str | None = None
-            try:
-                async for chunk in response.aiter_raw():
-                    chunks.append(chunk)
-                    yield chunk
-            except httpx.HTTPError as exc:
-                error = f"{type(exc).__name__}: {exc}"
-                raise
-            finally:
+            if messages is not None and response.status_code in CONTEXT_LENGTH_STATUSES:
+                first_body = await response.aread()
                 await response.aclose()
-                answer = b"".join(chunks)
+                if not is_context_length_error(response.status_code, first_body):
+                    # A 400/413 for some other reason: pass it through unchanged, just
+                    # already read rather than streamed (there is nothing left to stream).
+                    headers = _returned_response_headers(response)
+                    store.finish(
+                        exchange_id, status=response.status_code, headers=headers, body=first_body
+                    )
+                    return Response(
+                        first_body,
+                        status_code=response.status_code,
+                        headers=_with_budget_header(headers, tracked_tokens, scroll.window_tokens),
+                        media_type=response.headers.get("content-type"),
+                    )
+
+                # B3: one compacted retry — every tool result forced into an artifact
+                # preview and every tool schema down to a name and one line — before the
+                # loud failure. Not a policy decision, a last resort.
+                retried_body = compact_body(body, juice)
+                retry_request = client.build_request(
+                    request.method,
+                    url,
+                    content=retried_body,
+                    headers=_forwarded_request_headers(request),
+                )
+                try:
+                    retry_response = await client.send(retry_request, stream=True)
+                    retry_answer = await retry_response.aread()
+                    await retry_response.aclose()
+                except httpx.HTTPError as exc:
+                    retry_response, retry_answer = None, f"{type(exc).__name__}: {exc}".encode()
+
+                still_failing = retry_response is None or is_context_length_error(
+                    retry_response.status_code, retry_answer
+                )
+                if not still_failing:
+                    headers = _returned_response_headers(retry_response)
+                    store.finish(
+                        exchange_id,
+                        status=retry_response.status_code,
+                        headers=headers,
+                        body=retry_answer,
+                    )
+                    if key is not None and retry_response.status_code == 200:
+                        reply = assistant_reply(retry_answer, headers.get("content-type", ""))
+                        if reply:
+                            await record(key, "assistant", reply, model=model)
+                        before = scroll.active_compaction(key)
+                        scroll.evict_to_budget(key)
+                        after = scroll.active_compaction(key)
+                        if after is not None and (before is None or after["id"] != before["id"]):
+                            await slots.save(key, slot_filename(key, after["id"]))
+                    return Response(
+                        retry_answer,
+                        status_code=retry_response.status_code,
+                        headers=_with_budget_header(headers, tracked_tokens, scroll.window_tokens),
+                        media_type=retry_response.headers.get("content-type"),
+                    )
+
+                detail = retry_answer.decode("utf-8", "replace")[:500]
                 store.finish(
                     exchange_id,
                     status=response.status_code,
-                    headers=response_headers,
-                    body=answer,
-                    error=error,
+                    headers=_returned_response_headers(response),
+                    body=first_body,
+                    error="context_length_exceeded: compacted retry did not fit either",
                 )
-                if key is not None and response.status_code == 200:
-                    reply = assistant_reply(answer, response_headers.get("content-type", ""))
-                    if reply:
-                        await record(key, "assistant", reply, model=model)
-                    before = scroll.active_compaction(key)
-                    scroll.evict_to_budget(key)
-                    after = scroll.active_compaction(key)
-                    if after is not None and (before is None or after["id"] != before["id"]):
-                        await slots.save(key, slot_filename(key, after["id"]))
+                sections = scroll.section_tokens(key)
+                return JSONResponse(
+                    {
+                        "error": {
+                            "message": (
+                                "context window exceeded, even after squeezing every tool"
+                                " result into an artifact and every tool schema to a name"
+                                " and one line"
+                            ),
+                            "type": "context_length_exceeded",
+                            "code": "context_length_exceeded",
+                            "upstream_detail": detail,
+                            "breakdown": scroll.policy.breakdown(sections, scroll.window_tokens),
+                        }
+                    },
+                    status_code=422,
+                )
 
-        return StreamingResponse(
-            stream(),
-            status_code=response.status_code,
-            headers=_with_budget_header(response_headers, tracked_tokens, scroll.window_tokens),
-            media_type=response.headers.get("content-type"),
-        )
+            response_headers = _returned_response_headers(response)
+
+            async def stream() -> AsyncIterator[bytes]:
+                chunks: list[bytes] = []
+                error: str | None = None
+                try:
+                    async for chunk in response.aiter_raw():
+                        chunks.append(chunk)
+                        yield chunk
+                except httpx.HTTPError as exc:
+                    error = f"{type(exc).__name__}: {exc}"
+                    raise
+                finally:
+                    release_owner()
+                    await response.aclose()
+                    answer = b"".join(chunks)
+                    store.finish(
+                        exchange_id,
+                        status=response.status_code,
+                        headers=response_headers,
+                        body=answer,
+                        error=error,
+                    )
+                    if key is not None and response.status_code == 200:
+                        reply = assistant_reply(answer, response_headers.get("content-type", ""))
+                        if reply:
+                            await record(key, "assistant", reply, model=model)
+                        before = scroll.active_compaction(key)
+                        scroll.evict_to_budget(key)
+                        after = scroll.active_compaction(key)
+                        if after is not None and (before is None or after["id"] != before["id"]):
+                            await slots.save(key, slot_filename(key, after["id"]))
+
+            handed_off = True
+            return StreamingResponse(
+                stream(),
+                status_code=response.status_code,
+                headers=_with_budget_header(response_headers, tracked_tokens, scroll.window_tokens),
+                media_type=response.headers.get("content-type"),
+            )
+        finally:
+            if not handed_off:
+                release_owner()
 
     @asynccontextmanager
     async def lifespan(_: Starlette) -> AsyncIterator[None]:
@@ -1283,6 +1299,8 @@ def create_app(
     app.state.slots = slots
     app.state.ledger = ledger
     app.state.events = events
+    app.state.gate = gate
+    app.state.client = client
     return app
 
 

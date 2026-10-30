@@ -13,6 +13,9 @@ from hai_context.egress import Privacy
 from hai_context.tokenjuice import FLOOR_BYTES
 
 DEFAULT_PORT = 18701
+# The guest door (guests.py): always loopback, so the Tailscale-User-Login header it trusts can
+# only come from `tailscale serve` or a process on this box.
+DEFAULT_GUEST_PORT = 18710
 # Not 8080: that's the conventional llama.cpp port, and a backend listening there gets
 # picked up by jarvis serve's engine auto-discovery under the same model id this proxy
 # advertises, which silently bypasses the proxy instead of routing through it.
@@ -58,6 +61,7 @@ class Config:
     db_path: Path
     host: str = "127.0.0.1"
     port: int = DEFAULT_PORT
+    guest_port: int = DEFAULT_GUEST_PORT
     window_tokens: int = DEFAULT_WINDOW_TOKENS
     # llama-server slots serving this session; correct only at -np 1 (slots.py).
     slot_parallel: int = 1
@@ -107,6 +111,7 @@ class Config:
             db_path=db_path,
             host=env.get("HAI_CONTEXT_HOST", "127.0.0.1"),
             port=int(env.get("HAI_CONTEXT_PORT", DEFAULT_PORT)),
+            guest_port=int(env.get("HAI_GUEST_PORT", DEFAULT_GUEST_PORT)),
             window_tokens=int(env.get("HAI_CONTEXT_WINDOW", DEFAULT_WINDOW_TOKENS)),
             slot_parallel=int(env.get("HAI_CONTEXT_SLOT_PARALLEL", "1")),
             artifact_floor_bytes=int(env.get("HAI_CONTEXT_ARTIFACT_FLOOR", str(FLOOR_BYTES))),

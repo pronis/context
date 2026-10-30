@@ -210,6 +210,14 @@ async def client(app) -> AsyncIterator[httpx.AsyncClient]:
 
 
 @pytest.fixture(autouse=True)
+def sharing_file(tmp_path, monkeypatch) -> Path:
+    """No test reads the owner's real `sharing.json`; absent by default, which means off."""
+    path = tmp_path / "sharing.json"
+    monkeypatch.setenv("HAI_SHARING_FILE", str(path))
+    return path
+
+
+@pytest.fixture(autouse=True)
 def proposals_elsewhere(tmp_path, monkeypatch) -> Path:
     """No test writes into the box's real `.hai-shared/proposals`, the owner's evening review."""
     path = tmp_path / "proposals"

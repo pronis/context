@@ -1,13 +1,47 @@
-"""`hai-context` — run the proxy on :18701."""
+"""`hai-context` — run the proxy on :18701 and the guest door on 127.0.0.1:18710."""
 
 from __future__ import annotations
 
+import asyncio
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 import uvicorn
 
 from hai_context.app import create_app
 from hai_context.config import Config, ConfigError
+from hai_context.guests import create_guest_app
+
+
+class _DoorServer(uvicorn.Server):
+    """The main server owns the signals; the door is stopped when it ends."""
+
+    @contextmanager
+    def capture_signals(self) -> Iterator[None]:
+        yield
+
+
+async def serve(config: Config) -> None:
+    app = create_app(config)
+    # Same gate and client as the owner's app: the door sees the owner's requests through
+    # the one, and reaches the model, with the llama key, through the other.
+    door = _DoorServer(
+        uvicorn.Config(
+            create_guest_app(config, app.state.gate, app.state.client),
+            host="127.0.0.1",
+            port=config.guest_port,
+            log_level="info",
+        )
+    )
+    door_task = asyncio.ensure_future(door.serve())
+    try:
+        await uvicorn.Server(
+            uvicorn.Config(app, host=config.host, port=config.port, log_level="info")
+        ).serve()
+    finally:
+        door.should_exit = True
+        await door_task
 
 
 def main() -> int:
@@ -16,7 +50,7 @@ def main() -> int:
     except ConfigError as exc:
         print(f"hai-context: {exc}", file=sys.stderr)
         return 1
-    uvicorn.run(create_app(config), host=config.host, port=config.port, log_level="info")
+    asyncio.run(serve(config))
     return 0
 
 
