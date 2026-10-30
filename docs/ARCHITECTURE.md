@@ -20,6 +20,15 @@ here and nothing else. This repo never reaches into the core, and never decides
   Accepted as `Authorization: Bearer`, `api-key`, `x-api-key` or `x-hai-token`;
   anything else is 401. The token stops here, is never forwarded, and the
   transcript records it as `<redacted>`.
+- The guest door, a second listener in the same process on `127.0.0.1:18710`
+  (`HAI_GUEST_PORT`), lends the local model to the people named in
+  `~/.config/hai/sharing.json` (`HAI_SHARING_FILE`). It answers `GET /v1/models`
+  and `POST /v1/chat/completions` only, names a guest by the
+  `Tailscale-User-Login` header `tailscale serve` adds (no header is 401, an
+  unlisted login 403, sharing off 503, a spent daily cap 429), rebuilds the body
+  from an allowlist, and stores only token counts (`guest_usage`). Guests wait
+  while an owner request to the local model is in flight; with `policy: stop` an
+  owner request cuts a running guest answer.
 
 ## How it enters OpenJarvis
 
@@ -72,6 +81,7 @@ Two ways, one live:
 | `src/hai_context/ledger.py` | every cloud call logged as an exception, with its budget |
 | `src/hai_context/egress.py` | the egress fence, in Spec 4 rule 2's two halves |
 | `src/hai_context/events.py` | the local event stream |
+| `src/hai_context/guests.py` | the guest door: sharing settings, the owner-first gate, per-guest token counts |
 | `src/hai_context/memory/anneal_backend.py` | anneal-memory as a `MemoryRegistry` backend (Blueprint slot 4) |
 | `src/hai_context/memory/memoryfield.py` | semantic recall over agent-written memory (slot 4, fourth tier) |
 | `src/hai_context/memory/composite.py` | the `hai` backend: routes a write to one tier, interleaves recall across all three |
@@ -93,6 +103,11 @@ dirty-tree check. Closes with `OK: ruff pytest`.
 - An upstream that stops streaming OpenAI-shaped chunks.
 - A `MemoryRegistry` rename in the fork behind `memory/anneal_backend.py`.
 - The token file being absent or unreadable: every request is 401.
+- Another process holding `:18710`: uvicorn cannot bind the guest door and the
+  whole proxy exits with it.
+- A `llama-server` started with `--tools`, `--mcp-servers-config` or
+  `--ui-mcp-proxy` (or their `LLAMA_ARG_*` variables): a guest's prompt could run
+  commands on the box (`hai-os/machine/contracts/test_llama_server_runs_no_tools.py`).
 
 ## Decisions
 
