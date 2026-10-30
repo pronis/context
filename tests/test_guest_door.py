@@ -444,10 +444,8 @@ async def test_one_request_per_login_running_or_queued(door, owner_app, sharing,
     assert len(model.chats) == 4  # the owner's, the queued one, the running one, the one after
 
 
-async def test_a_body_over_the_limit_is_refused_before_it_is_held(
-    door, sharing, model, monkeypatch
-):
-    monkeypatch.setattr("hai_context.guests.MAX_BODY_BYTES", 1000)
+async def test_a_body_over_the_limit_is_refused_before_it_is_held(door, sharing, model):
+    sharing(max_body_bytes=1000)
     async with talk(door) as guest:
         big = await guest.post(CHAT, headers=LOGIN, json=chat("x" * 2000))
         small = await guest.post(CHAT, headers=LOGIN, json=chat("x" * 100))
@@ -576,3 +574,68 @@ async def test_a_late_second_release_never_frees_the_next_guest():
     second = await within(gate.admit_guest())
     gate.release_guest(first)
     assert gate._cancel is second
+
+
+async def test_more_requests_per_login_when_the_owner_allows_them(door, sharing, model):
+    sharing(requests_per_login=2)
+    async with talk(door) as guest:
+        first = asyncio.ensure_future(guest.post(CHAT, headers=LOGIN, json=chat("slow")))
+        await settle()
+        second = asyncio.ensure_future(guest.post(CHAT, headers=LOGIN, json=chat()))
+        await settle()
+        third = await within(guest.post(CHAT, headers=LOGIN, json=chat()))
+        model.go.set()
+        answers = [await within(first), await within(second)]
+
+    assert (third.status_code, third.json()["error"]["code"]) == (429, "busy")
+    assert [a.status_code for a in answers] == [200, 200]
+
+
+def test_the_door_limits_are_settings_with_safe_defaults(sharing_file):
+    sharing_file.write_text(json.dumps({"on": True}))
+    defaults = read_sharing()
+    sharing_file.write_text(json.dumps(
+        {"max_tokens": 9, "max_body_bytes": 99, "requests_per_login": 3}))  # fmt: skip
+    chosen = read_sharing()
+    sharing_file.write_text(json.dumps(
+        {"max_tokens": 0, "max_body_bytes": "big", "requests_per_login": True}))  # fmt: skip
+    malformed = read_sharing()
+
+    limits = lambda s: (s.max_tokens, s.max_body_bytes, s.requests_per_login)  # noqa: E731
+    assert limits(defaults) == (4096, 4 * 1024 * 1024, 1)
+    assert limits(chosen) == (9, 99, 3)
+    assert limits(malformed) == limits(defaults)
+
+
+async def test_the_last_answer_of_the_day_stops_at_the_cap(door, sharing, model):
+    door.state.usage.add("friend@github", "model-a", 60, 0)  # 40 of the 100 left
+    async with talk(door) as guest:
+        await within(guest.post(CHAT, headers=LOGIN, json=chat(max_tokens=1000)))
+
+    assert json.loads(model.chats[0].content)["max_tokens"] == 40
+
+
+async def test_a_guest_gone_while_queued_gets_no_generation(door, owner_app, sharing, model):
+    scope, _, _ = _gone_before_the_first_byte(CHAT, chat(stream=False), LOGIN)
+    body = json.dumps(chat(stream=False)).encode()
+    messages = iter([{"type": "http.request", "body": body, "more_body": False}])
+    sent: list[dict] = []
+
+    async def receive():
+        # The body, then the client is gone, as uvicorn reports it once the socket closes.
+        return next(messages, {"type": "http.disconnect"})
+
+    async def send(message):
+        sent.append(message)
+
+    async with talk(owner_app) as owner:
+        owner_call = owner_chat(owner, "slow")
+        await settle()
+        queued = asyncio.ensure_future(door(scope, receive, send))
+        await settle()
+        model.go.set()
+        await within(owner_call)
+        await within(queued)
+
+    assert len(model.chats) == 1  # the owner's only
+    assert owner_app.state.gate._cancel is None

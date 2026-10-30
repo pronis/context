@@ -36,12 +36,16 @@ POLICY_STOP = "stop"
 # A client that must get the model it named (a box using this one through its shared lane)
 # sends this; the door then refuses any other name instead of serving whatever is loaded.
 STRICT_HEADER = "x-hai-model-strict"
-# The most one answer may generate unless `sharing.json` says otherwise: under the `finish`
-# policy the owner waits for it, so it bounds how long a guest can hold the model.
+# The door's limits, each overridable in `sharing.json`. The most one answer may generate:
+# under the `finish` policy the owner waits for it, so it bounds how long a guest holds the
+# model.
 DEFAULT_MAX_TOKENS = 4096
 # A whole 128k-token conversation is well under 1 MB of JSON; past this the body is refused
 # before it is held in memory.
-MAX_BODY_BYTES = 4 * 1024 * 1024
+DEFAULT_MAX_BODY_BYTES = 4 * 1024 * 1024
+# Requests one login may have running or queued: the cap is checked before a request runs,
+# so requests sent at once would all pass it.
+DEFAULT_REQUESTS_PER_LOGIN = 1
 
 # Everything else a llama-server body can carry (id_slot, lora, cache_prompt, grammar,
 # n_probs, samplers, ...) steers the host's server, not the model's answer: dropped.
@@ -68,6 +72,8 @@ class Sharing:
     models: tuple[str, ...] = ()
     guests: dict[str, int] = field(default_factory=dict)  # lowercased login -> daily tokens
     max_tokens: int = DEFAULT_MAX_TOKENS  # per answer, whatever the guest asked for
+    max_body_bytes: int = DEFAULT_MAX_BODY_BYTES
+    requests_per_login: int = DEFAULT_REQUESTS_PER_LOGIN
 
 
 def sharing_path() -> Path:
@@ -100,6 +106,8 @@ def read_sharing(path: Path | None = None) -> Sharing:
         models=tuple(m for m in models if isinstance(m, str)) if isinstance(models, list) else (),
         guests=guests,
         max_tokens=_positive(raw.get("max_tokens")) or DEFAULT_MAX_TOKENS,
+        max_body_bytes=_positive(raw.get("max_body_bytes")) or DEFAULT_MAX_BODY_BYTES,
+        requests_per_login=_positive(raw.get("requests_per_login")) or DEFAULT_REQUESTS_PER_LOGIN,
     )
 
 
@@ -323,13 +331,13 @@ def _stem(name: str) -> str:
     return name[: -len(".gguf")] if name.lower().endswith(".gguf") else name
 
 
-async def _read_capped(request: Request) -> bytes | None:
-    """The body, or None once it passes `MAX_BODY_BYTES`, without holding more than that."""
+async def _read_capped(request: Request, limit: int) -> bytes | None:
+    """The body, or None once it passes `limit` bytes, without holding more than that."""
     chunks: list[bytes] = []
     size = 0
     async for chunk in request.stream():
         size += len(chunk)
-        if size > MAX_BODY_BYTES:
+        if size > limit:
             return None
         chunks.append(chunk)
     return b"".join(chunks)
@@ -352,7 +360,7 @@ def create_guest_app(config: Config, gate: Gate, client: httpx.AsyncClient) -> S
     """`client` is the owner app's, so the llama key is added by its `BackendKey`; the guest's
     own headers are never forwarded."""
     usage = GuestUsage(config.db_path)
-    busy: dict[str, object] = {}  # login -> the mark of its request running or queued
+    busy: dict[str, set[object]] = {}  # login -> the marks of its requests running or queued
 
     async def loaded(shared: tuple[str, ...]) -> Loaded | None:
         response = await client.get(config.upstream + "/v1/models")
@@ -390,12 +398,16 @@ def create_guest_app(config: Config, gate: Gate, client: httpx.AsyncClient) -> S
             return JSONResponse({"object": "list", "data": listed})
         if shared is None:
             return _error(403, "the loaded model is not one the owner shares", "model_not_shared")
-        if usage.spent_today(login) >= settings.guests[login]:
+        left_today = settings.guests[login] - usage.spent_today(login)
+        if left_today <= 0:
             return _error(429, "daily token cap reached", "daily_cap")
-        raw = await _read_capped(request)
+        raw = await _read_capped(request, settings.max_body_bytes)
         if raw is None:
-            return _error(413, f"the request is over {MAX_BODY_BYTES} bytes", "too_large")
-        body = guest_body(raw, settings.max_tokens)
+            return _error(
+                413, f"the request is over {settings.max_body_bytes} bytes", "too_large"
+            )
+        # The answer may not run past what is left of the day; the prompt still can, once.
+        body = guest_body(raw, min(settings.max_tokens, left_today))
         if body is None:
             return _error(400, "expected a JSON chat body with messages", "invalid_request")
         # A model the owner lists but has not loaded comes from a picker that still shows the
@@ -418,21 +430,29 @@ def create_guest_app(config: Config, gate: Gate, client: httpx.AsyncClient) -> S
         # for its prompt: the prefill was spent all the same. About four bytes a token.
         estimate = len(json.dumps(body["messages"])) // 4
 
-        # One request per login, running or queued: the cap is checked before a request
-        # runs, so requests sent at once would all pass it.
-        if login in busy:
-            return _error(429, "one request at a time; the previous one is not done", "busy")
-        mark = busy[login] = object()
+        marks = busy.setdefault(login, set())
+        if len(marks) >= settings.requests_per_login:
+            return _error(
+                429,
+                f"this login may run {settings.requests_per_login} at a time; wait for one to end",
+                "busy",
+            )
+        mark = object()
+        marks.add(mark)
 
         def unmark() -> None:
             # Only this request's mark: a late release must not free the login's next one.
-            if busy.get(login) is mark:
+            marks.discard(mark)
+            if not marks and busy.get(login) is marks:
                 del busy[login]
 
         cancel: asyncio.Event | None = None
         handed_off = False
         try:
             cancel = await gate.admit_guest()
+            if await request.is_disconnected():
+                # Left while queued: a generation now would run for nobody.
+                return Response(status_code=499)
             upstream_request = client.build_request(
                 "POST",
                 config.upstream + "/v1/chat/completions",
