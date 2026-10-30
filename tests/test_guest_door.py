@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import socket
 import sqlite3
+from dataclasses import replace
 
 import httpx
 import pytest
@@ -216,6 +218,51 @@ async def test_models_lists_the_loaded_weights_by_name_only_when_shared(door, sh
 
     assert [m["id"] for m in shared.json()["data"]] == ["model-a"]
     assert unshared.json()["data"] == []
+
+
+class Counting(ModelServer):
+    def __init__(self) -> None:
+        super().__init__()
+        self.asked: list[str] = []
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.asked.append(request.url.path)
+        return await super().handle_async_request(request)
+
+
+async def _listing(config, *, backend: str) -> tuple[httpx.Response, list[str]]:
+    model = Counting()
+    owner = create_app(replace(config, llama_backend=backend), httpx.AsyncClient(transport=model))
+    door = create_guest_app(owner.state.config, owner.state.gate, owner.state.client)
+    async with talk(door) as guest:
+        return await within(guest.get("/v1/models", headers=LOGIN)), model.asked
+
+
+async def test_an_asleep_model_is_listed_from_the_owners_list_without_waking_it(config, sharing):
+    # Asking llama-server's socket-activated endpoint loads a model unloaded until needed, so a
+    # friend opening their menu would load it; a closed backend port means it sleeps.
+    sharing(models=["model-a.gguf"])
+    with socket.socket() as closed:
+        closed.bind(("127.0.0.1", 0))
+        port = closed.getsockname()[1]
+    answer, asked = await _listing(config, backend=f"127.0.0.1:{port}")
+
+    assert answer.status_code == 200
+    assert [m["id"] for m in answer.json()["data"]] == ["model-a"]
+    assert asked == []
+
+
+async def test_an_awake_model_is_still_checked_against_what_is_loaded(config, sharing):
+    sharing(models=["other"])
+    server = await asyncio.start_server(lambda r, w: w.close(), "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        answer, asked = await _listing(config, backend=f"127.0.0.1:{port}")
+    finally:
+        server.close()
+
+    assert answer.json()["data"] == []
+    assert asked == ["/v1/models", "/props"]
 
 
 async def test_sharing_the_alias_does_not_share_whatever_weights_are_loaded(door, sharing, model):

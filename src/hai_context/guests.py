@@ -304,6 +304,23 @@ def _shared_loaded(
     return Loaded(Path(file).stem if file else upstream_id, upstream_id)
 
 
+def _stem(name: str) -> str:
+    return name[: -len(".gguf")] if name.lower().endswith(".gguf") else name
+
+
+async def _asleep(backend: str) -> bool:
+    """True when llama-server's own port refuses: stopped until the next request loads it."""
+    if not backend:
+        return False
+    host, _, port = backend.rpartition(":")
+    try:
+        _, writer = await asyncio.wait_for(asyncio.open_connection(host, int(port)), 0.5)
+    except (OSError, TimeoutError, ValueError):
+        return True
+    writer.close()
+    return False
+
+
 def create_guest_app(config: Config, gate: Gate, client: httpx.AsyncClient) -> Starlette:
     """`client` is the owner app's, so the llama key is added by its `BackendKey`; the guest's
     own headers are never forwarded."""
@@ -331,6 +348,11 @@ def create_guest_app(config: Config, gate: Gate, client: httpx.AsyncClient) -> S
             return _error(401, "no Tailscale identity on the request", "unauthenticated")
         if login not in settings.guests:
             return _error(403, "this login is not on the owner's guest list", "not_a_guest")
+        if request.method == "GET" and await _asleep(config.llama_backend):
+            # Unloaded until needed: the owner's list names what the next request loads, and the
+            # chat that follows checks the loaded weights as always.
+            listed = [{"id": _stem(m), "object": "model"} for m in settings.models]
+            return JSONResponse({"object": "list", "data": listed})
         try:
             shared = await loaded(settings.models)
         except (httpx.HTTPError, ValueError, AttributeError) as exc:

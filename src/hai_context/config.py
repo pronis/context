@@ -62,6 +62,10 @@ class Config:
     host: str = "127.0.0.1"
     port: int = DEFAULT_PORT
     guest_port: int = DEFAULT_GUEST_PORT
+    # llama-server's own address behind the socket-activated `upstream`, which loads the model
+    # on any connection. The guest door asks it only when this port answers, so a friend's
+    # listing never wakes a model unloaded until needed; "" asks the upstream every time.
+    llama_backend: str = ""
     window_tokens: int = DEFAULT_WINDOW_TOKENS
     # llama-server slots serving this session; correct only at -np 1 (slots.py).
     slot_parallel: int = 1
@@ -112,6 +116,7 @@ class Config:
             host=env.get("HAI_CONTEXT_HOST", "127.0.0.1"),
             port=int(env.get("HAI_CONTEXT_PORT", DEFAULT_PORT)),
             guest_port=int(env.get("HAI_GUEST_PORT", DEFAULT_GUEST_PORT)),
+            llama_backend=env.get("HAI_LLAMA_BACKEND", "127.0.0.1:18713"),
             window_tokens=int(env.get("HAI_CONTEXT_WINDOW", DEFAULT_WINDOW_TOKENS)),
             slot_parallel=int(env.get("HAI_CONTEXT_SLOT_PARALLEL", "1")),
             artifact_floor_bytes=int(env.get("HAI_CONTEXT_ARTIFACT_FLOOR", str(FLOOR_BYTES))),
