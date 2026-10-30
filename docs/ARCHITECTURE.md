@@ -46,7 +46,9 @@ here and nothing else. This repo never reaches into the core, and never decides
   `remote_unknown`. `GET /v1/models` adds one `shared/<name>/<model>` entry per
   model each remote lends (asked at once, 3 seconds each), or one unavailable
   `shared/<name>` entry with the reason; with no remotes the answer is the upstream's
-  own bytes.
+  own bytes. `GET /v1/models?shared=only` is those entries alone and never asks the
+  upstream, which on a box that loads its model when needed would load it: the
+  cockpit's menu asks this when it opens.
 - `GET /v1/guests/usage` is the cockpit's read of the door's token counts: per login,
   today (UTC day, the day the caps count by) and the last 30 days, each as prompt
   tokens, completion tokens and requests, beside the login's `daily_tokens` from

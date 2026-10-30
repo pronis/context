@@ -557,6 +557,35 @@ async def test_a_local_server_that_is_down_still_lists_the_remotes(
     assert [m["id"] for m in answer.json()["data"]] == ["shared/friend/model-a"]
 
 
+async def test_the_friends_list_alone_never_asks_the_local_server(
+    config, remotes_on, net, friend_door
+):
+    # On a box that loads its model when needed, asking llama-server for its list loads it:
+    # opening the cockpit's menu must not.
+    local: list[str] = []
+    net.local = Peer(on_request=lambda r: local.append(r.url.path))
+    owner = create_app(config, httpx.AsyncClient(transport=net))
+    async with talk(owner) as client:
+        answer = await within(client.get("/v1/models?shared=only", headers=OWNER))
+        nothing = await client.get("/v1/models?shared=only")
+
+    assert answer.status_code == 200 and nothing.status_code == 401
+    assert [m["id"] for m in answer.json()["data"]] == ["shared/friend/model-a"]
+    assert local == []
+
+
+async def test_the_friends_list_alone_is_empty_with_no_remotes(config, net):
+    local: list[str] = []
+    net.local = Peer(on_request=lambda r: local.append(r.url.path))
+    owner = create_app(config, httpx.AsyncClient(transport=net))
+    async with talk(owner) as client:
+        answer = await within(client.get("/v1/models?shared=only", headers=OWNER))
+
+    assert answer.status_code == 200
+    assert answer.json() == {"object": "list", "data": []}
+    assert local == []
+
+
 # --- the file ---------------------------------------------------------------------------------
 
 

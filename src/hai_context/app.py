@@ -1283,7 +1283,14 @@ def create_app(
 
     async def models_route(request: Request) -> Response:
         """The local model list plus what each configured remote lends. With no remote, or no
-        valid token, the plain proxy answers, so a box without remotes is unchanged."""
+        valid token, the plain proxy answers, so a box without remotes is unchanged.
+        `?shared=only` is the remotes' entries alone: the cockpit's menu asks that, because
+        asking llama-server loads a model unloaded until needed."""
+        if request.query_params.get("shared") == "only":
+            if principal(request.headers, config.tokens) is None:
+                return _error(401, "local token missing or wrong", "invalid_api_key")
+            listed = await remote_lane.models() if read_remotes() else []
+            return JSONResponse({"object": "list", "data": listed})
         if not read_remotes() or principal(request.headers, config.tokens) is None:
             return await proxy(request)
         upstream_list, shared = await asyncio.gather(
