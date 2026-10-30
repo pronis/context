@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 import uvicorn
+from uvicorn.protocols.http.auto import AutoHTTPProtocol
 
 from hai_context.app import create_app
 from hai_context.config import Config, ConfigError
@@ -22,10 +23,20 @@ class _DoorServer(uvicorn.Server):
         yield
 
 
+class _UnloggedProtocol(AutoHTTPProtocol):  # type: ignore[misc, valid-type]
+    """No access line: each would be a time and the friend's tailnet address, a record of their
+    activity the door promises not to keep (docs/sharing.md). `access_log=False` is not enough:
+    it empties the process-wide `uvicorn.access` logger, which the owner's server then fills
+    again, and every connection logs whenever that logger has a handler."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.access_log = False
+
+
 def door_config(app, port: int) -> uvicorn.Config:
-    # No access log: each line would be a time and the friend's tailnet address, a record of
-    # their activity the door promises not to keep (docs/sharing.md).
-    return uvicorn.Config(app, host="127.0.0.1", port=port, log_level="info", access_log=False)
+    return uvicorn.Config(app, host="127.0.0.1", port=port, log_level="info",
+                          http=_UnloggedProtocol)
 
 
 async def serve(config: Config) -> None:

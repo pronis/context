@@ -659,9 +659,40 @@ async def test_a_guest_gone_mid_upload_is_dropped_without_an_error(door, sharing
     assert model.chats == [] and _rows(door) == []
 
 
-def test_the_door_keeps_no_access_log():
-    # An access line is a timestamp and the friend's tailnet address for every request: a
-    # record of their activity the owner can read, which the door promises not to keep.
+async def test_the_door_keeps_no_access_log_while_the_owners_server_does(capfd):
+    # An access line is a time and the friend's tailnet address for every request. The access
+    # logger is one per process, and the owner's server configures it to write to stdout.
+    import socket
+
+    import uvicorn
+    from starlette.applications import Starlette
+    from starlette.responses import PlainTextResponse
+    from starlette.routing import Route
+
     from hai_context.__main__ import door_config
 
-    assert door_config(object(), port=18710).access_log is False
+    ok = PlainTextResponse("ok")
+    app = Starlette(routes=[Route(p, lambda _r: ok) for p in ("/door", "/owner")])
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        door_port = s.getsockname()[1]
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        owner_port = s.getsockname()[1]
+    door_server = uvicorn.Server(door_config(app, door_port))
+    owner_server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=owner_port))
+    tasks = [asyncio.ensure_future(s.serve()) for s in (door_server, owner_server)]
+    try:
+        while not (door_server.started and owner_server.started):
+            await asyncio.sleep(0.01)
+        async with httpx.AsyncClient() as client:
+            await client.get(f"http://127.0.0.1:{door_port}/door")
+            await client.get(f"http://127.0.0.1:{owner_port}/owner")
+    finally:
+        door_server.should_exit = owner_server.should_exit = True
+        await asyncio.gather(*tasks)
+
+    out = capfd.readouterr()
+    logged = out.out + out.err
+    assert '"GET /owner HTTP/1.1" 200' in logged  # the owner's server does log
+    assert "/door" not in logged
