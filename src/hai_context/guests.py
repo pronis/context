@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sqlite3
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -55,6 +56,11 @@ ALLOWED_FIELDS = (
     "max_tokens", "max_completion_tokens", "stream", "stream_options", "response_format",
     "chat_template_kwargs", "reasoning_effort",
 )  # fmt: skip
+# How often a running guest answer looks for another program on the card, under `stop`.
+GPU_POLL_S = 5.0
+# The NVIDIA device itself: a program drawing or computing on the card holds it. A Chromium or
+# Electron app's GPU probe opens only `nvidiactl` and the render node, so it never counts.
+_NVIDIA_DEVICE = re.compile(r"/dev/nvidia\d+")
 OWNER_PRIORITY_ERROR = {
     "error": {
         "message": "the owner needs the model now; retry shortly",
@@ -74,6 +80,30 @@ class Sharing:
     max_tokens: int = DEFAULT_MAX_TOKENS  # per answer, whatever the guest asked for
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES
     requests_per_login: int = DEFAULT_REQUESTS_PER_LOGIN
+    gpu_yield: bool = True  # another program on the card holds guests back
+
+
+def gpu_users(proc: str | Path = "/proc") -> list[str]:
+    """Programs other than llama-server that hold the NVIDIA device, read from `/proc` only:
+    opening the device, NVML or `nvidia-smi` would wake a suspended card. A process that exits
+    mid-scan, or belongs to someone else, is skipped.
+
+    shortcut: NVIDIA only; an AMD or Intel card would need DRM fdinfo engine counters."""
+    found = []
+    for entry in Path(proc).iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            targets = (os.readlink(fd) for fd in (entry / "fd").iterdir())
+            if not any(_NVIDIA_DEVICE.fullmatch(t) for t in targets):
+                continue
+            comm = (entry / "comm").read_text().strip()
+        except (PermissionError, FileNotFoundError, ProcessLookupError, NotADirectoryError):
+            continue
+        # The model itself and the embedder (also a llama-server) are the owner's own HAI OS.
+        if not comm.startswith("llama-server"):
+            found.append(comm)
+    return sorted(set(found))
 
 
 def sharing_path() -> Path:
@@ -108,6 +138,7 @@ def read_sharing(path: Path | None = None) -> Sharing:
         max_tokens=_positive(raw.get("max_tokens")) or DEFAULT_MAX_TOKENS,
         max_body_bytes=_positive(raw.get("max_body_bytes")) or DEFAULT_MAX_BODY_BYTES,
         requests_per_login=_positive(raw.get("requests_per_login")) or DEFAULT_REQUESTS_PER_LOGIN,
+        gpu_yield=raw.get("gpu_yield") is not False,
     )
 
 
@@ -122,10 +153,25 @@ class Gate:
     cancelled client disconnect would raise at any await and leak the mark forever.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, poll_s: float = GPU_POLL_S) -> None:
         self._owners = 0
         self._cancel: asyncio.Event | None = None  # set while a guest request holds the model
         self._waiters: list[asyncio.Future[None]] = []
+        self._poll_s = poll_s
+        self._watch: asyncio.Task[None] | None = None
+
+    async def gpu_busy(self) -> bool:
+        """Another program is on the card and the owner lets that hold guests back."""
+        return read_sharing().gpu_yield and bool(await asyncio.to_thread(gpu_users))
+
+    async def _yield_to_gpu(self, held: asyncio.Event) -> None:
+        """Under `stop`, cut the running guest answer once another program takes the card."""
+        while self._cancel is held:
+            await asyncio.sleep(self._poll_s)
+            stop = read_sharing().policy == POLICY_STOP
+            if self._cancel is held and stop and await self.gpu_busy():
+                held.set()
+                return
 
     def _wake(self) -> None:
         for waiter in self._waiters:
@@ -169,6 +215,7 @@ class Gate:
             finally:
                 self._waiters.remove(waiter)
         self._cancel = asyncio.Event()
+        self._watch = asyncio.get_running_loop().create_task(self._yield_to_gpu(self._cancel))
         return self._cancel
 
     def release_guest(self, held: asyncio.Event) -> None:
@@ -177,6 +224,9 @@ class Gate:
         if self._cancel is not held:
             return
         self._cancel = None
+        if self._watch is not None:
+            self._watch.cancel()
+            self._watch = None
         self._wake()
 
     @asynccontextmanager
@@ -384,6 +434,10 @@ def create_guest_app(config: Config, gate: Gate, client: httpx.AsyncClient) -> S
             return _error(401, "no Tailscale identity on the request", "unauthenticated")
         if login not in settings.guests:
             return _error(403, "this login is not on the owner's guest list", "not_a_guest")
+        # Before anything asks the model server, which could load the model onto the card. The
+        # program is not named: what the owner runs is not the guest's to know.
+        if request.method == "POST" and await gate.gpu_busy():
+            return _error(503, "the owner is using the graphics card; retry later", "owner_busy")
         if request.method == "GET" and await _asleep(config.llama_backend):
             # Unloaded until needed: the owner's list names what the next request loads, and the
             # chat that follows checks the loaded weights as always.

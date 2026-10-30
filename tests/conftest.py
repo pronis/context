@@ -210,6 +210,13 @@ async def client(app) -> AsyncIterator[httpx.AsyncClient]:
 
 
 @pytest.fixture(autouse=True)
+def no_gpu_users(monkeypatch) -> None:
+    """No test reads this box's `/proc` for programs on the card: a game left running would
+    hold every guest test back. A test that wants one patches `guests.gpu_users` itself."""
+    monkeypatch.setattr("hai_context.guests.gpu_users", lambda: [])
+
+
+@pytest.fixture(autouse=True)
 def sharing_file(tmp_path, monkeypatch) -> Path:
     """No test reads the owner's real `sharing.json`; absent by default, which means off."""
     path = tmp_path / "sharing.json"

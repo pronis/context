@@ -18,6 +18,7 @@ from hai_context.guests import (
     Gate,
     GuestUsage,
     create_guest_app,
+    gpu_users,
     read_sharing,
 )
 from tests.conftest import TOKEN
@@ -42,6 +43,7 @@ class ModelServer(httpx.AsyncBaseTransport):
         self.alias = "hai-local"
         self.file: str | None = "model-a.gguf"
         self.chats: list[httpx.Request] = []
+        self.listed = 0
         self.probed: list[str] = []
         self.go = asyncio.Event()
         self.closed = asyncio.Event()
@@ -49,6 +51,7 @@ class ModelServer(httpx.AsyncBaseTransport):
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         request.read()
         if request.url.path == "/v1/models":
+            self.listed += 1
             return httpx.Response(200, json={"data": [{"id": self.alias}]})
         if request.url.path == "/props" and self.file:
             return httpx.Response(200, json={"model_path": f"/models/{self.file}"})
@@ -696,3 +699,62 @@ async def test_the_door_keeps_no_access_log_while_the_owners_server_does(capfd):
     logged = out.out + out.err
     assert '"GET /owner HTTP/1.1" 200' in logged  # the owner's server does log
     assert "/door" not in logged
+
+
+def test_only_another_program_on_the_nvidia_device_counts(tmp_path):
+    """A game holds /dev/nvidia0; the model's own server does too and is not another program;
+    an Electron app's GPU probe holds only nvidiactl and the render node."""
+    def proc(pid: str, comm: str, *targets: str) -> None:
+        (tmp_path / pid / "fd").mkdir(parents=True)
+        (tmp_path / pid / "comm").write_text(comm + "\n")
+        for n, target in enumerate(targets):
+            (tmp_path / pid / "fd" / str(n)).symlink_to(target)
+
+    proc("10", "game", "/dev/null", "/dev/nvidia0")
+    proc("11", "llama-server", "/dev/nvidiactl", "/dev/nvidia0")
+    proc("12", "obsidian", "/dev/nvidiactl", "/dev/dri/renderD129", "/dev/nvidia-uvm")
+    (tmp_path / "13").mkdir()  # exited between the listing and the read
+    (tmp_path / "self").mkdir()
+    assert len(list(tmp_path.iterdir())) == 5
+    assert gpu_users(tmp_path) == ["game"]
+
+
+@pytest.mark.parametrize("gpu_yield", [True, False])
+async def test_a_program_on_the_card_holds_a_new_guest_answer_back(
+    door, sharing, model, monkeypatch, gpu_yield
+):
+    sharing(gpu_yield=gpu_yield)
+    monkeypatch.setattr("hai_context.guests.gpu_users", lambda: ["game"])
+    async with talk(door) as guest:
+        answer = await guest.post(CHAT, headers=LOGIN, json=chat())
+        listing = await guest.get("/v1/models", headers=LOGIN)
+
+    assert listing.status_code == 200
+    if gpu_yield:
+        assert (answer.status_code, answer.json()["error"]["type"]) == (503, "owner_busy")
+        assert "game" not in answer.text
+        # Refused before the model server was asked anything: asking can load the model.
+        assert (model.listed, model.chats) == (1, [])
+    else:
+        assert b"[DONE]" in answer.content
+
+
+@pytest.mark.parametrize("policy", ["stop", "finish"])
+async def test_a_program_taking_the_card_cuts_a_running_answer_only_under_stop(
+    door, owner_app, sharing, model, monkeypatch, policy
+):
+    sharing(policy=policy)
+    owner_app.state.gate._poll_s = 0.01
+    users: list[str] = []
+    monkeypatch.setattr("hai_context.guests.gpu_users", lambda: users)
+    async with talk(door) as guest:
+        guest_call = asyncio.ensure_future(guest.post(CHAT, headers=LOGIN, json=chat("slow")))
+        await settle()
+        users.append("game")
+        await settle()
+        if policy == "finish":
+            model.go.set()
+        answer = await within(guest_call)
+
+    assert (b'"type": "owner_priority"' in answer.content) is (policy == "stop")
+    assert answer.content.rstrip().endswith(b"data: [DONE]")

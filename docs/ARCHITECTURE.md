@@ -40,7 +40,11 @@ here and nothing else. This repo never reaches into the core, and never decides
   `models` without asking the upstream, which would load it. Guests wait
   while an owner request to the local model is in flight; with `policy: stop` an
   owner request cuts a running guest answer, streamed (an `owner_priority` frame) or
-  not (503 `owner_priority`). A caller sending `X-HAI-Model-Strict: 1`
+  not (503 `owner_priority`). While a process other than llama-server holds an NVIDIA
+  device node (`/dev/nvidia<N>`, read from `/proc/*/fd`, never by opening it, which would
+  wake the card), a new guest chat is 503 `owner_busy` before the upstream is asked, and
+  under `stop` a running one is cut within `GPU_POLL_S` (5 s); `gpu_yield: false` in
+  `sharing.json` turns that off. A caller sending `X-HAI-Model-Strict: 1`
   gets 404 `model_not_found`, naming the model shared now, for any `model` other than
   the loaded one (case-insensitive); without it a placeholder name is still served.
 - The shared lane is the other direction: a model a friend lends this box. A chat
