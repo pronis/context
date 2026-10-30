@@ -208,7 +208,7 @@ async def test_the_models_listing_carries_no_credential_either(
     backend_key_file.write_text(LLAMA_KEY)
     owner_app = create_app(owner.state.config, owner.state.client)
     async with talk(owner_app) as client:
-        await within(client.get("/v1/models", headers=OWNER))
+        await within(client.get("/v1/models?shared=only", headers=OWNER))
 
     assert [(m, p) for m, p, _, _ in net.seen] == [("GET", "/v1/models")]
     assert "authorization" not in net.seen[0][2]
@@ -454,7 +454,15 @@ async def test_without_the_header_a_placeholder_model_is_still_served(
 # --- the model list ---------------------------------------------------------------------------
 
 
-async def test_with_no_remotes_the_list_is_exactly_what_the_local_server_said(owner, net):
+@pytest.mark.parametrize("with_remotes", [False, True])
+async def test_the_plain_list_is_exactly_what_the_local_server_said(
+    owner, remotes_file, net, with_remotes
+):
+    # A remote is never asked here: the engine's 2-second health probe reads this list,
+    # and an offline friend took 3 seconds to give up on, so the engine never started.
+    if with_remotes:
+        remotes_file.write_text(json.dumps(REMOTES))
+        net.peers[PEER] = Peer(body={"data": []}, delay=5)
     async with talk(owner) as client:
         answer = await within(client.get("/v1/models", headers=OWNER))
     async with httpx.AsyncClient(transport=net.local) as direct:
@@ -482,10 +490,10 @@ async def test_a_live_remote_and_a_dead_one_show_in_one_list(owner, remotes_file
     net.peers[EVE] = Peer(error=httpx.ConnectError("down"))
 
     async with talk(owner) as client:
-        answer = await within(client.get("/v1/models", headers=OWNER))
+        answer = await within(client.get("/v1/models?shared=only", headers=OWNER))
 
     entries = {m["id"]: m for m in answer.json()["data"]}
-    assert list(entries) == ["hai-local", "shared/friend/model-a", "shared/eve"]
+    assert list(entries) == ["shared/friend/model-a", "shared/eve"]
     assert entries["shared/friend/model-a"] == {
         "id": "shared/friend/model-a",
         "object": "model",
@@ -511,7 +519,7 @@ async def test_a_remote_that_refuses_or_shares_nothing_says_so(
     friend_model.file = "unshared.gguf"
 
     async with talk(owner) as client:
-        answer = await within(client.get("/v1/models", headers=OWNER))
+        answer = await within(client.get("/v1/models?shared=only", headers=OWNER))
 
     reasons = {
         m["owned_by"]: m["hai_shared"]["reason"]
@@ -537,24 +545,12 @@ async def test_a_slow_remote_is_given_up_on_and_the_others_are_asked_at_once(
 
     started = time.monotonic()
     async with talk(owner) as client:
-        answer = await within(client.get("/v1/models", headers=OWNER))
+        answer = await within(client.get("/v1/models?shared=only", headers=OWNER))
 
     assert time.monotonic() - started < 1.0
     unavailable = [m for m in answer.json()["data"] if m.get("hai_shared")]
     assert len(unavailable) == 3
     assert {m["hai_shared"]["reason"] for m in unavailable} == {"did not answer in time"}
-
-
-async def test_a_local_server_that_is_down_still_lists_the_remotes(
-    config, remotes_on, net, friend_door
-):
-    net.local = Peer(error=httpx.ConnectError("llama is down"))
-    owner = create_app(config, httpx.AsyncClient(transport=net))
-    async with talk(owner) as client:
-        answer = await within(client.get("/v1/models", headers=OWNER))
-
-    assert answer.status_code == 200
-    assert [m["id"] for m in answer.json()["data"]] == ["shared/friend/model-a"]
 
 
 async def test_the_friends_list_alone_never_asks_the_local_server(

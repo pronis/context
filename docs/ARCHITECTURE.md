@@ -55,12 +55,14 @@ here and nothing else. This repo never reaches into the core, and never decides
   is no money cap and no provenance filter (hai-os D.43). A remote's own refusal
   keeps its status and code with `<name>: ` before its message; an unreachable one
   is 502 `remote_unreachable` after 5 seconds; an unknown name is 404
-  `remote_unknown`. `GET /v1/models` adds one `shared/<name>/<model>` entry per
-  model each remote lends (asked at once, 3 seconds each), or one unavailable
-  `shared/<name>` entry with the reason; with no remotes the answer is the upstream's
-  own bytes. `GET /v1/models?shared=only` is those entries alone and never asks the
-  upstream, which on a box that loads its model when needed would load it: the
-  cockpit's menu asks this when it opens.
+  `remote_unknown`. `GET /v1/models?shared=only` lists one `shared/<name>/<model>`
+  entry per model each remote lends (asked at once, 3 seconds each), or one
+  unavailable `shared/<name>` entry with the reason, and never asks the upstream,
+  which on a box that loads its model when needed would load it: the cockpit's menu
+  asks this when it opens. The plain `GET /v1/models` is the upstream's own bytes and
+  never asks a remote: the engine's health probe reads it with a 2-second timeout,
+  and an offline friend kept the engine from starting while the two were merged.
+  The engine needs no listing to use a shared model; it sends the name it is given.
 - `GET /v1/guests/usage` is the cockpit's read of the door's token counts: per login,
   today (UTC day, the day the caps count by) and the last 30 days, each as prompt
   tokens, completion tokens and requests, beside the login's `daily_tokens` from
