@@ -43,12 +43,15 @@ from hai_context.egress import (
     AUTO,
     CLOUD_EXCLUDED_PROVENANCE,
     LOCAL,
+    announce_egress,
     describe,
     excluded,
     is_local,
     provenance_of,
+    redact_messages,
     redact_secrets,
     service_of,
+    settle_egress,
 )
 from hai_context.events import EventHub
 from hai_context.guests import Gate, ReleasingStream
@@ -67,6 +70,7 @@ from hai_context.ledger import (
 )
 from hai_context.policy import HISTORY, RETRIEVED
 from hai_context.refine import CloudRefiner, Refiner
+from hai_context.remotes import RemoteLane, read_remotes, shared_target
 from hai_context.retry import CONTEXT_LENGTH_STATUSES, compact_body, is_context_length_error
 from hai_context.scroll import ScrollStore, Turn, message_text, session_key
 from hai_context.slots import SlotClient, slot_filename
@@ -405,6 +409,7 @@ def create_app(
             per_month_usd=published.get("per_month_usd", config.cloud.per_month_usd),
         )
     events = EventHub()
+    remote_lane = RemoteLane(client, ledger, events, store, config.privacy)
     # Same Refiner seam as the scroll's eviction headlines (refine.py) — no second model
     # seam, just a second call site. Off unless the caller passed one in (tests: StubRefiner)
     # or the policy is on and cloud is configured; either way it only ever runs when
@@ -839,19 +844,7 @@ def create_app(
         reason = request.headers.get(REASON_HEADER, "").strip() or "an agent's own request"
 
         # The exit half of the fence, over the body that actually goes on the wire.
-        redactions = 0
-        messages = payload.get("messages")
-        for message in messages if isinstance(messages, list) else []:
-            if isinstance(message, dict) and isinstance(message.get("content"), str):
-                message["content"], removed = redact_secrets(message["content"])
-                redactions += removed
-        prompt_tokens = estimate(
-            "".join(
-                m["content"]
-                for m in (messages if isinstance(messages, list) else [])
-                if isinstance(m, dict) and isinstance(m.get("content"), str)
-            )
-        )
+        redactions, prompt_tokens = redact_messages(payload)
 
         def entry(status: str, **fields) -> CloudCall:
             return CloudCall(
@@ -871,29 +864,15 @@ def create_app(
             return _error(402, stop, "budget_exhausted")
 
         try:
-            # An agent's body is its own conversation plus whatever its tools read, which is
-            # what `describe` calls retrieved: `high`, before the `auto` bump that cannot
-            # apply here because the model is named.
-            turns = [{"section": RETRIEVED, "content": "", "provenance": LOCAL}]
-            descriptor = describe(
+            event_id = announce_egress(
+                ledger,
+                events,
+                key=key,
+                task=task,
+                purpose=PASSTHROUGH_PURPOSE,
                 service=cloud_config.service,
-                model_requested=model,
-                auto=False,
-                turns=turns,
+                model=model,
                 reason=reason,
-            )
-            event_id = ledger.record_egress(
-                session_key=key, task=task, purpose=PASSTHROUGH_PURPOSE, descriptor=descriptor
-            )
-            events.publish(
-                "egress",
-                {
-                    "id": event_id,
-                    "session": key,
-                    "task": task,
-                    "purpose": PASSTHROUGH_PURPOSE,
-                    **descriptor.asdict(),
-                },
             )
 
             upstream_request = cloud.passthrough_request(payload)
@@ -974,18 +953,13 @@ def create_app(
                         )
                     )
                     answered = seen.get("model")
-                    verdict = ledger.resolve_egress(
-                        event_id, answered if isinstance(answered, str) else None
-                    )
-                    events.publish(
-                        "egress_result",
-                        {
-                            "id": event_id,
-                            "model_requested": model,
-                            "model_answered": answered,
-                            "model_match": verdict,
-                            "status": response.status_code,
-                        },
+                    settle_egress(
+                        ledger,
+                        events,
+                        event_id,
+                        requested=model,
+                        answered=answered if isinstance(answered, str) else None,
+                        status=response.status_code,
                     )
 
             return StreamingResponse(
@@ -1103,6 +1077,20 @@ def create_app(
             # upstream, with the caps, the fence, the descriptor and the ledger on it.
             if cloud_config.passes_through(model) and isinstance(payload, dict):
                 return await cloud_passthrough(request, payload, key, who)
+            # A model a friend lends: `shared/<name>/<model>` goes to that remote's guest door
+            # (remotes.py), under the same fence and ledger but no money cap.
+            if (target := shared_target(model)) is not None and isinstance(payload, dict):
+                return await remote_lane.chat(
+                    name=target[0],
+                    model=target[1],
+                    payload=payload,
+                    path=path,
+                    key=key,
+                    task=request.headers.get(TASK_HEADER, "").strip() or key,
+                    reason=request.headers.get(REASON_HEADER, "").strip()
+                    or "an agent's own request on a shared model",
+                    who=who,
+                )
             if payload_changed:
                 body = json.dumps(payload).encode()
 
@@ -1266,6 +1254,30 @@ def create_app(
             if not handed_off:
                 release_owner()
 
+    async def models_route(request: Request) -> Response:
+        """The local model list plus what each configured remote lends. With no remote, or no
+        valid token, the plain proxy answers, so a box without remotes is unchanged."""
+        if not read_remotes() or principal(request.headers, config.tokens) is None:
+            return await proxy(request)
+        upstream_list, shared = await asyncio.gather(
+            client.get(
+                config.upstream + "/v1/models", headers=_forwarded_request_headers(request)
+            ),
+            remote_lane.models(),
+            return_exceptions=True,
+        )
+        data: dict = {"object": "list", "data": []}
+        if isinstance(upstream_list, httpx.Response) and upstream_list.status_code == 200:
+            try:
+                listed = upstream_list.json()
+                if isinstance(listed, dict) and isinstance(listed.get("data"), list):
+                    data = listed
+            except ValueError:
+                pass
+        if not isinstance(shared, BaseException):
+            data["data"] = data["data"] + shared
+        return JSONResponse(data)
+
     @asynccontextmanager
     async def lifespan(_: Starlette) -> AsyncIterator[None]:
         try:
@@ -1289,6 +1301,7 @@ def create_app(
             Route("/v1/cloud/ledger", cloud_ledger),
             Route("/v1/cloud/egress", egress_stream),
             Route("/v1/tokens/spent", tokens_spent),
+            Route("/v1/models", models_route, methods=["GET"]),
             Route("/v1/{rest:path}", proxy, methods=["GET", "POST", "DELETE"]),
         ],
         lifespan=lifespan,

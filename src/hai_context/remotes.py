@@ -1,0 +1,308 @@
+"""The shared lane: a model a friend lends this box, reached through his guest door.
+
+A chat naming `shared/<name>/<model>` is forwarded to the remote `<name>` in `remotes.json`,
+after everything this proxy does for any request (scroll, identity, tool rewrites), so the
+owner's whole configuration runs on someone else's GPU. The remote is a tailnet peer, never
+an arbitrary host, and the call carries nothing that authenticates this box: no local token,
+no llama key — the peer identifies the caller by the Tailscale login its own serve adds.
+
+The body is egress, so it is redacted, described and ledgered as an egress row before the
+send and resolved after it, as the cloud pass-through lane does (`egress.announce_egress`).
+There is no money to cap and no provenance to filter: the body is the owner's own agent's
+(hai-os D.43), and the friend's box is a machine the owner chose to send it to.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import httpx
+from starlette.responses import JSONResponse, Response
+
+from hai_context.auth import redact
+from hai_context.egress import (
+    LocalOnlyError,
+    Privacy,
+    announce_egress,
+    redact_messages,
+    service_of,
+    settle_egress,
+)
+from hai_context.guests import STRICT_HEADER, ReleasingStream
+
+DEFAULT_REMOTES_FILE = "~/.config/hai/remotes.json"
+PREFIX = "shared/"
+SHARED_PURPOSE = "shared"
+NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+# A remote is a node on a tailnet: a lowercase DNS name under .ts.net, nothing else.
+TAILNET_HOST = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net$")
+# The remote's model may queue behind its owner, so a call has no read timeout; an offline box
+# must still fail fast.
+CALL_TIMEOUT = httpx.Timeout(None, connect=5.0)
+LIST_SECONDS = 3.0
+
+
+def remotes_path() -> Path:
+    return Path(os.environ.get("HAI_REMOTES_FILE", DEFAULT_REMOTES_FILE)).expanduser()
+
+
+def _tailnet_url(raw: object) -> str | None:
+    """The URL rebuilt from its host and port, or None if it is not an https tailnet node.
+
+    Rebuilt rather than checked and kept, so userinfo, a path or a query can never ride on a
+    URL whose host looks right to one parser and different to another."""
+    if not isinstance(raw, str):
+        return None
+    try:
+        parts = urlsplit(raw.strip())
+        port = parts.port
+    except ValueError:
+        return None
+    host = parts.hostname or ""
+    if parts.scheme != "https" or parts.username or parts.password or not TAILNET_HOST.match(host):
+        return None
+    if parts.path not in ("", "/") or parts.query or parts.fragment:
+        return None
+    return f"https://{host}" + (f":{port}" if port else "")
+
+
+def read_remotes(path: Path | None = None) -> dict[str, str]:
+    """name -> URL, as far as `remotes.json` is usable, read on every call.
+
+    Anything wrong can only remove a remote: no file or bad JSON means none, a bad entry is
+    skipped. Nothing here is a credential; the file names peers."""
+    try:
+        raw = json.loads((path or remotes_path()).read_text())
+    except (OSError, ValueError):
+        return {}
+    entries = raw.get("remotes") if isinstance(raw, dict) else None
+    if not isinstance(entries, dict):
+        return {}
+    found: dict[str, str] = {}
+    for name, entry in entries.items():
+        url = _tailnet_url(entry.get("url") if isinstance(entry, dict) else None)
+        if isinstance(name, str) and NAME.match(name) and url:
+            found[name] = url
+    return found
+
+
+def shared_target(model: str | None) -> tuple[str, str] | None:
+    """`shared/<name>/<model>` as (name, model); `shared/<name>` has an empty model, which
+    the remote refuses by naming what it shares now."""
+    if not model or not model.startswith(PREFIX):
+        return None
+    name, _, rest = model[len(PREFIX) :].partition("/")
+    return (name, rest) if name else None
+
+
+def _error(status: int, message: str, code: str) -> JSONResponse:
+    return JSONResponse(
+        {"error": {"message": message, "type": "invalid_request_error", "code": code}},
+        status_code=status,
+    )
+
+
+def _refusal_of(raw: bytes, status: int) -> tuple[str, str]:
+    """The remote's own message and code from an error body, or a plain fallback."""
+    try:
+        error = json.loads(raw)["error"]
+        return str(error["message"]), str(error.get("code") or error.get("type") or "remote_error")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return f"HTTP {status}", "remote_error"
+
+
+class RemoteLane:
+    def __init__(self, client: httpx.AsyncClient, ledger, events, store, privacy: Privacy) -> None:
+        self._client = client
+        self._ledger = ledger
+        self._events = events
+        self._store = store
+        self._privacy = privacy
+
+    def _barred(self, url: str) -> str | None:
+        """Privacy mode refuses a non-local upstream unless it is named in the exemptions."""
+        try:
+            self._privacy.refuse(service_of(url), "remotes.json")
+        except LocalOnlyError as exc:
+            return str(exc)
+        return None
+
+    async def chat(
+        self,
+        *,
+        name: str,
+        model: str,
+        payload: dict,
+        path: str,
+        key: str,
+        task: str,
+        reason: str,
+        who: str,
+    ) -> Response:
+        url = read_remotes().get(name)
+        if url is None:
+            return _error(404, f"no remote named {name!r} in remotes.json", "remote_unknown")
+        if (barred := self._barred(url)) is not None:
+            return _error(403, barred, "privacy_mode")
+        asked = f"{PREFIX}{name}/{model}"
+        payload = {**payload, "model": model}
+        redact_messages(payload)
+        wire = json.dumps(payload).encode()
+        event_id = announce_egress(
+            self._ledger,
+            self._events,
+            key=key,
+            task=task,
+            purpose=SHARED_PURPOSE,
+            service=service_of(url),
+            model=asked,
+            reason=reason,
+        )
+        # The only headers that cross: no Authorization of any kind. `auth=None` below also
+        # stops the shared client's own backend-key auth from ever applying to this URL.
+        headers = {"content-type": "application/json", STRICT_HEADER: "1"}
+        exchange_id = self._store.begin(
+            method="POST",
+            path=path,
+            upstream=f"{url}/v1/chat/completions#{model}",
+            headers=redact(headers),
+            body=wire,
+            principal=who,
+        )
+
+        def failed(status: int | None, detail: str) -> None:
+            self._store.finish(exchange_id, status=status, error=detail)
+            settle_egress(
+                self._ledger,
+                self._events,
+                event_id,
+                requested=asked,
+                answered=None,
+                status=status or 502,
+            )
+
+        request = self._client.build_request(
+            "POST",
+            url + "/v1/chat/completions",
+            content=wire,
+            headers=headers,
+            timeout=CALL_TIMEOUT,
+        )
+        try:
+            response = await self._client.send(request, stream=True, auth=None)
+            if response.status_code != 200:
+                raw = await response.aread()
+                await response.aclose()
+        except httpx.HTTPError as exc:
+            failed(None, f"{type(exc).__name__}: {exc}")
+            return _error(
+                502, f"{name}: not reachable ({type(exc).__name__})", "remote_unreachable"
+            )
+        if response.status_code != 200:
+            message, code = _refusal_of(raw, response.status_code)
+            failed(response.status_code, f"{code}: {message}")
+            return _error(response.status_code, f"{name}: {message}", code)
+
+        content_type = response.headers.get("content-type", "")
+        chunks: list[bytes] = []
+        state = {"error": None, "complete": False, "settled": False}
+
+        def settle() -> None:
+            """Idempotent and without an await: it also runs when the stream never started."""
+            if state["settled"]:
+                return
+            state["settled"] = True
+            self._store.finish(
+                exchange_id,
+                status=200,
+                headers={"content-type": content_type},
+                body=b"".join(chunks),
+                error=state["error"],
+            )
+            # The door answers in its own upstream's alias, so the reply cannot name the
+            # model; a 200 under the strict header is the host's word that it is this one.
+            done = state["complete"] and not state["error"]
+            settle_egress(
+                self._ledger,
+                self._events,
+                event_id,
+                requested=asked,
+                answered=asked if done else None,
+                status=200,
+            )
+
+        def release() -> None:
+            settle()
+            if not response.is_closed:
+                asyncio.get_running_loop().create_task(response.aclose())
+
+        async def stream():
+            try:
+                async for chunk in response.aiter_bytes():
+                    chunks.append(chunk)
+                    yield chunk
+                state["complete"] = True
+            except httpx.HTTPError as exc:
+                state["error"] = f"{type(exc).__name__}: {exc}"
+                raise
+            finally:
+                settle()
+                await response.aclose()
+
+        return ReleasingStream(stream(), release=release, media_type=content_type or None)
+
+    async def models(self) -> list[dict]:
+        """One entry per model each remote shares, else one greyed entry saying why not."""
+        remotes = read_remotes()
+        groups = await asyncio.gather(*(self._listing(n, u) for n, u in remotes.items()))
+        return [entry for group in groups for entry in group]
+
+    async def _listing(self, name: str, url: str) -> list[dict]:
+        try:
+            ids, reason = await asyncio.wait_for(self._ask(url), LIST_SECONDS)
+        except TimeoutError:
+            ids, reason = [], "did not answer in time"
+        if ids:
+            return [
+                {
+                    "id": f"{PREFIX}{name}/{model}",
+                    "object": "model",
+                    "owned_by": name,
+                    "hai_shared": {"remote": name, "available": True},
+                }
+                for model in ids
+            ]
+        return [
+            {
+                "id": f"{PREFIX}{name}",
+                "object": "model",
+                "owned_by": name,
+                "hai_shared": {"remote": name, "available": False, "reason": reason},
+            }
+        ]
+
+    async def _ask(self, url: str) -> tuple[list[str], str]:
+        """The models the remote lends, or why none. No body and no credential go with it."""
+        if self._barred(url) is not None:
+            return [], "blocked by privacy mode"
+        try:
+            response = await self._client.get(url + "/v1/models", timeout=LIST_SECONDS, auth=None)
+        except httpx.HTTPError:
+            return [], "offline"
+        if response.status_code != 200:
+            message, _ = _refusal_of(response.content, response.status_code)
+            return [], message[:120]
+        try:
+            listed = response.json()["data"]
+            ids = [m["id"] for m in listed if isinstance(m.get("id"), str)]
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return [], "answered with something that is not a model list"
+        return ids, "" if ids else "shares no model right now"
+
+
+__all__ = ["PREFIX", "RemoteLane", "read_remotes", "shared_target"]

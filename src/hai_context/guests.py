@@ -33,6 +33,9 @@ DEFAULT_SHARING_FILE = "~/.config/hai/sharing.json"
 LOGIN_HEADER = "tailscale-user-login"
 POLICY_FINISH = "finish"
 POLICY_STOP = "stop"
+# A client that must get the model it named (a box using this one through its shared lane)
+# sends this; the door then refuses any other name instead of serving whatever is loaded.
+STRICT_HEADER = "x-hai-model-strict"
 
 # Everything else a llama-server body can carry (id_slot, lora, cache_prompt, grammar,
 # n_probs, samplers, ...) steers the host's server, not the model's answer: dropped.
@@ -322,11 +325,17 @@ def create_guest_app(config: Config, gate: Gate, client: httpx.AsyncClient) -> S
             return _error(400, "expected a JSON chat body with messages", "invalid_request")
         # A model the owner lists but has not loaded comes from a picker that still shows the
         # one shared before: say which one is shared now. Any other name is a client's
-        # placeholder (llama-server ignores the field) and gets the loaded model.
+        # placeholder (llama-server ignores the field) and gets the loaded model, unless the
+        # client asked to be strict: then a swapped model must not answer in silence.
         wanted = str(body.get("model", "")).lower()
-        if wanted != shared.name.lower() and wanted in {m.lower() for m in settings.models}:
+        strict = request.headers.get(STRICT_HEADER, "").strip() == "1"
+        if wanted != shared.name.lower() and (
+            strict or wanted in {m.lower() for m in settings.models}
+        ):
             return _error(
-                404, f"the owner now shares {shared.name}, not {body['model']}", "model_not_found"
+                404,
+                f"the owner now shares {shared.name}, not {body.get('model', '')}",
+                "model_not_found",
             )
         model = shared.name
         body["model"] = shared.upstream_id
@@ -429,6 +438,7 @@ def create_guest_app(config: Config, gate: Gate, client: httpx.AsyncClient) -> S
 
 
 __all__ = [
+    "STRICT_HEADER",
     "Gate",
     "GuestUsage",
     "ReleasingStream",

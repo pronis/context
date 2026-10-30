@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from hai_context.policy import IDENTITY, RETRIEVED, TASK
+from hai_context.tokens import estimate
 
 LOCAL = "local"
 # Prefixes, matched against a turn's provenance tag. `texting:whatsapp`, `texting:discord`,
@@ -184,6 +185,70 @@ def redact_secrets(text: str) -> tuple[str, int]:
     return text, removed
 
 
+def redact_messages(payload: dict) -> tuple[int, int]:
+    """Take the secrets out of an agent's own body in place, over the text that goes on the
+    wire. Returns what was removed and the prompt's estimated tokens. One copy for every lane
+    that forwards a body this proxy did not assemble (the cloud pass-through, a shared model)."""
+    removed = 0
+    messages = payload.get("messages")
+    texts: list[str] = []
+    for message in messages if isinstance(messages, list) else []:
+        if isinstance(message, dict) and isinstance(message.get("content"), str):
+            message["content"], count = redact_secrets(message["content"])
+            removed += count
+            texts.append(message["content"])
+    return removed, estimate("".join(texts))
+
+
+def announce_egress(
+    ledger,
+    events,
+    *,
+    key: str,
+    task: str,
+    purpose: str,
+    service: str,
+    model: str,
+    reason: str,
+) -> int:
+    """Describe a body that is about to leave, ledger it and publish it, before the send.
+
+    An agent's body is its own conversation plus whatever its tools read, which `describe`
+    calls retrieved: `high`. Returns the egress row to hand to `settle_egress`."""
+    descriptor = describe(
+        service=service,
+        model_requested=model,
+        auto=False,
+        turns=[{"section": RETRIEVED, "content": "", "provenance": LOCAL}],
+        reason=reason,
+    )
+    event_id = ledger.record_egress(
+        session_key=key, task=task, purpose=purpose, descriptor=descriptor
+    )
+    events.publish(
+        "egress",
+        {"id": event_id, "session": key, "task": task, "purpose": purpose, **descriptor.asdict()},
+    )
+    return event_id
+
+
+def settle_egress(
+    ledger, events, event_id: int, *, requested: str, answered: str | None, status: int
+) -> None:
+    """Close the descriptor with the model that answered and publish the verdict."""
+    verdict = ledger.resolve_egress(event_id, answered)
+    events.publish(
+        "egress_result",
+        {
+            "id": event_id,
+            "model_requested": requested,
+            "model_answered": answered,
+            "model_match": verdict,
+            "status": status,
+        },
+    )
+
+
 def provenance_of(message: dict) -> str:
     """A message says where it came from with `provenance`; anything silent is the owner's
     own words, which is the only tag that may be assumed."""
@@ -211,7 +276,10 @@ __all__ = [
     "excluded",
     "is_local",
     "provenance_of",
+    "announce_egress",
     "raised",
+    "redact_messages",
     "redact_secrets",
+    "settle_egress",
     "service_of",
 ]

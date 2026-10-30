@@ -28,7 +28,25 @@ here and nothing else. This repo never reaches into the core, and never decides
   unlisted login 403, sharing off 503, a spent daily cap 429), rebuilds the body
   from an allowlist, and stores only token counts (`guest_usage`). Guests wait
   while an owner request to the local model is in flight; with `policy: stop` an
-  owner request cuts a running guest answer.
+  owner request cuts a running guest answer. A caller sending `X-HAI-Model-Strict: 1`
+  gets 404 `model_not_found`, naming the model shared now, for any `model` other than
+  the loaded one (case-insensitive); without it a placeholder name is still served.
+- The shared lane is the other direction: a model a friend lends this box. A chat
+  naming `shared/<name>/<model>` is forwarded, after the same scroll recording and
+  rewrites as any request, to `<url>/v1/chat/completions` of the remote `<name>` in
+  `~/.config/hai/remotes.json` (`HAI_REMOTES_FILE`, read on every call; a missing or
+  malformed file is no remotes, and an entry whose name is not `[a-z0-9-]{1,32}` or
+  whose URL is not `https://` on a `*.ts.net` host is skipped). The call carries
+  `content-type` and `X-HAI-Model-Strict: 1` and nothing else: no local token, no
+  llama key. The body goes through the secrets pass and the egress descriptor and
+  ledger row before it leaves, and the row is resolved when the stream ends. There
+  is no money cap and no provenance filter (hai-os D.43). A remote's own refusal
+  keeps its status and code with `<name>: ` before its message; an unreachable one
+  is 502 `remote_unreachable` after 5 seconds; an unknown name is 404
+  `remote_unknown`. `GET /v1/models` adds one `shared/<name>/<model>` entry per
+  model each remote lends (asked at once, 3 seconds each), or one unavailable
+  `shared/<name>` entry with the reason; with no remotes the answer is the upstream's
+  own bytes.
 
 ## How it enters OpenJarvis
 
@@ -82,6 +100,7 @@ Two ways, one live:
 | `src/hai_context/egress.py` | the egress fence, in Spec 4 rule 2's two halves |
 | `src/hai_context/events.py` | the local event stream |
 | `src/hai_context/guests.py` | the guest door: sharing settings, the owner-first gate, per-guest token counts |
+| `src/hai_context/remotes.py` | the shared lane: `remotes.json`, `shared/<name>/<model>` forwarding, the remote model list |
 | `src/hai_context/memory/anneal_backend.py` | anneal-memory as a `MemoryRegistry` backend (Blueprint slot 4) |
 | `src/hai_context/memory/memoryfield.py` | semantic recall over agent-written memory (slot 4, fourth tier) |
 | `src/hai_context/memory/composite.py` | the `hai` backend: routes a write to one tier, interleaves recall across all three |
@@ -108,6 +127,16 @@ dirty-tree check. Closes with `OK: ruff pytest`.
 - A `llama-server` started with `--tools`, `--mcp-servers-config` or
   `--ui-mcp-proxy` (or their `LLAMA_ARG_*` variables): a guest's prompt could run
   commands on the box (`hai-os/machine/contracts/test_llama_server_runs_no_tools.py`).
+- Any header, token or key added to the shared lane's outbound call: it leaves for a
+  machine this box does not run, so only `content-type` and the strict header may
+  cross (`tests/test_shared_lane.py`; `hai-os/machine/contracts/
+  test_every_outbound_route_is_fenced.py` requires the redaction, descriptor and
+  ledger steps on it).
+- The guest door's `X-HAI-Model-Strict` check: without it a friend who swapped the
+  loaded model answers under the old name, and the egress row would say `match`.
+- A remote's URL pointing off the tailnet: `remotes.py` accepts only `https://` on a
+  `*.ts.net` host, because the lane trusts the peer to name the caller by its
+  Tailscale login.
 
 ## Decisions
 
