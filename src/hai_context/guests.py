@@ -28,8 +28,10 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
+from hai_context import guest_pages
 from hai_context.cloud import usage_of, usage_of_answer
 from hai_context.config import Config
+from hai_context.memory.memoryfield import MemoryField, field_from_env
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +57,8 @@ DEFAULT_DAILY_SEARCHES = 200
 # Longer than any question a person types; past it a body is being smuggled in a query.
 MAX_QUERY_CHARS = 500
 SEARCH_PAGES = 10
+# One JSON-RPC message to the pages tools; a search query or a page id, never a document.
+MAX_MCP_BYTES = 64 * 1024
 _LANGUAGE = re.compile(r"all|auto|[a-z]{2,3}(-[a-z]{2,4})?", re.IGNORECASE)
 
 # Everything else a llama-server body can carry (id_slot, lora, cache_prompt, grammar,
@@ -96,6 +100,8 @@ class Sharing:
     gpu_unload: bool = True  # another program taking the card unloads the model, once
     gpu_ignore: tuple[str, ...] = ()  # programs the owner knows are fine on the card
     daily_searches: int = DEFAULT_DAILY_SEARCHES  # per login, through `GET /v1/search`
+    # Memoryfield categories lent read-only at `POST /mcp`; `[]` lends none.
+    pages: tuple[str, ...] = guest_pages.DEFAULT_PAGES
 
 
 def gpu_users(proc: str | Path = "/proc", ignore: tuple[str, ...] = ()) -> list[str]:
@@ -176,6 +182,7 @@ def read_sharing(path: Path | None = None) -> Sharing:
         max_body_bytes=_positive(raw.get("max_body_bytes")) or DEFAULT_MAX_BODY_BYTES,
         requests_per_login=_positive(raw.get("requests_per_login")) or DEFAULT_REQUESTS_PER_LOGIN,
         daily_searches=_positive(raw.get("daily_searches")) or DEFAULT_DAILY_SEARCHES,
+        pages=guest_pages.categories_of(raw.get("pages")),
         gpu_yield=raw.get("gpu_yield") is not False,
         gpu_unload=raw.get("gpu_unload") is not False,
         gpu_ignore=tuple(
@@ -526,10 +533,13 @@ def create_guest_app(
     gate: Gate,
     client: httpx.AsyncClient,
     search_client: httpx.AsyncClient | None = None,
+    pages_field: Callable[[], MemoryField | None] = field_from_env,
 ) -> Starlette:
     """`client` is the owner app's, so the llama key is added by its `BackendKey`; the guest's
-    own headers are never forwarded. `search_client` reaches SearXNG and carries no key."""
+    own headers are never forwarded. `search_client` reaches SearXNG and carries no key.
+    `pages_field` opens the memoryfield the pages tools read, on their first call."""
     usage = GuestUsage(config.db_path)
+    opened: list[MemoryField | None] = []
     searcher = search_client or httpx.AsyncClient(timeout=httpx.Timeout(15.0))
     busy: dict[str, set[object]] = {}  # login -> the marks of its requests running or queued
 
@@ -544,7 +554,8 @@ def create_guest_app(
     async def door(request: Request) -> Response:
         route = (request.method, request.url.path)
         if route not in (
-            ("GET", "/v1/models"), ("POST", "/v1/chat/completions"), ("GET", "/v1/search")
+            ("GET", "/v1/models"), ("POST", "/v1/chat/completions"), ("GET", "/v1/search"),
+            ("POST", "/mcp"),
         ):
             return _error(404, "not found", "not_found")
         settings = read_sharing()
@@ -559,6 +570,8 @@ def create_guest_app(
             return _error(403, "this login is not on the owner's guest list", "not_a_guest")
         if request.url.path == "/v1/search":
             return await search(request, settings, login)
+        if request.url.path == "/mcp":
+            return await pages(request, settings)
         # Before anything asks the model server, which could load the model onto the card. The
         # program is not named: what the owner runs is not the guest's to know.
         if request.method == "POST" and await gate.gpu_busy():
@@ -698,6 +711,36 @@ def create_guest_app(
             return _error(502, f"the search service did not answer: {type(exc).__name__}",
                           "upstream")  # fmt: skip
         return JSONResponse({"query": params["q"], "results": search_results(payload)})
+
+    async def pages(request: Request, settings: Sharing) -> Response:
+        """The owner's pages, read-only (`guest_pages`). Not the model: no gate, no tally."""
+        if not settings.pages:
+            return _error(403, "the owner shares no pages", "pages_off")
+        try:
+            raw = await _read_capped(request, MAX_MCP_BYTES)
+        except ClientDisconnect:
+            return Response(status_code=499)
+        if raw is None:
+            return _error(413, f"the request is over {MAX_MCP_BYTES} bytes", "too_large")
+        try:
+            message = json.loads(raw)
+        except ValueError:
+            return JSONResponse(
+                {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}}
+            )
+        field = opened[0] if opened else None
+        if not opened:
+            try:
+                field = await asyncio.to_thread(pages_field)
+                opened.append(field)
+            # Not kept: the embedder may be back on the next call. The tools say "no pages".
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("the guest pages could not open the memoryfield: %s", exc)
+        plugins = field.shared_root / "plugins" if field and field.shared_root else None
+        reply = await asyncio.to_thread(guest_pages.handle, field, settings.pages, plugins, message)
+        if reply is None:  # a notification
+            return Response(status_code=202)
+        return JSONResponse(reply)
 
     async def whole(
         response: httpx.Response, cancel: asyncio.Event, login: str, model: str, estimate: int

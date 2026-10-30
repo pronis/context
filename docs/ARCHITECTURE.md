@@ -23,7 +23,7 @@ here and nothing else. This repo never reaches into the core, and never decides
 - The guest door, a second listener in the same process on `127.0.0.1:18710`
   (`HAI_GUEST_PORT`), lends the local model to the people named in
   `~/.config/hai/sharing.json` (`HAI_SHARING_FILE`). It answers `GET /v1/models`,
-  `POST /v1/chat/completions` and `GET /v1/search` only, names a guest by the
+  `POST /v1/chat/completions`, `GET /v1/search` and `POST /mcp` only, names a guest by the
   `Tailscale-User-Login` header `tailscale serve` adds (no header is 401, an
   unlisted login 403, sharing off 503, a spent daily cap 429), rebuilds the body
   from an allowlist, and stores only token counts (`guest_usage`). Its limits are
@@ -130,7 +130,8 @@ Two ways, one live:
 | `src/hai_context/ledger.py` | every cloud call logged as an exception, with its budget |
 | `src/hai_context/egress.py` | the egress fence, in Spec 4 rule 2's two halves |
 | `src/hai_context/events.py` | the local event stream |
-| `src/hai_context/guests.py` | the guest door: sharing settings, the owner-first gate, per-guest token counts, the guests' web search through the host's SearXNG (`HAI_SEARXNG_URL`; `q`, `language` and `pageno` passed on as a form, `daily_searches` per login, 200 by default, counted in `guest_searches` with no query) |
+| `src/hai_context/guests.py` | the guest door: sharing settings, the owner-first gate, per-guest token counts, the guests' web search through the host's SearXNG (`HAI_SEARXNG_URL`; `q`, `language` and `pageno` passed on as a form, `daily_searches` per login, 200 by default, counted in `guest_searches` with no query), and `POST /mcp` for the lent pages |
+| `src/hai_context/guest_pages.py` | the owner's memoryfield pages lent read-only at the door's `POST /mcp`: `pages_search` and `pages_read` over the categories `sharing.json` `pages` lists (default the hai-write, hai-think and hai-research skills); a skill page answers with its `SKILL.md` from `hai-memoryfield/plugins`, any other with title and body only; JSON-RPC methods as `memory/mcp_server.py`, plain JSON answers, no session |
 | `src/hai_context/remotes.py` | the shared lane: `remotes.json`, `shared/<name>/<model>` forwarding, the remote model list |
 | `src/hai_context/memory/anneal_backend.py` | anneal-memory as a `MemoryRegistry` backend (Blueprint slot 4) |
 | `src/hai_context/memory/memoryfield.py` | semantic recall over agent-written memory (slot 4, fourth tier) |
