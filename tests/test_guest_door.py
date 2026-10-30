@@ -639,3 +639,29 @@ async def test_a_guest_gone_while_queued_gets_no_generation(door, owner_app, sha
 
     assert len(model.chats) == 1  # the owner's only
     assert owner_app.state.gate._cancel is None
+
+
+async def test_a_guest_gone_mid_upload_is_dropped_without_an_error(door, sharing, model):
+    scope, _, _ = _gone_before_the_first_byte(CHAT, chat(stream=False), LOGIN)
+    half = json.dumps(chat(stream=False)).encode()[:20]
+    messages = iter([{"type": "http.request", "body": half, "more_body": True}])
+    sent: list[dict] = []
+
+    async def receive():
+        return next(messages, {"type": "http.disconnect"})
+
+    async def send(message):
+        sent.append(message)
+
+    await within(door(scope, receive, send))
+
+    assert sent[0]["status"] == 499
+    assert model.chats == [] and _rows(door) == []
+
+
+def test_the_door_keeps_no_access_log():
+    # An access line is a timestamp and the friend's tailnet address for every request: a
+    # record of their activity the owner can read, which the door promises not to keep.
+    from hai_context.__main__ import door_config
+
+    assert door_config(object(), port=18710).access_log is False

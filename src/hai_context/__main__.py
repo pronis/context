@@ -22,17 +22,18 @@ class _DoorServer(uvicorn.Server):
         yield
 
 
+def door_config(app, port: int) -> uvicorn.Config:
+    # No access log: each line would be a time and the friend's tailnet address, a record of
+    # their activity the door promises not to keep (docs/sharing.md).
+    return uvicorn.Config(app, host="127.0.0.1", port=port, log_level="info", access_log=False)
+
+
 async def serve(config: Config) -> None:
     app = create_app(config)
     # Same gate and client as the owner's app: the door sees the owner's requests through
     # the one, and reaches the model, with the llama key, through the other.
     door = _DoorServer(
-        uvicorn.Config(
-            create_guest_app(config, app.state.gate, app.state.client),
-            host="127.0.0.1",
-            port=config.guest_port,
-            log_level="info",
-        )
+        door_config(create_guest_app(config, app.state.gate, app.state.client), config.guest_port)
     )
     door_task = asyncio.ensure_future(door.serve())
     try:

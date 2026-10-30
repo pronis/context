@@ -21,7 +21,7 @@ from pathlib import Path
 
 import httpx
 from starlette.applications import Starlette
-from starlette.requests import Request
+from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
@@ -401,7 +401,10 @@ def create_guest_app(config: Config, gate: Gate, client: httpx.AsyncClient) -> S
         left_today = settings.guests[login] - usage.spent_today(login)
         if left_today <= 0:
             return _error(429, "daily token cap reached", "daily_cap")
-        raw = await _read_capped(request, settings.max_body_bytes)
+        try:
+            raw = await _read_capped(request, settings.max_body_bytes)
+        except ClientDisconnect:
+            return Response(status_code=499)
         if raw is None:
             return _error(
                 413, f"the request is over {settings.max_body_bytes} bytes", "too_large"
