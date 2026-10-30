@@ -44,7 +44,12 @@ here and nothing else. This repo never reaches into the core, and never decides
   device node (`/dev/nvidia<N>`, read from `/proc/*/fd`, never by opening it, which would
   wake the card), a new guest chat is 503 `owner_busy` before the upstream is asked, and
   under `stop` a running one is cut within `GPU_POLL_S` (5 s); `gpu_yield: false` in
-  `sharing.json` turns that off. A caller sending `X-HAI-Model-Strict: 1`
+  `sharing.json` turns that off. The same scan, run every `GPU_POLL_S` by the door's
+  lifespan whether sharing is on or not, stops `MODEL_UNITS` once when such a process
+  appears and no answer is in flight (`Gate.watch_card`); the socket stays, so whatever
+  asks next reloads the model and it stays loaded until the card is free again.
+  `gpu_unload: false` turns that off, and `gpu_ignore` lists program names (prefixes of
+  `/proc/<pid>/comm`) that never count for either. A caller sending `X-HAI-Model-Strict: 1`
   gets 404 `model_not_found`, naming the model shared now, for any `model` other than
   the loaded one (case-insensitive); without it a placeholder name is still served.
 - The shared lane is the other direction: a model a friend lends this box. A chat

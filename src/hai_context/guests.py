@@ -11,10 +11,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import sqlite3
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -29,6 +30,8 @@ from starlette.types import Receive, Scope, Send
 
 from hai_context.cloud import usage_of, usage_of_answer
 from hai_context.config import Config
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_SHARING_FILE = "~/.config/hai/sharing.json"
 LOGIN_HEADER = "tailscale-user-login"
@@ -61,6 +64,9 @@ GPU_POLL_S = 5.0
 # The NVIDIA device itself: a program drawing or computing on the card holds it. A Chromium or
 # Electron app's GPU probe opens only `nvidiactl` and the render node, so it never counts.
 _NVIDIA_DEVICE = re.compile(r"/dev/nvidia\d+")
+# The model's server units, stopped when a game starts; the socket stays, so the next request
+# loads the model again. The same names as hai-surface's `models.UNIT` and `models.PROXY`.
+MODEL_UNITS = ("hai-llama-proxy.service", "hai-llama-server.service")
 OWNER_PRIORITY_ERROR = {
     "error": {
         "message": "the owner needs the model now; retry shortly",
@@ -81,9 +87,11 @@ class Sharing:
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES
     requests_per_login: int = DEFAULT_REQUESTS_PER_LOGIN
     gpu_yield: bool = True  # another program on the card holds guests back
+    gpu_unload: bool = True  # another program taking the card unloads the model, once
+    gpu_ignore: tuple[str, ...] = ()  # programs the owner knows are fine on the card
 
 
-def gpu_users(proc: str | Path = "/proc") -> list[str]:
+def gpu_users(proc: str | Path = "/proc", ignore: tuple[str, ...] = ()) -> list[str]:
     """Programs other than llama-server that hold the NVIDIA device, read from `/proc` only:
     opening the device, NVML or `nvidia-smi` would wake a suspended card. A process that exits
     mid-scan, or belongs to someone else, is skipped.
@@ -101,9 +109,31 @@ def gpu_users(proc: str | Path = "/proc") -> list[str]:
         except (PermissionError, FileNotFoundError, ProcessLookupError, NotADirectoryError):
             continue
         # The model itself and the embedder (also a llama-server) are the owner's own HAI OS.
-        if not comm.startswith("llama-server"):
+        # `comm` is cut at 15 characters, so a name the owner gives matches as a prefix.
+        if not comm.startswith(("llama-server", *ignore)):
             found.append(comm)
     return sorted(set(found))
+
+
+async def _card_users(sharing: Sharing) -> list[str]:
+    return await asyncio.to_thread(gpu_users, ignore=sharing.gpu_ignore)
+
+
+async def unload_model() -> None:
+    """Stop the model's server units; a failure is logged, never raised into the watch."""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "systemctl", "--user", "stop", *MODEL_UNITS,
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+        )
+    except OSError as exc:  # a box without systemd
+        logger.warning("unloading the model for the card failed: %s", exc)
+        return
+    _, err = await proc.communicate()
+    if proc.returncode:
+        logger.warning("unloading the model for the card failed: %s", err.decode().strip())
+    else:
+        logger.info("another program took the card; the model is unloaded")
 
 
 def sharing_path() -> Path:
@@ -139,6 +169,10 @@ def read_sharing(path: Path | None = None) -> Sharing:
         max_body_bytes=_positive(raw.get("max_body_bytes")) or DEFAULT_MAX_BODY_BYTES,
         requests_per_login=_positive(raw.get("requests_per_login")) or DEFAULT_REQUESTS_PER_LOGIN,
         gpu_yield=raw.get("gpu_yield") is not False,
+        gpu_unload=raw.get("gpu_unload") is not False,
+        gpu_ignore=tuple(
+            n for n in raw.get("gpu_ignore", []) if isinstance(n, str) and n.strip()
+        ) if isinstance(raw.get("gpu_ignore"), list) else (),
     )
 
 
@@ -162,7 +196,22 @@ class Gate:
 
     async def gpu_busy(self) -> bool:
         """Another program is on the card and the owner lets that hold guests back."""
-        return read_sharing().gpu_yield and bool(await asyncio.to_thread(gpu_users))
+        sharing = read_sharing()
+        return sharing.gpu_yield and bool(await _card_users(sharing))
+
+    async def watch_card(self, unload: Callable[[], Awaitable[None]]) -> None:
+        """Unload the model when another program takes the card, once per stretch of play:
+        whatever loads it again meanwhile (the owner asking) stays loaded. An answer in
+        flight ends first; under `stop` a guest's is cut by `_yield_to_gpu`."""
+        playing = False
+        while True:
+            await asyncio.sleep(self._poll_s)
+            sharing = read_sharing()
+            if not (sharing.gpu_unload and await _card_users(sharing)):
+                playing = False
+            elif not playing and not self._owners and self._cancel is None:
+                playing = True
+                await unload()
 
     async def _yield_to_gpu(self, held: asyncio.Event) -> None:
         """Under `stop`, cut the running guest answer once another program takes the card."""
@@ -619,9 +668,12 @@ def create_guest_app(config: Config, gate: Gate, client: httpx.AsyncClient) -> S
 
     @asynccontextmanager
     async def lifespan(_: Starlette) -> AsyncIterator[None]:
+        # Looked up when called, so a test's stand-in replaces the real systemctl.
+        watch = asyncio.ensure_future(app.state.gate.watch_card(lambda: unload_model()))
         try:
             yield
         finally:
+            watch.cancel()
             usage.close()
 
     app = Starlette(
@@ -636,6 +688,7 @@ def create_guest_app(config: Config, gate: Gate, client: httpx.AsyncClient) -> S
         lifespan=lifespan,
     )
     app.state.usage = usage
+    app.state.gate = gate
     return app
 
 

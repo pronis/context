@@ -724,7 +724,7 @@ async def test_a_program_on_the_card_holds_a_new_guest_answer_back(
     door, sharing, model, monkeypatch, gpu_yield
 ):
     sharing(gpu_yield=gpu_yield)
-    monkeypatch.setattr("hai_context.guests.gpu_users", lambda: ["game"])
+    monkeypatch.setattr("hai_context.guests.gpu_users", lambda **_: ["game"])
     async with talk(door) as guest:
         answer = await guest.post(CHAT, headers=LOGIN, json=chat())
         listing = await guest.get("/v1/models", headers=LOGIN)
@@ -746,7 +746,7 @@ async def test_a_program_taking_the_card_cuts_a_running_answer_only_under_stop(
     sharing(policy=policy)
     owner_app.state.gate._poll_s = 0.01
     users: list[str] = []
-    monkeypatch.setattr("hai_context.guests.gpu_users", lambda: users)
+    monkeypatch.setattr("hai_context.guests.gpu_users", lambda **_: users)
     async with talk(door) as guest:
         guest_call = asyncio.ensure_future(guest.post(CHAT, headers=LOGIN, json=chat("slow")))
         await settle()
@@ -758,3 +758,85 @@ async def test_a_program_taking_the_card_cuts_a_running_answer_only_under_stop(
 
     assert (b'"type": "owner_priority"' in answer.content) is (policy == "stop")
     assert answer.content.rstrip().endswith(b"data: [DONE]")
+
+
+def test_a_program_the_owner_names_as_fine_does_not_count(tmp_path, sharing):
+    (tmp_path / "proc" / "10" / "fd").mkdir(parents=True)
+    (tmp_path / "proc" / "10" / "comm").write_text("game\n")
+    (tmp_path / "proc" / "10" / "fd" / "0").symlink_to("/dev/nvidia0")
+    (tmp_path / "proc" / "11" / "fd").mkdir(parents=True)
+    (tmp_path / "proc" / "11" / "comm").write_text("hai_voice\n")
+    (tmp_path / "proc" / "11" / "fd" / "0").symlink_to("/dev/nvidia0")
+    sharing(gpu_ignore=["hai_voice", 7])
+
+    assert read_sharing().gpu_ignore == ("hai_voice",)
+    assert gpu_users(tmp_path / "proc") == ["game", "hai_voice"]
+    assert gpu_users(tmp_path / "proc", ignore=read_sharing().gpu_ignore) == ["game"]
+
+
+async def watch(gate: Gate, unloads: list[str]) -> asyncio.Task:
+    gate._poll_s = 0.01
+    async def unload() -> None:
+        unloads.append("unload")
+    return asyncio.ensure_future(gate.watch_card(unload))
+
+
+async def test_a_game_starting_unloads_the_model_once(owner_app, sharing, monkeypatch):
+    users: list[str] = []
+    monkeypatch.setattr("hai_context.guests.gpu_users", lambda **_: users)
+    unloads: list[str] = []
+    task = await watch(owner_app.state.gate, unloads)
+    await settle()
+    assert unloads == []
+
+    users.append("game")
+    await settle()
+    assert unloads == ["unload"]
+    await settle()  # still playing, and whatever loads the model meanwhile stays loaded
+    assert unloads == ["unload"]
+
+    users.clear()
+    await settle()
+    users.append("game")
+    await settle()
+    assert unloads == ["unload", "unload"]
+    task.cancel()
+
+
+async def test_the_model_unloads_only_once_the_answer_in_flight_ends(
+    owner_app, sharing, monkeypatch
+):
+    monkeypatch.setattr("hai_context.guests.gpu_users", lambda **_: ["game"])
+    gate = owner_app.state.gate
+    release = gate.owner_start()
+    unloads: list[str] = []
+    task = await watch(gate, unloads)
+    await settle()
+    assert unloads == []
+    release()
+    await settle()
+    assert unloads == ["unload"]
+    task.cancel()
+
+
+async def test_gpu_unload_off_leaves_the_model_loaded(owner_app, sharing, monkeypatch):
+    sharing(gpu_unload=False)
+    monkeypatch.setattr("hai_context.guests.gpu_users", lambda **_: ["game"])
+    unloads: list[str] = []
+    task = await watch(owner_app.state.gate, unloads)
+    await settle()
+    assert unloads == []
+    task.cancel()
+
+
+async def test_the_door_watches_the_card_for_as_long_as_it_runs(door, monkeypatch):
+    started: list[str] = []
+
+    async def watch_card(_unload) -> None:
+        started.append("watching")
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(door.state.gate, "watch_card", watch_card)
+    async with door.router.lifespan_context(door):
+        await settle()
+        assert started == ["watching"]

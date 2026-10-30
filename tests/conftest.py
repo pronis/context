@@ -213,7 +213,7 @@ async def client(app) -> AsyncIterator[httpx.AsyncClient]:
 def no_gpu_users(monkeypatch) -> None:
     """No test reads this box's `/proc` for programs on the card: a game left running would
     hold every guest test back. A test that wants one patches `guests.gpu_users` itself."""
-    monkeypatch.setattr("hai_context.guests.gpu_users", lambda: [])
+    monkeypatch.setattr("hai_context.guests.gpu_users", lambda **_: [])
 
 
 @pytest.fixture(autouse=True)
@@ -238,3 +238,12 @@ def proposals_elsewhere(tmp_path, monkeypatch) -> Path:
     path = tmp_path / "proposals"
     monkeypatch.setenv("HAI_PROPOSALS_DIR", str(path))
     return path
+
+
+@pytest.fixture(autouse=True)
+def no_real_unload(monkeypatch) -> None:
+    """Unloading stops the box's real model server; no test may reach systemctl."""
+    async def refuse() -> None:
+        raise AssertionError("a test reached the real model unload")
+
+    monkeypatch.setattr("hai_context.guests.unload_model", refuse, raising=False)
