@@ -18,6 +18,7 @@ from hai_context.guests import (
     Gate,
     GuestUsage,
     create_guest_app,
+    drop_usage_frames,
     gpu_users,
     read_sharing,
 )
@@ -403,6 +404,31 @@ async def test_stop_policy_cuts_a_non_streamed_answer_too(door, owner_app, shari
     assert _rows(door) == [(SLOW_ESTIMATE, 0)]
 
 
+async def test_a_stream_hides_the_forced_usage_frame_unless_the_guest_asked_for_it(
+    door, sharing, model
+):
+    # llama-server's usage frame has `"choices": []`, which an OpenAI client that never asked
+    # for it indexes and fails on ("list index out of range" in the desktop app).
+    async with talk(door) as guest:
+        plain = await within(guest.post(CHAT, headers=LOGIN, json=chat()))
+        asked = await within(guest.post(
+            CHAT, headers=LOGIN, json=chat(stream_options={"include_usage": True})
+        ))  # fmt: skip
+
+    assert plain.content == b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n'
+    assert USAGE_FRAME in asked.content
+    assert _rows(door) == [(7, 3), (7, 3)]  # both counted from the frame the door read
+
+
+def test_usage_frames_are_dropped_across_chunk_boundaries():
+    frames = USAGE_FRAME + b'data: {"choices":[{"delta":{}}]}\n\n' + b"data: [DONE]\n\n"
+    kept, rest = b"", b""
+    for i in range(0, len(frames), 5):  # five bytes at a time: frames split anywhere
+        out, rest = drop_usage_frames(rest + frames[i : i + 5])
+        kept += out
+    assert kept + rest == b'data: {"choices":[{"delta":{}}]}\n\ndata: [DONE]\n\n'
+
+
 async def test_a_non_streamed_answer_is_counted_from_its_usage(door, sharing, model):
     async with talk(door) as guest:
         answer = await within(guest.post(CHAT, headers=LOGIN, json=chat(stream=False)))
@@ -469,7 +495,7 @@ async def test_finish_policy_lets_the_guest_answer_run_to_its_end(door, owner_ap
         await within(owner_call)
 
     assert b"owner_priority" not in answer.content
-    assert USAGE_FRAME in answer.content
+    assert answer.content.endswith(b"data: [DONE]\n\n")
     assert not model.closed.is_set()
 
 

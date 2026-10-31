@@ -429,6 +429,40 @@ def guest_body(raw: bytes, max_tokens: int = DEFAULT_MAX_TOKENS) -> dict | None:
     return body
 
 
+def asked_usage(raw: bytes) -> bool:
+    """Whether the guest itself asked for the streamed usage frame the door always requests."""
+    try:
+        options = json.loads(raw).get("stream_options")
+    except (ValueError, AttributeError):
+        return False
+    return isinstance(options, dict) and options.get("include_usage") is True
+
+
+def _usage_only(event: bytes) -> bool:
+    for line in event.splitlines():
+        if line.startswith(b"data:"):
+            try:
+                parsed = json.loads(line[len(b"data:") :])
+            except ValueError:
+                return False
+            return isinstance(parsed, dict) and parsed.get("choices") == []
+    return False
+
+
+def drop_usage_frames(buffer: bytes) -> tuple[bytes, bytes]:
+    """The complete SSE events in `buffer` minus usage-only frames, and the incomplete rest.
+
+    llama-server's usage frame carries `"choices": []` (as OpenAI's does), and a client that
+    never asked for it may index `choices[0]` and fail: the desktop app's "list index out of
+    range" after every answer. The door asked for it only to count tokens."""
+    # shortcut: events end with a blank line written as \n\n, as llama-server writes them.
+    head, sep, rest = buffer.rpartition(b"\n\n")
+    if not sep:
+        return b"", buffer
+    kept = [event + sep for event in head.split(sep) if not _usage_only(event)]
+    return b"".join(kept), rest
+
+
 def _error(status: int, message: str, kind: str) -> JSONResponse:
     return JSONResponse(
         {"error": {"message": message, "type": kind, "code": kind}}, status_code=status
@@ -603,6 +637,7 @@ def create_guest_app(
             )
         # The answer may not run past what is left of the day; the prompt still can, once.
         body = guest_body(raw, min(settings.max_tokens, left_today))
+        forward_usage = asked_usage(raw)
         if body is None:
             return _error(400, "expected a JSON chat body with messages", "invalid_request")
         # A model the owner lists but has not loaded comes from a picker that still shows the
@@ -677,7 +712,7 @@ def create_guest_app(
                     asyncio.get_running_loop().create_task(response.aclose())
 
             return ReleasingStream(
-                stream(response, cancel, login, model, estimate),
+                stream(response, cancel, login, model, estimate, forward_usage),
                 release=release,
                 media_type=content_type,
             )
@@ -774,8 +809,10 @@ def create_guest_app(
         login: str,
         model: str,
         estimate: int,
+        forward_usage: bool = False,
     ) -> AsyncIterator[bytes]:
         chunks: list[bytes] = []
+        pending = b""
         cut = asyncio.ensure_future(cancel.wait())
         step: asyncio.Future | None = None
         chunk_source = response.aiter_raw().__aiter__()
@@ -789,9 +826,16 @@ def create_guest_app(
                 try:
                     chunk = step.result()
                 except StopAsyncIteration:
+                    if pending:
+                        yield pending
                     return
                 chunks.append(chunk)
-                yield chunk
+                if forward_usage:
+                    yield chunk
+                    continue
+                out, pending = drop_usage_frames(pending + chunk)
+                if out:
+                    yield out
         finally:
             # Counted and released before any await: a client that left cancels this
             # generator, and an await here would be cancelled with it.
