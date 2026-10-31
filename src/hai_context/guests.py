@@ -28,7 +28,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
-from hai_context import guest_pages
+from hai_context import guest_pages, guest_research
 from hai_context.cloud import usage_of, usage_of_answer
 from hai_context.config import Config
 from hai_context.memory.memoryfield import MemoryField, field_from_env
@@ -102,6 +102,8 @@ class Sharing:
     daily_searches: int = DEFAULT_DAILY_SEARCHES  # per login, through `GET /v1/search`
     # Memoryfield categories lent read-only at `POST /mcp`; `[]` lends none.
     pages: tuple[str, ...] = guest_pages.DEFAULT_PAGES
+    # The owner's hai-research lent as the `research` tool at `POST /mcp` (`guest_research`).
+    research: bool = True
 
 
 def gpu_users(proc: str | Path = "/proc", ignore: tuple[str, ...] = ()) -> list[str]:
@@ -183,6 +185,7 @@ def read_sharing(path: Path | None = None) -> Sharing:
         requests_per_login=_positive(raw.get("requests_per_login")) or DEFAULT_REQUESTS_PER_LOGIN,
         daily_searches=_positive(raw.get("daily_searches")) or DEFAULT_DAILY_SEARCHES,
         pages=guest_pages.categories_of(raw.get("pages")),
+        research=raw.get("research") is not False,
         gpu_yield=raw.get("gpu_yield") is not False,
         gpu_unload=raw.get("gpu_unload") is not False,
         gpu_ignore=tuple(
@@ -463,6 +466,17 @@ def drop_usage_frames(buffer: bytes) -> tuple[bytes, bytes]:
     return b"".join(kept), rest
 
 
+def _calls(message: object, tool: str) -> bool:
+    """A JSON-RPC `tools/call` of `tool`."""
+    return (
+        isinstance(message, dict)
+        and "id" in message
+        and message.get("method") == "tools/call"
+        and isinstance(message.get("params"), dict)
+        and message["params"].get("name") == tool
+    )
+
+
 def _error(status: int, message: str, kind: str) -> JSONResponse:
     return JSONResponse(
         {"error": {"message": message, "type": kind, "code": kind}}, status_code=status
@@ -568,6 +582,7 @@ def create_guest_app(
     client: httpx.AsyncClient,
     search_client: httpx.AsyncClient | None = None,
     pages_field: Callable[[], MemoryField | None] = field_from_env,
+    researcher: guest_research.Researcher | None = None,
 ) -> Starlette:
     """`client` is the owner app's, so the llama key is added by its `BackendKey`; the guest's
     own headers are never forwarded. `search_client` reaches SearXNG and carries no key.
@@ -576,6 +591,10 @@ def create_guest_app(
     opened: list[MemoryField | None] = []
     searcher = search_client or httpx.AsyncClient(timeout=httpx.Timeout(15.0))
     busy: dict[str, set[object]] = {}  # login -> the marks of its requests running or queued
+    # A lent research's model calls come back through this door as the guest who asked.
+    lent_research = researcher or guest_research.Researcher(
+        f"http://127.0.0.1:{config.guest_port}", LOGIN_HEADER
+    )
 
     async def loaded(shared: tuple[str, ...]) -> Loaded | None:
         response = await client.get(config.upstream + "/v1/models")
@@ -605,7 +624,7 @@ def create_guest_app(
         if request.url.path == "/v1/search":
             return await search(request, settings, login)
         if request.url.path == "/mcp":
-            return await pages(request, settings)
+            return await pages(request, settings, login)
         # Before anything asks the model server, which could load the model onto the card. The
         # program is not named: what the owner runs is not the guest's to know.
         if request.method == "POST" and await gate.gpu_busy():
@@ -747,9 +766,10 @@ def create_guest_app(
                           "upstream")  # fmt: skip
         return JSONResponse({"query": params["q"], "results": search_results(payload)})
 
-    async def pages(request: Request, settings: Sharing) -> Response:
-        """The owner's pages, read-only (`guest_pages`). Not the model: no gate, no tally."""
-        if not settings.pages:
+    async def pages(request: Request, settings: Sharing, login: str) -> Response:
+        """The owner's pages, read-only (`guest_pages`), and his research (`guest_research`).
+        The pages are not the model: no gate, no tally. A research run's model calls are."""
+        if not settings.pages and not settings.research:
             return _error(403, "the owner shares no pages", "pages_off")
         try:
             raw = await _read_capped(request, MAX_MCP_BYTES)
@@ -763,6 +783,8 @@ def create_guest_app(
             return JSONResponse(
                 {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}}
             )
+        if _calls(message, guest_research.TOOL["name"]):
+            return JSONResponse(await research(message, settings, login))
         field = opened[0] if opened else None
         if not opened:
             try:
@@ -775,7 +797,24 @@ def create_guest_app(
         reply = await asyncio.to_thread(guest_pages.handle, field, settings.pages, plugins, message)
         if reply is None:  # a notification
             return Response(status_code=202)
+        if message.get("method") == "tools/list" and "result" in reply:
+            lent = reply["result"]["tools"] if settings.pages else []
+            reply["result"]["tools"] = lent + ([guest_research.TOOL] if settings.research else [])
         return JSONResponse(reply)
+
+    async def research(message: dict, settings: Sharing, login: str) -> dict:
+        args = message["params"].get("arguments") or {}
+        if not settings.research:
+            text, is_error = "the owner does not lend his research right now", True
+        elif not isinstance(args, dict):
+            text, is_error = "arguments must be an object", True
+        else:
+            try:
+                text, is_error = await lent_research.run(args, login)
+            except ValueError as failure:
+                text, is_error = str(failure), True
+        result = {"content": [{"type": "text", "text": text}], "isError": is_error}
+        return {"jsonrpc": "2.0", "id": message["id"], "result": result}
 
     async def whole(
         response: httpx.Response, cancel: asyncio.Event, login: str, model: str, estimate: int

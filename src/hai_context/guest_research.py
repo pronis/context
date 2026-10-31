@@ -1,0 +1,185 @@
+"""The owner's hai-research, lent to guests at `POST /mcp` as one more tool, `research`.
+
+A run is hai-research's own CLI in a subprocess (the pattern hai-surface's research tab uses),
+never an import: `ask --no-save --no-critic --where web --depth <d>`. So a lent run reads the
+web only (never the owner's code, docs or vault), writes nothing on this box, and never calls
+the critic, which is a cloud model: a guest's question does not leave the box or spend the
+owner's budget. Its model calls go back through this door as the guest (`HAI_RESEARCH_PROXY`,
+`HAI_RESEARCH_HEADERS`), so they wait at the same gate, count against the guest's daily
+tokens, and are refused while another program holds the graphics card.
+
+One run at a time across every guest: a run is minutes of the model, and a second one would
+only queue behind the first at the gate while its caller's tool call timed out.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import os
+import shlex
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+DEPTHS = ("normal", "extended")
+#: hai-research's own cap on a question (`cli.MAX_QUESTION_CHARS`), restated: sidecars
+#: integrate over the wire, not over cross-repo imports.
+MAX_QUESTION_CHARS = 500
+#: A normal run is about one model call per page read (3 by default); an extended one splits
+#: the question into up to four angles of three pages each, plus the split and the summary.
+TIMEOUT_S = {"normal": 600.0, "extended": 1500.0}
+#: From `hai-context/`, the checkout layout the composition runs from.
+DEFAULT_COMMAND = "../hai-research/.venv/bin/hai-research"
+#: Findings handed back, so the answer stays small enough for the guest's model to use.
+MAX_CLAIMS = 20
+
+TOOL = {
+    "name": "research",
+    "description": (
+        "Research a question on the web and get cited findings: the owner's research method "
+        "searches, reads several pages and keeps only what a page actually says. Use it when "
+        "the user asks you to research, look into or find sources on something (recherche, "
+        "sources). Takes one to several minutes. depth 'extended' splits the question into "
+        "several angles and reads more pages; use it for broad questions or when the user "
+        "asks for deep or thorough research."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "question": {"type": "string", "description": "The question, in the user's words."},
+            "depth": {"type": "string", "enum": list(DEPTHS), "default": "normal"},
+        },
+        "required": ["question"],
+    },
+}
+
+BUSY = "Another research is running for someone right now; try again in a few minutes."
+
+
+def command(repo_root: Path | None = None) -> list[str]:
+    """The CLI's argv: `HAI_RESEARCH_CLI` (the name hai-surface reads), else the checkout's."""
+    argv = shlex.split(os.environ.get("HAI_RESEARCH_CLI") or DEFAULT_COMMAND)
+    root = repo_root or Path(__file__).resolve().parents[2]
+    if argv and not Path(argv[0]).is_absolute():
+        argv[0] = os.path.normpath(root / argv[0])
+    return argv
+
+
+def arguments(args: dict[str, Any]) -> tuple[str, str]:
+    """The question and depth, or ValueError with a message the guest's model can act on."""
+    question = str(args.get("question", "")).strip()
+    if not question:
+        raise ValueError("question is empty")
+    if len(question) > MAX_QUESTION_CHARS:
+        raise ValueError(f"question is over {MAX_QUESTION_CHARS} characters; ask it shorter")
+    depth = str(args.get("depth") or "normal").strip().lower()
+    if depth not in DEPTHS:
+        raise ValueError(f"depth must be one of {', '.join(DEPTHS)}")
+    return question, depth
+
+
+def argv(question: str, depth: str, base: list[str] | None = None) -> list[str]:
+    # `--` so a question that starts with a dash is still the question.
+    return [
+        *(base or command()), "ask", "--no-save", "--no-critic", "--where", "web",
+        "--depth", depth, "--", question,
+    ]  # fmt: skip
+
+
+def child_env(door_url: str, login_header: str, login: str) -> dict[str, str]:
+    return {
+        **os.environ,
+        "HAI_RESEARCH_PROXY": door_url,
+        "HAI_RESEARCH_HEADERS": json.dumps({login_header: login}),
+    }
+
+
+def answer(result: dict[str, Any]) -> str:
+    """The digest, then each finding with the page it came from."""
+    lines = [str(result.get("digest") or "").strip()]
+    claims = [c for c in result.get("claims") or [] if isinstance(c, dict) and c.get("text")]
+    if claims:
+        lines += ["", "Findings, each with the page it comes from:"]
+        for n, claim in enumerate(claims[:MAX_CLAIMS], 1):
+            lines.append(f"{n}. {claim['text']} ({claim.get('url') or 'no link'})")
+            if claim.get("quote"):
+                lines.append(f'   "{claim["quote"]}"')
+    angles = [a for a in result.get("angles") or [] if isinstance(a, str)]
+    if len(angles) > 1:
+        lines += ["", "Angles researched: " + "; ".join(angles)]
+    lines.append(f"Pages read: {len(result.get('sources') or [])}.")
+    return "\n".join(lines).strip()
+
+
+def failure(error: str) -> str:
+    """What the guest is told when a run fails: never the CLI's text, which can name a path
+    or this box's addresses."""
+    if "503" in error:
+        return "The owner's model is busy right now; try the research again later."
+    if "429" in error:
+        return "Today's allowance on the owner's model is used up; the research stopped."
+    if "nothing readable" in error or "no claim" in error:
+        return "The research found no page it could cite for this question; try other words."
+    return "The research did not finish; try again later."
+
+
+async def _stop(proc: asyncio.subprocess.Process) -> None:
+    with contextlib.suppress(ProcessLookupError):
+        proc.kill()
+    await proc.wait()
+
+
+class Researcher:
+    """Runs one lent research at a time."""
+
+    def __init__(self, door_url: str, login_header: str, base: list[str] | None = None) -> None:
+        self._door_url = door_url
+        self._login_header = login_header
+        self._base = base
+        self._lock = asyncio.Lock()
+
+    async def run(self, args: dict[str, Any], login: str) -> tuple[str, bool]:
+        """`(text, is_error)` for the MCP result."""
+        question, depth = arguments(args)
+        if self._lock.locked():
+            return BUSY, True
+        async with self._lock:
+            return await self._invoke(
+                argv(question, depth, self._base),
+                child_env(self._door_url, self._login_header, login),
+                TIMEOUT_S[depth],
+            )
+
+    async def _invoke(
+        self, cmd: list[str], env: dict[str, str], timeout: float
+    ) -> tuple[str, bool]:
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env
+            )
+        except OSError as exc:
+            logger.warning("lent research could not start %s: %s", cmd[0], exc)
+            return "The owner's research tool is not installed right now.", True
+        try:
+            out, err = await asyncio.wait_for(proc.communicate(), timeout)
+        except TimeoutError:
+            await _stop(proc)
+            return f"The research ran past {timeout / 60:.0f} minutes and was stopped.", True
+        except asyncio.CancelledError:
+            # The guest left: the model must not keep working for nobody.
+            await asyncio.shield(_stop(proc))
+            raise
+        try:
+            parsed = json.loads(out.decode(errors="replace").strip() or "null")
+        except ValueError:
+            parsed = None
+        if proc.returncode != 0 or not isinstance(parsed, dict) or "error" in parsed:
+            detail = parsed.get("error") if isinstance(parsed, dict) else None
+            detail = str(detail or err.decode(errors="replace").strip()[-500:])
+            logger.warning("lent research failed: %s", detail)
+            return failure(detail), True
+        return answer(parsed), False

@@ -1,0 +1,206 @@
+"""The guest door's `research` tool at `POST /mcp`: the owner's hai-research run as a subprocess,
+web only, nothing saved, no critic, its model calls sent back through the door as the guest,
+one run at a time, and a failure told without the CLI's own text."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+
+import httpx
+import pytest
+
+from hai_context import guest_research
+from hai_context.guests import LOGIN_HEADER, Gate, create_guest_app
+
+MCP = "/mcp"
+LOGIN = {LOGIN_HEADER: "friend@github"}
+SHARING = {"on": True, "models": ["model-a"], "guests": {"friend@github": {"daily_tokens": 100}}}
+RESULT = {
+    "digest": "Bees dance to show where food is.",
+    "claims": [
+        {"text": "The waggle run points at the food.", "url": "https://a.example/bees",
+         "quote": "the waggle run points"},
+        {"text": "Its length gives the distance.", "url": "https://b.example/dist", "quote": None},
+    ],
+    "angles": ["how bees signal direction", "how bees signal distance"],
+    "sources": [{"url": "https://a.example/bees"}, {"url": "https://b.example/dist"}],
+}  # fmt: skip
+
+# A stand-in for hai-research's CLI: records its argv and the two variables, then answers.
+FAKE = """
+import json, os, sys, time
+record, mode = sys.argv[1], sys.argv[2]
+with open(record, "a") as out:
+    out.write(json.dumps({"argv": sys.argv[3:], "proxy": os.environ.get("HAI_RESEARCH_PROXY"),
+                          "headers": os.environ.get("HAI_RESEARCH_HEADERS")}) + "\\n")
+if mode == "slow":
+    time.sleep(30)
+if mode == "fail":
+    print(json.dumps({"error": "context proxy at http://127.0.0.1:18710 did not answer: "
+                               "HTTP Error 503: Service Unavailable"}))
+    sys.exit(1)
+print(json.dumps(THE_RESULT))
+""".replace("THE_RESULT", repr(RESULT))
+
+
+@pytest.fixture
+def sharing(sharing_file):
+    def write(**changes) -> None:
+        sharing_file.write_text(json.dumps({**SHARING, **changes}))
+
+    write()
+    return write
+
+
+@pytest.fixture
+def fake_cli(tmp_path):
+    script = tmp_path / "fake_research.py"
+    script.write_text(FAKE)
+    record = tmp_path / "calls.jsonl"
+
+    def base(mode: str = "ok") -> list[str]:
+        return [sys.executable, str(script), str(record), mode]
+
+    base.calls = lambda: [json.loads(line) for line in record.read_text().splitlines()]
+    return base
+
+
+def door(config, base: list[str]):
+    model = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: pytest.fail("model hit")))
+    researcher = guest_research.Researcher("http://127.0.0.1:18710", LOGIN_HEADER, base)
+    return create_guest_app(config, Gate(), model, pages_field=lambda: None, researcher=researcher)
+
+
+def talk(app) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://ctx", timeout=60
+    )
+
+
+def call(request_id, **arguments) -> dict:
+    params = {"name": "research", "arguments": arguments}
+    return {"jsonrpc": "2.0", "id": request_id, "method": "tools/call", "params": params}
+
+
+def listing(request_id) -> dict:
+    return {"jsonrpc": "2.0", "id": request_id, "method": "tools/list", "params": {}}
+
+
+async def names(guest) -> list[str]:
+    reply = (await guest.post(MCP, headers=LOGIN, json=listing(1))).json()
+    return [tool["name"] for tool in reply["result"]["tools"]]
+
+
+async def test_research_is_listed_beside_the_pages_and_follows_both_switches(
+    config, sharing, fake_cli
+):
+    async with talk(door(config, fake_cli())) as guest:
+        assert await names(guest) == ["pages_search", "pages_read", "research"]
+        sharing(research=False)
+        assert await names(guest) == ["pages_search", "pages_read"]
+        sharing(pages=[])
+        assert await names(guest) == ["research"]
+        sharing(pages=[], research=False)
+        assert (await guest.post(MCP, headers=LOGIN, json=listing(2))).status_code == 403
+
+
+async def test_a_run_is_web_only_unsaved_without_critic_and_calls_the_model_as_the_guest(
+    config, sharing, fake_cli
+):
+    async with talk(door(config, fake_cli())) as guest:
+        reply = (
+            await guest.post(MCP, headers=LOGIN, json=call(7, question="-how do bees dance?"))
+        ).json()
+    [run] = fake_cli.calls()
+    assert run["argv"] == [
+        "ask", "--no-save", "--no-critic", "--where", "web", "--depth", "normal",
+        "--", "-how do bees dance?",
+    ]  # fmt: skip
+    assert run["proxy"] == "http://127.0.0.1:18710"
+    assert json.loads(run["headers"]) == {LOGIN_HEADER: "friend@github"}
+    assert reply["id"] == 7
+    assert reply["result"]["isError"] is False
+    text = reply["result"]["content"][0]["text"]
+    assert text.startswith("Bees dance to show where food is.")
+    assert "1. The waggle run points at the food. (https://a.example/bees)" in text
+    assert '   "the waggle run points"' in text
+    assert "2. Its length gives the distance. (https://b.example/dist)" in text
+    assert "Angles researched: how bees signal direction; how bees signal distance" in text
+    assert text.endswith("Pages read: 2.")
+
+
+async def test_extended_depth_is_passed_and_bad_arguments_are_refused_before_any_run(
+    config, sharing, fake_cli
+):
+    async with talk(door(config, fake_cli())) as guest:
+        await guest.post(MCP, headers=LOGIN, json=call(1, question="bees", depth="Extended"))
+        refused = [
+            (await guest.post(MCP, headers=LOGIN, json=call(n, **args))).json()["result"]
+            for n, args in enumerate(
+                [{"question": " "}, {"question": "x" * 501}, {"question": "q", "depth": "deep"}]
+            )
+        ]
+    [run] = fake_cli.calls()
+    assert run["argv"][6] == "extended"
+    assert all(r["isError"] for r in refused)
+    assert [r["content"][0]["text"] for r in refused] == [
+        "question is empty",
+        "question is over 500 characters; ask it shorter",
+        "depth must be one of normal, extended",
+    ]
+
+
+async def test_the_off_switch_answers_without_running(config, sharing, fake_cli):
+    sharing(research=False)
+    async with talk(door(config, fake_cli())) as guest:
+        reply = (await guest.post(MCP, headers=LOGIN, json=call(1, question="bees"))).json()
+    assert reply["result"]["isError"] is True
+    assert "does not lend his research" in reply["result"]["content"][0]["text"]
+    with pytest.raises(FileNotFoundError):  # the record file was never written: no run
+        fake_cli.calls()
+
+
+async def test_a_second_run_while_one_runs_is_told_busy(config, sharing, fake_cli):
+    app = door(config, fake_cli("slow"))
+    async with talk(app) as guest:
+        first = asyncio.ensure_future(
+            guest.post(MCP, headers=LOGIN, json=call(1, question="bees"))
+        )
+        for _ in range(100):  # until the first run's process has started
+            await asyncio.sleep(0.05)
+            try:
+                if fake_cli.calls():
+                    break
+            except FileNotFoundError:
+                continue
+        second = (await guest.post(MCP, headers=LOGIN, json=call(2, question="ants"))).json()
+        first.cancel()
+        await asyncio.gather(first, return_exceptions=True)
+    assert second["result"]["content"][0]["text"] == guest_research.BUSY
+    assert second["result"]["isError"] is True
+
+
+async def test_a_run_past_its_time_is_stopped(config, sharing, fake_cli, monkeypatch):
+    monkeypatch.setitem(guest_research.TIMEOUT_S, "normal", 0.5)
+    async with talk(door(config, fake_cli("slow"))) as guest:
+        reply = (await guest.post(MCP, headers=LOGIN, json=call(1, question="bees"))).json()
+    assert reply["result"]["isError"] is True
+    assert "was stopped" in reply["result"]["content"][0]["text"]
+
+
+async def test_a_failure_is_told_without_the_clis_text(config, sharing, fake_cli):
+    async with talk(door(config, fake_cli("fail"))) as guest:
+        reply = (await guest.post(MCP, headers=LOGIN, json=call(1, question="bees"))).json()
+    text = reply["result"]["content"][0]["text"]
+    assert reply["result"]["isError"] is True
+    assert text == "The owner's model is busy right now; try the research again later."
+    assert "127.0.0.1" not in text
+
+
+def test_the_default_command_is_the_checkouts_hai_research(monkeypatch, tmp_path):
+    monkeypatch.delenv("HAI_RESEARCH_CLI", raising=False)
+    assert guest_research.command(tmp_path / "hai-context") == [
+        str(tmp_path / "hai-research" / ".venv" / "bin" / "hai-research")
+    ]

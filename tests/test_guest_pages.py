@@ -97,7 +97,10 @@ async def test_a_guest_lists_two_read_only_tools_and_searches_only_the_lent_page
 
     assert init.json()["result"]["serverInfo"]["name"] == "owner-pages"
     assert note.status_code == 202
-    assert [t["name"] for t in tools.json()["result"]["tools"]] == ["pages_search", "pages_read"]
+    # The pages' two read-only tools, then the lent research (`test_guest_research.py`).
+    assert [t["name"] for t in tools.json()["result"]["tools"]] == [
+        "pages_search", "pages_read", "research"
+    ]  # fmt: skip
     text = found.json()["result"]["content"][0]["text"]
     assert page_id(field, "skills/hai-write") in text
     # Both pages say "minutes"; the one outside the lent categories never comes back.
@@ -139,7 +142,7 @@ async def test_the_door_checks_come_first(door, sharing, field):
         )
         anonymous = await guest.post(MCP, json=rpc(1, "tools/list"))
         listing = await guest.get(MCP, headers=LOGIN)
-        sharing(pages=[])
+        sharing(pages=[], research=False)
         off = await guest.post(MCP, headers=LOGIN, json=rpc(1, "tools/list"))
         sharing(on=False)
         closed = await guest.post(MCP, headers=LOGIN, json=rpc(1, "tools/list"))
