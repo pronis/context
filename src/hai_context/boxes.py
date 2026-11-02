@@ -4,7 +4,7 @@ A chat naming `box/<name>/<model>` goes to the box `<name>` in `boxes.json`, aft
 this proxy does for any request, the way `shared/<name>/<model>` goes to a friend
 (remotes.py). Unlike a friend's box, a box is the owner's own hardware on a point-to-point
 USB link, so it counts as local: no redaction, no egress row, privacy mode lets it through.
-That holds only for an address on the USB link, so `boxes.json` takes nothing else (D.104).
+That holds only for an address on the USB link, so `boxes.json` takes nothing else (D.105).
 
 A box answers one request at a time, so it has a `Gate` of its own: owner requests to it hold
 guests back as owner requests to this box's card do. Its key is a file beside the llama key,
