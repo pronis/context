@@ -1,0 +1,374 @@
+"""The owner's own boxes on the tailnet: each one uses every other one's local models.
+
+Who the owner is comes from Tailscale alone, never from a config: the user that owns this node
+(`tailscale status --json`, `Self.UserID`). On the box that serves, a guest-door request whose
+`Tailscale-User-Login` is that user's is the owner's (`OwnerDoor`): no daily cap, no guest
+count, the owner's priority over guests, sharing on or off. On the box that uses, every online
+node the same user owns is `shared/<node>/<model>` as a friend's box is, except that it counts
+as local (`OwnLane`): stored, never redacted, no egress row, privacy mode lets it through, since
+the link is WireGuard between two of the owner's own machines (D.105, amended 2026-11-02).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING
+
+import httpx
+from starlette.requests import ClientDisconnect, Request
+from starlette.responses import JSONResponse, Response
+
+from hai_context.boxes import box_target, read_boxes
+from hai_context.guests import ReleasingStream, _asleep, _read_capped, _stem
+from hai_context.remotes import NAME, PREFIX, TAILNET_HOST, _refusal_of
+
+if TYPE_CHECKING:
+    from hai_context.boxes import BoxLane
+    from hai_context.config import Config
+    from hai_context.guests import Gate
+
+CHAT = "/v1/chat/completions"
+LOAD = "/v1/load"
+# This card's model, as the owner's other boxes name it: llama-server answers whatever is
+# loaded, so the name is only a handle.
+LOCAL = "local"
+STATUS_SECONDS = 3.0
+STATUS_TTL_S = 30.0
+LIST_SECONDS = 3.0
+# An agent's whole conversation, tool output included, may be large; this only stops a runaway.
+MAX_OWNER_BODY = 64 * 1024 * 1024
+CALL_TIMEOUT = httpx.Timeout(None, connect=5.0)
+# Past the box lane's own wait for a model to start (boxes.LOAD_SECONDS).
+LOAD_TIMEOUT = httpx.Timeout(300.0, connect=5.0)
+
+
+async def tailscale_status() -> dict:
+    """`tailscale status --json`, or {} when Tailscale is absent, down or slow."""
+    try:
+        process = await asyncio.create_subprocess_exec(
+            "tailscale", "status", "--json",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )  # fmt: skip
+    except OSError:
+        return {}
+    try:
+        out, _ = await asyncio.wait_for(process.communicate(), STATUS_SECONDS)
+    except TimeoutError:
+        process.kill()
+        await process.wait()
+        return {}
+    try:
+        status = json.loads(out)
+    except ValueError:
+        return {}
+    return status if isinstance(status, dict) else {}
+
+
+class Tailnet:
+    """This node's owner and the other nodes that owner has, from Tailscale, kept a short while."""
+
+    def __init__(self, status: Callable[[], Awaitable[dict]] | None = None) -> None:
+        self._status = status
+        self._cached: tuple[float, dict] | None = None
+
+    async def status(self) -> dict:
+        if self._cached is None or time.monotonic() - self._cached[0] > STATUS_TTL_S:
+            # Looked up when called, so the suite's stand-in replaces the real Tailscale.
+            fresh = await (self._status or tailscale_status)()
+            self._cached = (time.monotonic(), fresh)
+        return self._cached[1]
+
+    @staticmethod
+    def _owner(node: object) -> object:
+        """The user that owns a node, or None for a tagged node: tagged nodes share one
+        `tagged-devices` user, which says nothing about who runs them."""
+        if not isinstance(node, dict) or node.get("Tags"):
+            return None
+        return node.get("UserID") or None
+
+    async def own_login(self) -> str:
+        """The login of this node's own user, lowercased as the door reads the header."""
+        status = await self.status()
+        me = self._owner(status.get("Self"))
+        users = status.get("User")
+        user = users.get(str(me)) if me is not None and isinstance(users, dict) else None
+        login = user.get("LoginName") if isinstance(user, dict) else None
+        return login.strip().lower() if isinstance(login, str) else ""
+
+    async def own_nodes(self) -> list[str]:
+        """The DNS names of the other online nodes this node's own user owns."""
+        status = await self.status()
+        me = self._owner(status.get("Self"))
+        peers = status.get("Peer")
+        if me is None or not isinstance(peers, dict):
+            return []
+        return [
+            peer["DNSName"]
+            for peer in peers.values()
+            if self._owner(peer) == me and peer.get("Online") is True
+            and isinstance(peer.get("DNSName"), str)
+        ]  # fmt: skip
+
+
+def _error(status: int, message: str, code: str) -> JSONResponse:
+    return JSONResponse(
+        {"error": {"message": message, "type": "invalid_request_error", "code": code}},
+        status_code=status,
+    )
+
+
+async def _json_body(request: Request) -> dict | Response:
+    try:
+        raw = await _read_capped(request, MAX_OWNER_BODY)
+    except ClientDisconnect:
+        return Response(status_code=499)
+    if raw is None:
+        return _error(413, f"the request is over {MAX_OWNER_BODY} bytes", "too_large")
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        body = None
+    return body if isinstance(body, dict) else _error(400, "expected a JSON object",
+                                                      "invalid_request")  # fmt: skip
+
+
+class OwnerDoor:
+    """The guest door's answer to the owner coming from another of his boxes: this card's model
+    and every box plugged in here, as if he sat at this box."""
+
+    def __init__(
+        self, config: Config, gate: Gate, client: httpx.AsyncClient, boxes: BoxLane | None,
+        tailnet: Tailnet,
+    ) -> None:  # fmt: skip
+        self._config = config
+        self._gate = gate
+        self._client = client
+        self._boxes = boxes
+        self._tailnet = tailnet
+
+    async def is_owner(self, login: str) -> bool:
+        own = await self._tailnet.own_login()
+        return bool(own) and login == own
+
+    async def handle(self, request: Request, login: str) -> Response:
+        route = (request.method, request.url.path)
+        if route == ("GET", "/v1/models"):
+            return await self.models()
+        if route == ("POST", CHAT):
+            return await self.chat(request, login)
+        if route == ("POST", LOAD):
+            return await self.load(request)
+        return _error(404, "not found", "not_found")
+
+    async def models(self) -> JSONResponse:
+        """This card's model, named by its file when it is loaded (never woken to say so), and
+        every chat model installed on each box plugged in here."""
+        name = ""
+        if not await _asleep(self._config.llama_backend):
+            try:
+                props = await self._client.get(self._config.upstream + "/props")
+                path = props.json().get("model_path") if props.status_code == 200 else None
+                name = _stem(path.rsplit("/", 1)[-1]) if isinstance(path, str) else ""
+            except (httpx.HTTPError, ValueError, AttributeError):
+                name = ""
+        listed: list[dict] = [{"id": LOCAL, "object": "model", "hai_own": {"name": name}}]
+        if self._boxes is not None and read_boxes():
+            listed += await self._boxes.models()
+        return JSONResponse({"object": "list", "data": listed})
+
+    async def chat(self, request: Request, login: str) -> Response:
+        body = await _json_body(request)
+        if isinstance(body, Response):
+            return body
+        who = f"tailnet:{login}"
+        if (target := box_target(body.get("model"))) is not None:
+            if self._boxes is None:
+                return _error(404, "no box is plugged in here", "box_unknown")
+            return await self._boxes.chat(name=target[0], model=target[1], payload=body,
+                                          path=CHAT, who=who)  # fmt: skip
+        # This card's model, held as any owner request holds it: guests wait.
+        release_owner = self._gate.owner_start()
+        handed_off = False
+        try:
+            upstream = self._client.build_request(
+                "POST", self._config.upstream + CHAT, content=json.dumps(body).encode(),
+                headers={"content-type": "application/json"},
+            )  # fmt: skip
+            try:
+                response = await self._client.send(upstream, stream=True)
+            except httpx.HTTPError as exc:
+                return _error(502, f"the model server did not answer: {type(exc).__name__}",
+                              "upstream")  # fmt: skip
+            content_type = response.headers.get("content-type", "")
+            if response.status_code != 200:
+                raw = await response.aread()
+                await response.aclose()
+                return Response(raw, status_code=response.status_code, media_type=content_type)
+
+            def release() -> None:
+                release_owner()
+                if not response.is_closed:
+                    asyncio.get_running_loop().create_task(response.aclose())
+
+            async def stream():
+                try:
+                    async for chunk in response.aiter_raw():
+                        yield chunk
+                finally:
+                    release_owner()
+                    await response.aclose()
+
+            handed_off = True
+            return ReleasingStream(stream(), release=release, media_type=content_type or None)
+        finally:
+            if not handed_off:
+                release_owner()
+
+    async def load(self, request: Request) -> Response:
+        body = await _json_body(request)
+        if isinstance(body, Response):
+            return body
+        target = box_target(body.get("model"))
+        if target is None or self._boxes is None:
+            return _error(400, "only a model on a box plugged in here is loaded; this card's "
+                          "model loads when asked", "invalid_request")  # fmt: skip
+        return await self._boxes.load(*target)
+
+
+class OwnLane:
+    """The using side: the owner's other boxes, reached through their guest doors."""
+
+    def __init__(self, client: httpx.AsyncClient, store, tailnet: Tailnet, port: int) -> None:
+        self._client = client
+        self._store = store
+        self._tailnet = tailnet
+        self._port = port
+
+    async def nodes(self) -> dict[str, str]:
+        """name -> door URL of each online node the owner owns. The name is the node's first
+        DNS label; its door is on the port this box's own door uses."""
+        found: dict[str, str] = {}
+        for dns in await self._tailnet.own_nodes():
+            host = dns.rstrip(".").lower()
+            name = host.split(".", 1)[0]
+            if NAME.match(name) and TAILNET_HOST.match(host):
+                found.setdefault(name, f"https://{host}:{self._port}")
+        return found
+
+    async def models(self) -> list[dict]:
+        """Each own node's models as `shared/<node>/<model>`; a node whose door does not answer
+        the owner (a phone, a box without HAI OS) is left out rather than greyed."""
+        nodes = await self.nodes()
+        groups = await asyncio.gather(*(self._listing(n, u) for n, u in nodes.items()))
+        return [entry for group in groups for entry in group]
+
+    async def _listing(self, name: str, url: str) -> list[dict]:
+        try:
+            response = await asyncio.wait_for(
+                self._client.get(url + "/v1/models", timeout=LIST_SECONDS, auth=None),
+                LIST_SECONDS,
+            )
+            rows = response.json().get("data") if response.status_code == 200 else None
+        except (httpx.HTTPError, TimeoutError, ValueError, AttributeError):
+            return []
+        out = []
+        for row in rows if isinstance(rows, list) else []:
+            ident = row.get("id") if isinstance(row, dict) else None
+            if not isinstance(ident, str):
+                continue
+            box, own = row.get("hai_box"), row.get("hai_own")
+            if isinstance(box, dict):
+                info: dict[str, object] = {
+                    "available": bool(box.get("available")),
+                    "loaded": bool(box.get("loaded")),
+                }
+                if box.get("reason"):
+                    info["reason"] = str(box["reason"])[:120]
+            elif ident == LOCAL and isinstance(own, dict):
+                info = {
+                    "available": True,
+                    "loaded": True,
+                    "label": str(own.get("name") or "")[:120],
+                }
+            else:
+                continue  # a door that lists for a guest: not the owner's answer
+            out.append({"id": f"{PREFIX}{name}/{ident}", "object": "model", "owned_by": name,
+                        "hai_shared": {"remote": name, "own": True, **info}})  # fmt: skip
+        return out
+
+    async def chat(self, *, name: str, model: str, payload: dict, path: str, who: str):
+        url = (await self.nodes()).get(name)
+        if url is None:
+            return _error(404, f"{name} is not one of your boxes online", "remote_unknown")
+        wire = json.dumps({**payload, "model": model}).encode()
+        exchange_id = self._store.begin(
+            method="POST", path=path, upstream=f"{url}{CHAT}#{model}",
+            headers={"content-type": "application/json"}, body=wire, principal=who,
+        )  # fmt: skip
+        # No Authorization of any kind: the door knows the owner by the login Tailscale adds.
+        request = self._client.build_request(
+            "POST", url + CHAT, content=wire, headers={"content-type": "application/json"},
+            timeout=CALL_TIMEOUT,
+        )  # fmt: skip
+        try:
+            response = await self._client.send(request, stream=True, auth=None)
+        except httpx.HTTPError as exc:
+            self._store.finish(exchange_id, status=None, error=f"{type(exc).__name__}: {exc}")
+            return _error(502, f"{name}: not reachable ({type(exc).__name__})",
+                          "remote_unreachable")  # fmt: skip
+        content_type = response.headers.get("content-type", "")
+        if response.status_code != 200:
+            raw = await response.aread()
+            await response.aclose()
+            self._store.finish(exchange_id, status=response.status_code, body=raw)
+            message, code = _refusal_of(raw, response.status_code)
+            return _error(response.status_code, f"{name}: {message}", code)
+        chunks: list[bytes] = []
+        state = {"error": None, "settled": False}
+
+        def settle() -> None:
+            if state["settled"]:
+                return
+            state["settled"] = True
+            self._store.finish(exchange_id, status=200, headers={"content-type": content_type},
+                               body=b"".join(chunks), error=state["error"])  # fmt: skip
+
+        def release() -> None:
+            settle()
+            if not response.is_closed:
+                asyncio.get_running_loop().create_task(response.aclose())
+
+        async def stream():
+            try:
+                async for chunk in response.aiter_bytes():
+                    chunks.append(chunk)
+                    yield chunk
+            except httpx.HTTPError as exc:
+                state["error"] = f"{type(exc).__name__}: {exc}"
+                raise
+            finally:
+                settle()
+                await response.aclose()
+
+        return ReleasingStream(stream(), release=release, media_type=content_type or None)
+
+    async def load(self, name: str, model: str) -> Response:
+        url = (await self.nodes()).get(name)
+        if url is None:
+            return _error(404, f"{name} is not one of your boxes online", "remote_unknown")
+        try:
+            response = await self._client.post(url + LOAD, json={"model": model},
+                                               timeout=LOAD_TIMEOUT, auth=None)  # fmt: skip
+        except httpx.HTTPError as exc:
+            return _error(502, f"{name}: not reachable ({type(exc).__name__})",
+                          "remote_unreachable")  # fmt: skip
+        if response.status_code != 200:
+            message, code = _refusal_of(response.content, response.status_code)
+            return _error(response.status_code, f"{name}: {message}", code)
+        return JSONResponse({"remote": name, "loaded": model})
+
+
+__all__ = ["LOCAL", "OwnLane", "OwnerDoor", "Tailnet", "tailscale_status"]

@@ -242,6 +242,19 @@ def boxes_file(tmp_path, monkeypatch) -> Path:
 
 
 @pytest.fixture(autouse=True)
+def tailnet_status(monkeypatch) -> dict:
+    """No test asks this box's real Tailscale who owns it: an empty status means no owner and
+    no own boxes. A test fills the dict it gets back."""
+    status: dict = {}
+
+    async def fake() -> dict:
+        return status
+
+    monkeypatch.setattr("hai_context.own.tailscale_status", fake)
+    return status
+
+
+@pytest.fixture(autouse=True)
 def proposals_elsewhere(tmp_path, monkeypatch) -> Path:
     """No test writes into the box's real `.hai-shared/proposals`, the owner's evening review."""
     path = tmp_path / "proposals"

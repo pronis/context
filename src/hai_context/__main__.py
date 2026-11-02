@@ -13,6 +13,7 @@ from uvicorn.protocols.http.auto import AutoHTTPProtocol
 from hai_context.app import create_app
 from hai_context.config import Config, ConfigError
 from hai_context.guests import create_guest_app
+from hai_context.own import OwnerDoor
 
 
 class _DoorServer(uvicorn.Server):
@@ -45,7 +46,11 @@ async def serve(config: Config) -> None:
     # the one, and reaches the model, with the llama key, through the other.
     door = _DoorServer(
         door_config(
-            create_guest_app(config, app.state.gate, app.state.client, boxes=app.state.boxes),
+            create_guest_app(
+                config, app.state.gate, app.state.client, boxes=app.state.boxes,
+                owner=OwnerDoor(config, app.state.gate, app.state.client, app.state.boxes,
+                                app.state.tailnet),
+            ),
             config.guest_port,
         )
     )

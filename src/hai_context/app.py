@@ -69,6 +69,7 @@ from hai_context.ledger import (
     Ledger,
     local_today,
 )
+from hai_context.own import OwnLane, Tailnet
 from hai_context.policy import HISTORY, RETRIEVED
 from hai_context.refine import CloudRefiner, Refiner
 from hai_context.remotes import RemoteLane, read_remotes, shared_target
@@ -413,6 +414,8 @@ def create_app(
     events = EventHub()
     remote_lane = RemoteLane(client, ledger, events, store, config.privacy)
     box_lane = BoxLane(client, store)
+    tailnet = Tailnet()
+    own_lane = OwnLane(client, store, tailnet, config.guest_port)
     # Same Refiner seam as the scroll's eviction headlines (refine.py) — no second model
     # seam, just a second call site. Off unless the caller passed one in (tests: StubRefiner)
     # or the policy is on and cloud is configured; either way it only ever runs when
@@ -1113,6 +1116,11 @@ def create_app(
             # A model a friend lends: `shared/<name>/<model>` goes to that remote's guest door
             # (remotes.py), under the same fence and ledger but no money cap.
             if (target := shared_target(model)) is not None and isinstance(payload, dict):
+                # One of the owner's own boxes (own.py): local, so no fence and no ledger row.
+                if target[0] in await own_lane.nodes():
+                    return await own_lane.chat(
+                        name=target[0], model=target[1], payload=payload, path=path, who=who
+                    )
                 return await remote_lane.chat(
                     name=target[0],
                     model=target[1],
@@ -1302,7 +1310,11 @@ def create_app(
             return await proxy(request)
         if principal(request.headers, config.tokens) is None:
             return _error(401, "local token missing or wrong", "invalid_api_key")
-        listed = await remote_lane.models() if read_remotes() else []
+        listed = await own_lane.models()
+        # An own box shadows a remotes.json entry of the same name: its chats go the own way.
+        mine = {m["owned_by"] for m in listed}
+        listed += [m for m in (await remote_lane.models() if read_remotes() else [])
+                   if m["owned_by"] not in mine]  # fmt: skip
         listed += await box_lane.models() if read_boxes() else []
         return JSONResponse({"object": "list", "data": listed})
 
@@ -1324,6 +1336,25 @@ def create_app(
         if not isinstance(model, str) or not model or len(model) > 200:
             return _error(400, "expected a JSON body naming the model to load", "invalid_request")
         return await box_lane.load(request.path_params["name"], model)
+
+    async def remote_load(request: Request) -> Response:
+        """Make a model on one of the owner's other boxes the one running there. The cockpit's
+        backend alone, as for a box plugged in here."""
+        who = principal(request.headers, config.tokens)
+        if who is None:
+            return _error(401, "local token missing or wrong", "invalid_api_key")
+        if who != SURFACE:
+            return _error(
+                403, f"principal {who!r} may not load a model on a box: that is the {SURFACE}'s",
+                "principal_forbidden",
+            )
+        try:
+            model = (await request.json()).get("model")
+        except (ValueError, AttributeError):
+            model = None
+        if not isinstance(model, str) or not model or len(model) > 200:
+            return _error(400, "expected a JSON body naming the model to load", "invalid_request")
+        return await own_lane.load(request.path_params["name"], model)
 
     @asynccontextmanager
     async def lifespan(_: Starlette) -> AsyncIterator[None]:
@@ -1352,6 +1383,7 @@ def create_app(
             Route("/v1/guests/usage", guests_usage),
             Route("/v1/models", models_route, methods=["GET"]),
             Route("/v1/boxes/{name}/load", box_load, methods=["POST"]),
+            Route("/v1/remotes/{name}/load", remote_load, methods=["POST"]),
             Route("/v1/{rest:path}", proxy, methods=["GET", "POST", "DELETE"]),
         ],
         lifespan=lifespan,
@@ -1367,6 +1399,8 @@ def create_app(
     app.state.gate = gate
     app.state.client = client
     app.state.boxes = box_lane
+    app.state.tailnet = tailnet
+    app.state.own = own_lane
     return app
 
 

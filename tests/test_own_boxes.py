@@ -1,0 +1,260 @@
+"""The owner's own boxes on the tailnet (own.py): this laptop using the other box's card and the
+Tiiny plugged into it, through that box's real guest door.
+
+Tailscale is the suite's stand-in status (conftest `tailnet_status`): one owner with this laptop,
+`hai` (HAI OS, a Tiiny on its USB link), a phone with no door, an offline box and a tagged
+server; a friend's node beside them.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from dataclasses import replace
+
+import httpx
+import pytest
+
+from hai_context.app import create_app
+from hai_context.auth import GATEWAY, SURFACE
+from hai_context.cloud import CloudConfig
+from hai_context.egress import Privacy
+from hai_context.guests import create_guest_app
+from hai_context.own import OwnerDoor, Tailnet
+from tests.conftest import CLOUD_KEY, TOKEN
+from tests.test_box_lane import QWEN, Tiiny
+from tests.test_box_lane import Net as BoxNet
+from tests.test_guest_door import CHAT, LOGIN, SHARING, ModelServer, chat, talk, within
+from tests.test_shared_lane import Door, Llama, Net, Peer
+
+HAI = "hai.tail1234.ts.net"
+PHONE = "phone.tail1234.ts.net"
+OWNER_LOGIN = {"tailscale-user-login": "Owner@github"}
+OWNER = {"authorization": f"Bearer {TOKEN}"}
+SURFACE_TOKEN = "surface-only-secret"
+COCKPIT = {"authorization": f"Bearer {SURFACE_TOKEN}"}
+STATUS = {
+    "Self": {"DNSName": "lap.tail1234.ts.net.", "UserID": 1},
+    "User": {"1": {"LoginName": "Owner@github"}, "2": {"LoginName": "friend@github"}},
+    "Peer": {
+        "a": {"DNSName": f"{HAI}.", "UserID": 1, "Online": True},
+        "b": {"DNSName": f"{PHONE}.", "UserID": 1, "Online": True},
+        "c": {"DNSName": "friend.tail1234.ts.net.", "UserID": 2, "Online": True},
+        "d": {"DNSName": "old.tail1234.ts.net.", "UserID": 1, "Online": False},
+        "e": {"DNSName": "srv.tail1234.ts.net.", "UserID": 1, "Online": True,
+              "Tags": ["tag:server"]},
+    },
+}  # fmt: skip
+
+
+@pytest.fixture(autouse=True)
+def tailnet(tailnet_status):
+    tailnet_status.update(json.loads(json.dumps(STATUS)))
+    return tailnet_status
+
+
+@pytest.fixture
+def tiiny(boxes_file, tmp_path) -> Tiiny:
+    """The Tiiny on `hai`'s USB link. boxes.json is one file in the suite, so this laptop sees
+    it too; every assertion below reads `shared/hai/...` alone."""
+    boxes_file.write_text(json.dumps({"boxes": {"tiiny": {"url": "http://172.16.7.177"}}}))
+    (tmp_path / "credentials").mkdir(exist_ok=True)
+    (tmp_path / "credentials" / "box-tiiny").write_text("box-key-for-the-fake-tiiny\n")
+    return Tiiny()
+
+
+@pytest.fixture
+def their_model() -> ModelServer:
+    return ModelServer()
+
+
+@pytest.fixture
+def theirs(config, tmp_path, their_model, tiiny):
+    """`hai`: its owner app, for the gate, the client and the box lane."""
+    return create_app(replace(config, db_path=tmp_path / "hai.sqlite3"),
+                      httpx.AsyncClient(transport=BoxNet(their_model, tiiny)))  # fmt: skip
+
+
+@pytest.fixture
+def their_door(theirs):
+    s = theirs.state
+    return create_guest_app(
+        s.config,
+        s.gate,
+        s.client,
+        boxes=s.boxes,
+        owner=OwnerDoor(s.config, s.gate, s.client, s.boxes, s.tailnet),
+    )
+
+
+@pytest.fixture
+def net(their_door) -> Net:
+    net = Net(Llama())
+    net.peers[HAI] = Door(their_door, login=OWNER_LOGIN["tailscale-user-login"])
+    net.peers[PHONE] = Peer(error=httpx.ConnectError("connection refused"))
+    return net
+
+
+def laptop(config, net, **changes):
+    both = replace(config, tokens={GATEWAY: TOKEN, SURFACE: SURFACE_TOKEN}, **changes)
+    return create_app(both, httpx.AsyncClient(transport=net))
+
+
+@pytest.fixture
+def mine(config, net):
+    return laptop(config, net)
+
+
+async def menu(app) -> dict[str, dict]:
+    async with talk(app) as c:
+        response = await within(c.get("/v1/models?shared=only", headers=OWNER))
+    assert response.status_code == 200
+    return {m["id"]: m for m in response.json()["data"] if m["id"].startswith("shared/")}
+
+
+# -- who the owner is ----------------------------------------------------------
+
+
+async def test_the_owner_is_tailscales_word_and_his_nodes_are_his_online_untagged_ones():
+    tailnet = Tailnet()
+    assert await tailnet.own_login() == "owner@github"
+    assert sorted(await tailnet.own_nodes()) == [f"{HAI}.", f"{PHONE}."]
+
+
+async def test_a_tagged_node_has_no_owner(tailnet):
+    tailnet["Self"]["Tags"] = ["tag:server"]
+    assert await Tailnet().own_login() == ""
+    assert await Tailnet().own_nodes() == []
+
+
+async def test_no_tailscale_means_no_owner_and_no_own_box(tailnet):
+    tailnet.clear()
+    assert await Tailnet().own_login() == ""
+    assert await Tailnet().own_nodes() == []
+
+
+# -- the serving side: hai's door --------------------------------------------
+
+
+async def test_the_owner_sees_this_card_and_every_box_model_with_sharing_off(their_door):
+    async with talk(their_door) as c:
+        response = await within(c.get("/v1/models", headers=OWNER_LOGIN))
+    assert response.status_code == 200
+    listed = {m["id"]: m for m in response.json()["data"]}
+    assert listed["local"]["hai_own"] == {"name": "model-a"}
+    assert listed[f"box/tiiny/{QWEN}"]["hai_box"]["loaded"] is False
+    assert listed["box/tiiny/Ornith-1.0-35B"]["hai_box"]["loaded"] is True
+
+
+async def test_a_friend_still_meets_the_guest_rules(their_door, sharing_file):
+    async with talk(their_door) as c:
+        assert (await c.get("/v1/models", headers=LOGIN)).json()["error"]["code"] == "sharing_off"
+        sharing_file.write_text(json.dumps(SHARING))
+        load = await c.post("/v1/load", json={"model": f"box/tiiny/{QWEN}"}, headers=LOGIN)
+        nobody = await c.get("/v1/models")
+    assert load.status_code == 404
+    assert nobody.status_code == 401
+
+
+async def test_the_owner_has_no_daily_cap_and_is_never_counted(their_door, sharing_file):
+    sharing_file.write_text(
+        json.dumps({**SHARING, "guests": {"friend@github": {"daily_tokens": 1}}})
+    )
+    async with talk(their_door) as c:
+        for _ in range(3):
+            response = await within(c.post(CHAT, json=chat(stream=False), headers=OWNER_LOGIN))
+            assert response.status_code == 200
+    assert their_door.state.usage.report() == {}
+
+
+async def test_the_owner_from_another_box_holds_a_guest_on_this_card(
+    theirs, their_door, their_model, sharing_file
+):
+    sharing_file.write_text(json.dumps(SHARING))
+    async with talk(their_door) as c:
+        first = asyncio.ensure_future(c.post(CHAT, json=chat("slow"), headers=OWNER_LOGIN))
+        await asyncio.sleep(0.05)
+        guest = asyncio.ensure_future(c.post(CHAT, json=chat(), headers=LOGIN))
+        await asyncio.sleep(0.1)
+        assert not guest.done()
+        their_model.go.set()
+        assert (await within(first)).status_code == 200
+        assert (await within(guest)).status_code == 200
+    assert theirs.state.gate._owners == 0
+
+
+async def test_only_a_box_model_is_loaded(their_door):
+    async with talk(their_door) as c:
+        response = await c.post("/v1/load", json={"model": "local"}, headers=OWNER_LOGIN)
+    assert response.status_code == 400
+
+
+# -- the using side: this laptop ---------------------------------------------
+
+
+async def test_the_menu_groups_the_other_boxs_models_and_leaves_out_what_cannot_answer(mine):
+    listed = await menu(mine)
+    assert listed["shared/hai/local"]["hai_shared"] == {
+        "remote": "hai",
+        "own": True,
+        "available": True,
+        "loaded": True,
+        "label": "model-a",
+    }
+    assert listed[f"shared/hai/box/tiiny/{QWEN}"]["hai_shared"]["loaded"] is False
+    assert listed["shared/hai/box/tiiny/Ornith-1.0-35B"]["hai_shared"]["loaded"] is True
+    # The phone has no door, friend is a friend, old is offline, srv is tagged.
+    assert {m["owned_by"] for m in listed.values()} == {"hai"}
+
+
+async def test_a_chat_on_the_other_box_counts_as_local(config, net, their_model):
+    private = laptop(
+        config,
+        net,
+        upstream="http://127.0.0.1:18703",
+        cloud=CloudConfig(),
+        privacy=Privacy(local_only=True),
+    )
+    body = chat(f"my key is {CLOUD_KEY}", model="shared/hai/local", stream=False)
+    async with talk(private) as c:
+        response = await within(c.post(CHAT, json=body, headers=OWNER))
+    assert response.status_code == 200
+    (sent,) = their_model.chats
+    assert CLOUD_KEY in sent.content.decode()  # the same box for privacy: nothing redacted
+    assert private.state.ledger.egress_entries() == []
+    # Nothing that authenticates this laptop crosses: the door knows the owner by his login.
+    (_, _, headers, _) = net.seen[-1]
+    assert "authorization" not in headers
+
+
+async def test_picking_a_model_on_the_other_boxs_tiiny_loads_it_there(mine, tiiny):
+    async with talk(mine) as c:
+        refused = await c.post("/v1/remotes/hai/load", json={"model": f"box/tiiny/{QWEN}"},
+                               headers=OWNER)  # fmt: skip
+        assert refused.status_code == 403
+        loaded = await within(
+            c.post("/v1/remotes/hai/load", json={"model": f"box/tiiny/{QWEN}"}, headers=COCKPIT)
+        )
+        assert loaded.status_code == 200, loaded.text
+        answer = await within(c.post(CHAT, json=chat(model=f"shared/hai/box/tiiny/{QWEN}",
+                                                     stream=False), headers=OWNER))  # fmt: skip
+    assert answer.status_code == 200
+    assert [r["model_id"] for r in tiiny.running if r["type"] == "main"] == [QWEN]
+
+
+async def test_a_box_that_is_not_the_owners_cannot_be_loaded(mine):
+    async with talk(mine) as c:
+        response = await c.post("/v1/remotes/friend/load", json={"model": "box/tiiny/x"},
+                                headers=COCKPIT)  # fmt: skip
+    assert response.status_code == 404
+
+
+async def test_an_own_box_shadows_a_remotes_entry_of_the_same_name(mine, remotes_file):
+    remotes_file.write_text(json.dumps({"remotes": {"hai": {"url": f"https://{HAI}:18710"}}}))
+    listed = await menu(mine)
+    assert "shared/hai" not in listed  # no greyed friend's entry beside the own one
+    async with talk(mine) as c:
+        response = await within(c.post(CHAT, json=chat(model="shared/hai/local", stream=False),
+                                       headers=OWNER))  # fmt: skip
+    assert response.status_code == 200
+    assert mine.state.ledger.egress_entries() == []

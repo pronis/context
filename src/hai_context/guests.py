@@ -36,6 +36,7 @@ from hai_context.memory.memoryfield import MemoryField, field_from_env
 
 if TYPE_CHECKING:
     from hai_context.boxes import BoxLane
+    from hai_context.own import OwnerDoor
 
 logger = logging.getLogger(__name__)
 
@@ -592,11 +593,13 @@ def create_guest_app(
     pages_field: Callable[[], MemoryField | None] = field_from_env,
     researcher: guest_research.Researcher | None = None,
     boxes: BoxLane | None = None,
+    owner: OwnerDoor | None = None,
 ) -> Starlette:
     """`client` is the owner app's, so the llama key is added by its `BackendKey`; the guest's
     own headers are never forwarded. `search_client` reaches SearXNG and carries no key.
     `pages_field` opens the memoryfield the pages tools read, on their first call. `boxes` is
-    the owner app's box lane: its gates and keys, for a box model the owner lends."""
+    the owner app's box lane: its gates and keys, for a box model the owner lends. `owner`
+    answers the owner himself, coming from another of his boxes (own.py)."""
     usage = GuestUsage(config.db_path)
     opened: list[MemoryField | None] = []
     searcher = search_client or httpx.AsyncClient(timeout=httpx.Timeout(15.0))
@@ -615,6 +618,11 @@ def create_guest_app(
         return _shared_loaded(ids, model_path if isinstance(model_path, str) else "", shared)
 
     async def door(request: Request) -> Response:
+        # Tailscale Serve sets this header and strips a client's copy; the listener is loopback
+        # only, so nothing else can. The guest's Authorization header is never read.
+        login = request.headers.get(LOGIN_HEADER, "").strip().lower()
+        if owner is not None and login and await owner.is_owner(login):
+            return await owner.handle(request, login)
         route = (request.method, request.url.path)
         if route not in (
             ("GET", "/v1/models"), ("POST", "/v1/chat/completions"), ("GET", "/v1/search"),
@@ -624,9 +632,6 @@ def create_guest_app(
         settings = read_sharing()
         if not settings.on:
             return _error(503, "the owner is not sharing the model right now", "sharing_off")
-        # Tailscale Serve sets this header and strips a client's copy; the listener is loopback
-        # only, so nothing else can. The guest's Authorization header is never read.
-        login = request.headers.get(LOGIN_HEADER, "").strip().lower()
         if not login:
             return _error(401, "no Tailscale identity on the request", "unauthenticated")
         if login not in settings.guests:

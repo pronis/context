@@ -348,14 +348,15 @@ anywhere but loopback (a LAN address is somebody else's machine and counts as eg
 `HAI_CONTEXT_LOCAL_ONLY_EXEMPT` is a comma-separated list of service hostnames, **empty by
 default** — a service leaves the box only because it was named.
 
-The one exception is the owner's own inference box (next section): it sits on a
-point-to-point USB link, so it counts as local and privacy mode lets it through.
+The exceptions are the owner's own machines (next two sections): an inference box on a
+point-to-point USB link, and his other boxes on the tailnet. Both count as local and privacy
+mode lets them through.
 
 ## The owner's own box (the box lane)
 
 A second machine of the owner's that runs models, today a Tiiny AI Pocket Lab, plugged into
 this one by USB-C, sits beside the local llama-server rather than replacing it: both can hold
-a model at once. `src/hai_context/boxes.py`, decision D.104 in hai-os.
+a model at once. `src/hai_context/boxes.py`, decision D.105 in hai-os.
 
 - `~/.config/hai/boxes.json` (`HAI_BOXES_FILE`) names each box:
   `{"boxes": {"tiiny": {"url": "http://172.16.7.177", "host": ""}}}`. The URL must be plain
@@ -379,6 +380,25 @@ a model at once. `src/hai_context/boxes.py`, decision D.104 in hai-os.
 
 The box's HTTP contract was read from third-party clients' source, not from the vendor;
 `machine/scripts/tiiny_probe.py` in hai-os settles it against a real unit.
+
+## The owner's other boxes (the own lane)
+
+Every box of the owner's uses every other one's local models: its card's model and any box
+plugged into it. `src/hai_context/own.py`, D.105 amended 2026-11-02. Nothing is configured:
+who the owner is comes from `tailscale status --json`, the user that owns this node.
+
+- On the box that serves, the guest door answers a request whose `Tailscale-User-Login` is
+  that user's as the owner (`OwnerDoor`), sharing on or off: `GET /v1/models` (`local`, this
+  card's model, plus every `box/<name>/<model>`), `POST /v1/chat/completions` (no cap, no
+  count, holding guests back as any owner request does) and `POST /v1/load` (a box model).
+- On the box that uses, every online, untagged node the same user owns is a remote named by
+  its first DNS label, at `https://<node>:<HAI_GUEST_PORT>` (`OwnLane`). Its models are
+  listed as `shared/<node>/<model>` with `hai_shared: {remote, own: true, available,
+  loaded}`; a node whose door does not answer (a phone) is left out. A chat on one is stored
+  like any exchange, with no redaction, egress row or cap, and nothing that authenticates
+  this box crosses. A `remotes.json` entry of the same name is shadowed.
+- `POST /v1/remotes/<node>/load {"model": "box/<name>/<id>"}` (the `surface` principal
+  only) starts that model on the node's box.
 
 ## Anneal-memory as a MemoryRegistry backend
 
