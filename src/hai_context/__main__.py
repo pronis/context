@@ -44,7 +44,10 @@ async def serve(config: Config) -> None:
     # Same gate and client as the owner's app: the door sees the owner's requests through
     # the one, and reaches the model, with the llama key, through the other.
     door = _DoorServer(
-        door_config(create_guest_app(config, app.state.gate, app.state.client), config.guest_port)
+        door_config(
+            create_guest_app(config, app.state.gate, app.state.client, boxes=app.state.boxes),
+            config.guest_port,
+        )
     )
     door_task = asyncio.ensure_future(door.serve())
     try:

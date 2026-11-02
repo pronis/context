@@ -1,0 +1,445 @@
+"""The box lane: the owner's own inference box (a Tiiny) beside this box's llama-server.
+
+`Tiiny` is a guess at the real unit, shaped from four third-party clients' source
+(docs/plans/2026-10-30-sharing-inference.md, chunk 8) until `machine/scripts/tiiny_probe.py`
+has run against one: paths, the busy code and the locked 502 come from there.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from dataclasses import replace
+
+import httpx
+import pytest
+
+from hai_context import boxes
+from hai_context.app import create_app
+from hai_context.auth import GATEWAY, SURFACE
+from hai_context.boxes import box_target, read_boxes, usb_url
+from hai_context.cloud import CloudConfig
+from hai_context.egress import Privacy
+from hai_context.guests import create_guest_app
+from tests.conftest import TOKEN
+from tests.test_guest_door import CHAT, LOGIN, SHARING, ModelServer, chat, talk, within
+
+BOX_IP = "172.16.7.177"
+BOX_URL = f"http://{BOX_IP}"
+KEY = "box-key-for-the-fake-tiiny"
+LLAMA_KEY = "llama-key-that-must-stay-home"
+OWNER = {"authorization": f"Bearer {TOKEN}"}
+SURFACE_TOKEN = "surface-only-secret"
+COCKPIT = {"authorization": f"Bearer {SURFACE_TOKEN}"}
+QWEN = "Qwen/Qwen3-8B"
+
+
+class Tiiny(httpx.AsyncBaseTransport):
+    """A Tiiny as the third-party clients describe it: Bearer key on every route, `/v1/models`
+    lists what runs, the catalogue and running lists under `/api/v1/models/`, `launch` to
+    load, a 200 with code 150004 when busy, 502 everywhere while locked."""
+
+    def __init__(self) -> None:
+        self.installed = [
+            {"id": QWEN, "type": "main"},
+            {"id": "Ornith-1.0-35B", "type": "main"},
+            {"id": "Qwen-Image", "type": "image"},
+        ]
+        self.running: list[dict] = [{"model_id": "Ornith-1.0-35B", "type": "main", "port": 9001},
+                                    {"model_id": "Qwen-Image", "type": "image", "port": 9002}]
+        self.locked = False
+        self.busy = False
+        self.launch_verb = "launch"
+        self.starts_after = 0  # chats refused with 502 after a launch before the model runs
+        self.seen: list[httpx.Request] = []
+        self.go = asyncio.Event()  # a chat whose last message says `slow` waits for it
+
+    def run(self, model: str) -> None:
+        self.running.append({"model_id": model, "type": "main", "port": 9003})
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        request.read()
+        self.seen.append(request)
+        if request.headers.get("authorization") != f"Bearer {KEY}":
+            return httpx.Response(401, json={"code": 401, "msg": "Unauthorized"})
+        if self.locked:
+            return httpx.Response(502, text="Bad Gateway")
+        path = request.url.path
+        loaded = [r["model_id"] for r in self.running]
+        if path == "/v1/models":
+            return httpx.Response(200, json={"data": [
+                {"id": r["model_id"], "supports_chat": r["type"] == "main"} for r in self.running
+            ]})  # fmt: skip
+        if path == "/api/v1/models/":
+            return httpx.Response(200, json={"data": self.installed})
+        if path == "/api/v1/models/running":
+            return httpx.Response(200, json={"running": loaded,
+                                             "instances": {"running": self.running}})
+        for verb in ("launch", "start", "stop"):
+            prefix = "/api/v1/models/"
+            if path.startswith(prefix) and path.endswith("/" + verb):
+                model = path[len(prefix) : -len(verb) - 1]
+                if verb == "stop":
+                    self.running = [r for r in self.running if r["model_id"] != model]
+                    return httpx.Response(200, json={"removed_container_ids": ["c1"]})
+                if verb != self.launch_verb:
+                    return httpx.Response(404, json={"detail": "Not Found"})
+                self.run(model)
+                return httpx.Response(200, json={"message": f"start loading {model}"})
+        if path != CHAT:
+            return httpx.Response(404, json={"detail": "Not Found"})
+        sent = json.loads(request.content)
+        if self.busy:
+            return httpx.Response(200, json={"code": 150004,
+                                             "message": "The operation failed to complete."})
+        if self.starts_after:
+            self.starts_after -= 1
+            return httpx.Response(502, text="Bad Gateway")
+        if sent["model"] not in loaded:
+            return httpx.Response(404, json={"error": {"message": f'"{sent["model"]}" is not '
+                                                       "loaded.", "type": "model_not_found"}})
+        if not sent.get("stream"):
+            return httpx.Response(200, json={"choices": [{"message": {"content": "hi"}}],
+                                             "usage": {"prompt_tokens": 5, "completion_tokens": 1}})
+
+        async def body():
+            yield b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n'
+            if sent["messages"][-1]["content"] == "slow":
+                await self.go.wait()
+            yield b"data: [DONE]\n\n"
+
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body())
+
+
+class Net(httpx.AsyncBaseTransport):
+    """The owner app's one client: the box by its address, everything else this box's
+    llama-server."""
+
+    def __init__(self, local: httpx.AsyncBaseTransport, box: httpx.AsyncBaseTransport) -> None:
+        self.local, self.box = local, box
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if request.url.host == BOX_IP:
+            return await self.box.handle_async_request(request)
+        if request.url.host.startswith("172."):
+            raise httpx.ConnectError("no route to host")
+        return await self.local.handle_async_request(request)
+
+
+@pytest.fixture
+def tiiny() -> Tiiny:
+    return Tiiny()
+
+
+@pytest.fixture
+def llama() -> ModelServer:
+    return ModelServer()
+
+
+@pytest.fixture
+def box_on(boxes_file, tmp_path):
+    def write(**entry) -> None:
+        boxes_file.write_text(json.dumps({"boxes": {"tiiny": {"url": BOX_URL, **entry}}}))
+
+    write()
+    keys = tmp_path / "credentials"
+    keys.mkdir(exist_ok=True)
+    (keys / "box-tiiny").write_text(KEY + "\n")
+    return write
+
+
+@pytest.fixture
+def owner(config, llama, tiiny, backend_key_file):
+    backend_key_file.parent.mkdir(parents=True, exist_ok=True)
+    backend_key_file.write_text(LLAMA_KEY)
+    both = replace(config, tokens={GATEWAY: TOKEN, SURFACE: SURFACE_TOKEN})
+    return create_app(both, httpx.AsyncClient(transport=Net(llama, tiiny)))
+
+
+@pytest.fixture
+def door(config, owner):
+    return create_guest_app(config, owner.state.gate, owner.state.client, boxes=owner.state.boxes)
+
+
+def box_chat(content: str = "hello", model: str = QWEN, **extra) -> dict:
+    return chat(content, model=f"box/tiiny/{model}", **extra)
+
+
+# -- boxes.json --------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw", "kept"),
+    [
+        ("http://172.16.7.177", "http://172.16.7.177"),
+        ("http://172.30.0.2:8800/", "http://172.30.0.2:8800"),
+        ("http://192.168.1.50", None),  # the LAN: plain HTTP across a shared network
+        ("https://172.16.7.177", None),
+        ("http://tiiny.local", None),
+        ("http://172.16.7.177/v1", None),
+        ("http://user:pw@172.16.7.177", None),
+        ("http://172.16.7.177?x=1", None),
+        ("http://127.0.0.1", None),
+        (None, None),
+    ],
+)
+def test_a_box_is_plain_http_on_the_usb_range_and_nothing_else(raw, kept):
+    assert usb_url(raw) == kept
+
+
+def test_a_bad_entry_removes_only_that_box(boxes_file):
+    boxes_file.write_text(json.dumps({"boxes": {
+        "tiiny": {"url": BOX_URL, "host": "openai.api.tiiny"},
+        "lan": {"url": "http://192.168.1.50"},
+        "Bad Name": {"url": BOX_URL},
+        "hosty": {"url": BOX_URL, "host": "evil host\r\nx: y"},
+    }}))  # fmt: skip
+    assert list(read_boxes()) == ["tiiny"]
+    assert read_boxes()["tiiny"].host == "openai.api.tiiny"
+    boxes_file.write_text("not json")
+    assert read_boxes() == {}
+
+
+def test_box_target_keeps_a_slash_in_the_model():
+    assert box_target("box/tiiny/Qwen/Qwen3-8B") == ("tiiny", "Qwen/Qwen3-8B")
+    assert box_target("shared/friend/x") is None and box_target("box/") is None
+
+
+# -- the owner's chat ----------------------------------------------------------
+
+
+async def test_a_box_model_goes_to_the_box_with_its_key_and_its_own_name(
+    owner, tiiny, llama, box_on
+):
+    tiiny.run(QWEN)
+    async with talk(owner) as c:
+        response = await within(c.post(CHAT, json=box_chat(), headers=OWNER))
+    assert response.status_code == 200 and b"hi" in response.content
+    (sent,) = [r for r in tiiny.seen if r.url.path == CHAT]
+    assert json.loads(sent.content)["model"] == QWEN
+    assert sent.headers["authorization"] == f"Bearer {KEY}"
+    assert LLAMA_KEY.encode() not in b"".join(f"{k}{v}".encode() for k, v in sent.headers.items())
+    assert llama.chats == []
+    # Local: no egress row, nothing redacted out of the body.
+    assert owner.state.ledger.egress_entries() == []
+
+
+async def test_a_host_header_goes_with_the_box_that_names_one(owner, tiiny, box_on):
+    box_on(host="openai.api.tiiny")
+    tiiny.run(QWEN)
+    async with talk(owner) as c:
+        await within(c.post(CHAT, json=box_chat(stream=False), headers=OWNER))
+    assert {r.headers["host"] for r in tiiny.seen} == {"openai.api.tiiny"}
+
+
+async def test_privacy_mode_lets_the_box_through(config, llama, tiiny, box_on):
+    private = create_app(
+        replace(config, upstream="http://127.0.0.1:18703", cloud=CloudConfig(),
+                privacy=Privacy(local_only=True)),
+        httpx.AsyncClient(transport=Net(llama, tiiny)),
+    )
+    tiiny.run(QWEN)
+    async with talk(private) as c:
+        response = await within(c.post(CHAT, json=box_chat(stream=False), headers=OWNER))
+    assert response.status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("setup", "status", "code"),
+    [
+        ("busy", 503, "box_busy"),
+        ("locked", 503, "box_locked"),
+        ("no_key", 503, "box_key"),
+        ("wrong_key", 503, "box_key"),
+        ("unknown", 404, "box_unknown"),
+        ("unplugged", 502, "box_unreachable"),
+    ],
+)
+async def test_each_way_a_box_fails_says_what_to_do(
+    owner, tiiny, box_on, tmp_path, boxes_file, setup, status, code
+):
+    tiiny.run(QWEN)
+    model = QWEN
+    if setup == "busy":
+        tiiny.busy = True
+    elif setup == "locked":
+        tiiny.locked = True
+    elif setup == "no_key":
+        (tmp_path / "credentials" / "box-tiiny").unlink()
+    elif setup == "wrong_key":
+        (tmp_path / "credentials" / "box-tiiny").write_text("stale")
+    elif setup == "unknown":
+        boxes_file.write_text(json.dumps({"boxes": {}}))
+    elif setup == "unplugged":
+        box_on(url="http://172.16.9.9")
+        (tmp_path / "credentials" / "box-tiiny").write_text(KEY)
+    async with talk(owner) as c:
+        response = await within(c.post(CHAT, json=box_chat(model=model), headers=OWNER))
+    assert response.status_code == status
+    assert response.json()["error"]["code"] == code
+
+
+async def test_an_owner_request_on_the_box_holds_a_guest_on_the_box(
+    owner, door, tiiny, box_on, sharing_file
+):
+    sharing_file.write_text(json.dumps({**SHARING, "boxes": ["tiiny"]}))
+    tiiny.run(QWEN)
+    async with talk(owner) as o, talk(door) as g:
+        first = asyncio.ensure_future(o.post(CHAT, json=box_chat("slow"), headers=OWNER))
+        await asyncio.sleep(0.05)
+        guest = asyncio.ensure_future(g.post(CHAT, json=chat(model="Qwen3-8B"), headers=LOGIN))
+        await asyncio.sleep(0.1)
+        assert not guest.done()
+        tiiny.go.set()
+        assert (await within(first)).status_code == 200
+        assert (await within(guest)).status_code == 200
+    assert owner.state.gate._owners == 0 and owner.state.boxes.gate("tiiny")._owners == 0
+
+
+# -- the menu's list and loading ---------------------------------------------
+
+
+async def test_the_menu_lists_installed_chat_models_and_marks_the_running_one(
+    owner, tiiny, box_on
+):
+    async with talk(owner) as c:
+        listed = (await within(c.get("/v1/models", params={"shared": "only"},
+                                     headers=OWNER))).json()["data"]  # fmt: skip
+    assert listed, "the box listed nothing"
+    assert {m["id"]: m["hai_box"]["loaded"] for m in listed} == {
+        f"box/tiiny/{QWEN}": False,
+        "box/tiiny/Ornith-1.0-35B": True,
+    }
+
+
+@pytest.mark.parametrize(
+    ("setup", "reason"),
+    [("locked", "locked"), ("no_key", "no key"), ("unplugged", "plugged in")],
+)
+async def test_a_box_that_cannot_list_shows_why(owner, tiiny, box_on, tmp_path, setup, reason):
+    if setup == "locked":
+        tiiny.locked = True
+    elif setup == "no_key":
+        (tmp_path / "credentials" / "box-tiiny").unlink()
+    else:
+        box_on(url="http://172.16.9.9")
+    async with talk(owner) as c:
+        (entry,) = (await within(c.get("/v1/models", params={"shared": "only"},
+                                       headers=OWNER))).json()["data"]  # fmt: skip
+    assert entry["id"] == "box/tiiny" and entry["hai_box"]["available"] is False
+    assert reason in entry["hai_box"]["reason"]
+
+
+@pytest.fixture
+def quick(monkeypatch):
+    monkeypatch.setattr(boxes, "LOAD_POLL_S", 0.0)
+
+
+@pytest.mark.parametrize("verb", ["launch", "start"])
+async def test_loading_stops_the_other_chat_model_and_proves_the_new_one(
+    owner, tiiny, box_on, quick, verb
+):
+    tiiny.launch_verb = verb
+    tiiny.starts_after = 2
+    async with talk(owner) as c:
+        response = await within(c.post("/v1/boxes/tiiny/load", json={"model": QWEN},
+                                       headers=COCKPIT))  # fmt: skip
+    assert response.status_code == 200, response.text
+    assert response.json() == {"box": "tiiny", "loaded": QWEN}
+    # The other chat model is stopped; the image model the owner runs beside it is not.
+    assert [r["model_id"] for r in tiiny.running] == ["Qwen-Image", QWEN]
+    assert any(r.url.raw_path.endswith(b"/Qwen%2FQwen3-8B/" + verb.encode()) for r in tiiny.seen)
+
+
+async def test_a_load_that_never_runs_says_it_may_not_fit(
+    owner, tiiny, box_on, quick, monkeypatch
+):
+    monkeypatch.setattr(boxes, "LOAD_SECONDS", 0.05)
+    tiiny.starts_after = 10**6  # the NPU had no room: started, then never answers
+    async with talk(owner) as c:
+        response = await within(c.post("/v1/boxes/tiiny/load", json={"model": QWEN},
+                                       headers=COCKPIT))  # fmt: skip
+    assert response.status_code == 504
+    assert response.json()["error"]["code"] == "box_load_timeout"
+
+
+@pytest.mark.parametrize(
+    ("headers", "status"),
+    [({}, 401), ({"authorization": "Bearer wrong"}, 401), (OWNER, 403)],
+)
+async def test_only_the_cockpit_may_load(owner, tiiny, box_on, headers, status):
+    async with talk(owner) as c:
+        response = await within(c.post("/v1/boxes/tiiny/load", json={"model": QWEN},
+                                       headers=headers))  # fmt: skip
+    assert response.status_code == status
+    assert not any("/launch" in r.url.path for r in tiiny.seen)
+
+
+# -- the guest door ------------------------------------------------------------
+
+
+@pytest.fixture
+def lent(sharing_file, box_on, tiiny):
+    sharing_file.write_text(json.dumps({**SHARING, "boxes": ["tiiny"]}))
+    tiiny.run(QWEN)
+
+
+async def test_the_door_lists_the_box_models_beside_this_cards(door, lent):
+    async with talk(door) as g:
+        listed = (await within(g.get("/v1/models", headers=LOGIN))).json()["data"]
+    assert [m["id"] for m in listed] == ["model-a", "Ornith-1.0-35B", "Qwen3-8B"]
+
+
+async def test_a_box_the_owner_does_not_lend_is_not_listed(door, box_on, tiiny, sharing_file):
+    sharing_file.write_text(json.dumps(SHARING))
+    async with talk(door) as g:
+        listed = (await within(g.get("/v1/models", headers=LOGIN))).json()["data"]
+    assert [m["id"] for m in listed] == ["model-a"]
+
+
+async def test_a_guest_naming_the_box_model_gets_it_from_the_box(door, lent, tiiny, llama):
+    async with talk(door) as g:
+        response = await within(g.post(CHAT, json=chat(model="Qwen3-8B"), headers=LOGIN))
+    assert response.status_code == 200 and b"hi" in response.content
+    (sent,) = [r for r in tiiny.seen if r.url.path == CHAT]
+    assert json.loads(sent.content)["model"] == QWEN
+    assert sent.headers["authorization"] == f"Bearer {KEY}"
+    assert "tailscale-user-login" not in sent.headers
+    assert llama.chats == []
+
+
+async def test_a_game_on_the_card_does_not_hold_back_the_box(door, lent, monkeypatch):
+    monkeypatch.setattr("hai_context.guests.gpu_users", lambda **_: ["game"])
+    async with talk(door) as g:
+        on_box = await within(g.post(CHAT, json=chat(model="Qwen3-8B"), headers=LOGIN))
+        on_card = await within(g.post(CHAT, json=chat(model="model-a"), headers=LOGIN))
+    assert on_box.status_code == 200
+    assert on_card.json()["error"]["code"] == "owner_busy"
+
+
+async def test_a_placeholder_gets_the_box_model_when_the_card_lends_none(
+    door, lent, sharing_file, llama
+):
+    sharing_file.write_text(json.dumps({**SHARING, "models": [], "boxes": ["tiiny"]}))
+    async with talk(door) as g:
+        response = await within(g.post(CHAT, json=chat(), headers=LOGIN))
+    assert response.status_code == 200 and llama.chats == []
+
+
+async def test_a_busy_box_is_owner_busy_to_a_guest(door, lent, tiiny):
+    tiiny.busy = True
+    async with talk(door) as g:
+        response = await within(g.post(CHAT, json=chat(model="Qwen3-8B"), headers=LOGIN))
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "owner_busy"
+
+
+async def test_an_unplugged_box_lends_nothing_and_the_card_still_answers(
+    door, lent, box_on, llama
+):
+    box_on(url="http://172.16.9.9")
+    async with talk(door) as g:
+        listed = (await within(g.get("/v1/models", headers=LOGIN))).json()["data"]
+        response = await within(g.post(CHAT, json=chat(), headers=LOGIN))
+    assert [m["id"] for m in listed] == ["model-a"]
+    assert response.status_code == 200 and len(llama.chats) == 1

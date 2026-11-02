@@ -1,0 +1,404 @@
+"""The box lane: a model on the owner's own inference box, plugged into this one by USB.
+
+A chat naming `box/<name>/<model>` goes to the box `<name>` in `boxes.json`, after everything
+this proxy does for any request, the way `shared/<name>/<model>` goes to a friend
+(remotes.py). Unlike a friend's box, a box is the owner's own hardware on a point-to-point
+USB link, so it counts as local: no redaction, no egress row, privacy mode lets it through.
+That holds only for an address on the USB link, so `boxes.json` takes nothing else (D.104).
+
+A box answers one request at a time, so it has a `Gate` of its own: owner requests to it hold
+guests back as owner requests to this box's card do. Its key is a file beside the llama key,
+read per call, and goes to that box alone.
+
+The box today is a Tiiny AI Pocket Lab. Its HTTP contract is read from third-party clients'
+source (docs/plans/2026-10-30-sharing-inference.md, chunk 8), not yet from a real unit:
+every path below marked `tiiny:` is that reading, settled by `machine/scripts/tiiny_probe.py`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import json
+import os
+import re
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import quote, urlsplit
+
+import httpx
+from starlette.responses import JSONResponse, Response
+
+from hai_context.guests import Gate, ReleasingStream
+
+DEFAULT_BOXES_FILE = "~/.config/hai/boxes.json"
+DEFAULT_KEY_DIR = "~/.config/hai/credentials"
+PREFIX = "box/"
+NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+# The range a Tiiny's USB link takes (a /30 per device); a LAN address is refused, since its
+# plain HTTP would carry prompts and the key across a shared network.
+USB_NET = ipaddress.ip_network("172.16.0.0/12")
+# tiiny: a busy box answers HTTP 200 with this code and no `choices`.
+BUSY_CODE = 150004
+CALL_TIMEOUT = httpx.Timeout(None, connect=5.0)
+# A box on the menu or behind the door must not hold either up when it is unplugged.
+LIST_TIMEOUT = httpx.Timeout(3.0, connect=1.5)
+LOAD_SECONDS = 240.0
+LOAD_POLL_S = 2.0
+# tiiny: the catalogue marks the model types that chat; anything else (images, OCR, speech)
+# is left off the menu.
+CHAT_TYPES = frozenset({"main", "chat", "llm", "text"})
+
+
+@dataclass(frozen=True)
+class Box:
+    name: str
+    url: str
+    host: str = ""  # a Host header the box routes on, when its gateway needs one
+
+
+def boxes_path() -> Path:
+    return Path(os.environ.get("HAI_BOXES_FILE", DEFAULT_BOXES_FILE)).expanduser()
+
+
+def key_path(name: str) -> Path:
+    base = Path(os.environ.get("HAI_BOX_KEY_DIR", DEFAULT_KEY_DIR)).expanduser()
+    return base / f"box-{name}"
+
+
+def box_key(name: str) -> str:
+    """The box's key, or "" when none was saved. Read per call, like the llama key."""
+    try:
+        return key_path(name).read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return ""
+
+
+def usb_url(raw: object) -> str | None:
+    """The URL rebuilt from its address and port, or None unless it is plain HTTP to an IPv4
+    address on the USB range. Rebuilt, as remotes.py does, so nothing else rides on it."""
+    if not isinstance(raw, str):
+        return None
+    try:
+        parts = urlsplit(raw.strip())
+        port = parts.port
+        address = ipaddress.ip_address(parts.hostname or "")
+    except ValueError:
+        return None
+    if parts.scheme != "http" or parts.username or parts.password or address not in USB_NET:
+        return None
+    if parts.path not in ("", "/") or parts.query or parts.fragment:
+        return None
+    return f"http://{address}" + (f":{port}" if port else "")
+
+
+_HOST = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)*$")
+
+
+def read_boxes(path: Path | None = None) -> dict[str, Box]:
+    """name -> Box, as far as `boxes.json` is usable, read on every call. Anything wrong can
+    only remove a box."""
+    try:
+        raw = json.loads((path or boxes_path()).read_text())
+    except (OSError, ValueError):
+        return {}
+    entries = raw.get("boxes") if isinstance(raw, dict) else None
+    if not isinstance(entries, dict):
+        return {}
+    found: dict[str, Box] = {}
+    for name, entry in entries.items():
+        if not (isinstance(name, str) and NAME.match(name) and isinstance(entry, dict)):
+            continue
+        url = usb_url(entry.get("url"))
+        host = entry["host"] if isinstance(entry.get("host"), str) else ""
+        if url and (not host or _HOST.match(host)):
+            found[name] = Box(name, url, host)
+    return found
+
+
+def box_target(model: str | None) -> tuple[str, str] | None:
+    """`box/<name>/<model>` as (name, model); the model may itself hold a slash."""
+    if not model or not model.startswith(PREFIX):
+        return None
+    name, _, rest = model[len(PREFIX) :].partition("/")
+    return (name, rest) if name else None
+
+
+def guest_name(model: str) -> str:
+    """What a guest is shown for a box's model: its last path part (`Qwen/Qwen3-8B` reads
+    `Qwen3-8B`), as a GGUF reads as its stem."""
+    return model.rsplit("/", 1)[-1]
+
+
+def busy(raw: bytes) -> bool:
+    """tiiny: a 200 that carries a code and no answer is the box saying it is busy."""
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return False
+    return isinstance(payload, dict) and "choices" not in payload and bool(payload.get("code"))
+
+
+def _error(status: int, message: str, code: str) -> JSONResponse:
+    return JSONResponse(
+        {"error": {"message": message, "type": "invalid_request_error", "code": code}},
+        status_code=status,
+    )
+
+
+def _ids(listed: object, key: str = "id") -> list[str]:
+    rows = listed if isinstance(listed, list) else []
+    return [r[key] for r in rows if isinstance(r, dict) and isinstance(r.get(key), str)]
+
+
+class BoxLane:
+    def __init__(self, client: httpx.AsyncClient, store) -> None:
+        self._client = client
+        self._store = store
+        self._gates: dict[str, Gate] = {}
+
+    # For the guest door, which cannot import this module (it imports the door's Gate).
+    guest_name = staticmethod(guest_name)
+    busy = staticmethod(busy)
+
+    def gate(self, name: str) -> Gate:
+        """The box's own gate, shared with the guest door."""
+        return self._gates.setdefault(name, Gate())
+
+    @staticmethod
+    def headers(box: Box) -> dict[str, str]:
+        """The key goes to its own box only; a box with none saved gets no Authorization."""
+        out = {"content-type": "application/json"}
+        if key := box_key(box.name):
+            out["authorization"] = f"Bearer {key}"
+        if box.host:
+            out["host"] = box.host
+        return out
+
+    def request(self, box: Box, body: bytes, timeout: httpx.Timeout = CALL_TIMEOUT):
+        return self._client.build_request(
+            "POST", box.url + "/v1/chat/completions", content=body, headers=self.headers(box),
+            timeout=timeout,
+        )  # fmt: skip
+
+    async def _get(self, box: Box, path: str) -> httpx.Response:
+        headers = {k: v for k, v in self.headers(box).items() if k != "content-type"}
+        return await self._client.get(box.url + path, headers=headers, timeout=LIST_TIMEOUT,
+                                      auth=None)  # fmt: skip
+
+    async def refusal(self, box: Box, response: httpx.Response, raw: bytes) -> JSONResponse:
+        """A box's non-answer as the owner reads it. tiiny: after a reboot every route answers
+        502 until the TiinyOS app has unlocked it, so a 502 the catalogue repeats is that."""
+        if response.status_code == 401:
+            return _error(503, f"{box.name}: its key was refused; paste it again in Setup",
+                          "box_key")  # fmt: skip
+        if response.status_code == 502:
+            try:
+                locked = (await self._get(box, "/api/v1/models/")).status_code == 502
+            except httpx.HTTPError:
+                locked = False
+            if locked:
+                return _error(503, f"{box.name} is locked; open the TiinyOS app once to unlock "
+                              "it", "box_locked")  # fmt: skip
+        try:
+            error = json.loads(raw)["error"]
+            message = str(error["message"])
+        except (ValueError, KeyError, TypeError):
+            message = f"HTTP {response.status_code}"
+        return _error(response.status_code, f"{box.name}: {message}", "box_error")
+
+    async def chat(self, *, name: str, model: str, payload: dict, path: str, who: str):
+        box = read_boxes().get(name)
+        if box is None:
+            return _error(404, f"no box named {name!r} in boxes.json", "box_unknown")
+        if not box_key(name):
+            return _error(503, f"{name} has no key yet; paste it in Setup", "box_key")
+        wire = json.dumps({**payload, "model": model}).encode()
+        exchange_id = self._store.begin(
+            method="POST",
+            path=path,
+            upstream=f"{box.url}/v1/chat/completions#{model}",
+            headers={"content-type": "application/json"},
+            body=wire,
+            principal=who,
+        )
+        release_owner = self.gate(name).owner_start()
+        handed_off = False
+        try:
+            try:
+                response = await self._client.send(self.request(box, wire), stream=True,
+                                                   auth=None)  # fmt: skip
+            except httpx.HTTPError as exc:
+                self._store.finish(exchange_id, status=None, error=f"{type(exc).__name__}: {exc}")
+                return _error(502, f"{name} did not answer; is it plugged in?", "box_unreachable")
+            content_type = response.headers.get("content-type", "")
+            if response.status_code != 200 or "json" in content_type:
+                raw = await response.aread()
+                await response.aclose()
+                if response.status_code == 200 and busy(raw):
+                    self._store.finish(exchange_id, status=503, body=raw, error="box busy")
+                    return _error(503, f"{name} is busy with another request; retry shortly",
+                                  "box_busy")  # fmt: skip
+                self._store.finish(exchange_id, status=response.status_code, body=raw)
+                if response.status_code != 200:
+                    return await self.refusal(box, response, raw)
+                return Response(raw, status_code=200, media_type=content_type)
+            chunks: list[bytes] = []
+            state = {"error": None, "settled": False}
+
+            def settle() -> None:
+                if state["settled"]:
+                    return
+                state["settled"] = True
+                release_owner()
+                self._store.finish(exchange_id, status=200, headers={"content-type": content_type},
+                                   body=b"".join(chunks), error=state["error"])  # fmt: skip
+
+            def release() -> None:
+                settle()
+                if not response.is_closed:
+                    asyncio.get_running_loop().create_task(response.aclose())
+
+            async def stream():
+                try:
+                    async for chunk in response.aiter_bytes():
+                        chunks.append(chunk)
+                        yield chunk
+                except httpx.HTTPError as exc:
+                    state["error"] = f"{type(exc).__name__}: {exc}"
+                    raise
+                finally:
+                    settle()
+                    await response.aclose()
+
+            handed_off = True
+            return ReleasingStream(stream(), release=release, media_type=content_type or None)
+        finally:
+            if not handed_off:
+                release_owner()
+
+    async def loaded(self, box: Box) -> list[str]:
+        """The chat models running on the box now. tiiny: `/v1/models` lists loaded ones only,
+        an image or speech model among them with `supports_chat: false`."""
+        response = await self._get(box, "/v1/models")
+        response.raise_for_status()
+        rows = response.json().get("data")
+        return _ids([r for r in rows if isinstance(r, dict) and r.get("supports_chat") is not False]
+                    if isinstance(rows, list) else [])  # fmt: skip
+
+    async def offered(self, names: tuple[str, ...]) -> dict[str, tuple[Box, str]]:
+        """For the guest door: guest name -> (box, model id) of each model loaded on a box the
+        owner shares. A box that is unplugged or locked lends nothing; it never fails the door."""
+        boxes = read_boxes()
+        picked = [boxes[n] for n in names if n in boxes]
+
+        async def one(box: Box) -> list[tuple[Box, str]]:
+            try:
+                return [(box, m) for m in await self.loaded(box)]
+            except (httpx.HTTPError, ValueError, AttributeError):
+                return []
+
+        groups = await asyncio.gather(*(one(b) for b in picked))
+        out: dict[str, tuple[Box, str]] = {}
+        for box, model in (pair for group in groups for pair in group):
+            out.setdefault(guest_name(model).lower(), (box, model))
+        return out
+
+    async def models(self) -> list[dict]:
+        """One entry per chat model installed on each box, `loaded` marking the running ones,
+        else one greyed entry saying why none."""
+        groups = await asyncio.gather(*(self._listing(b) for b in read_boxes().values()))
+        return [entry for group in groups for entry in group]
+
+    async def _listing(self, box: Box) -> list[dict]:
+        def gone(reason: str) -> list[dict]:
+            return [{"id": PREFIX + box.name, "object": "model", "owned_by": box.name,
+                     "hai_box": {"box": box.name, "available": False, "reason": reason}}]
+
+        if not box_key(box.name):
+            return gone("no key yet; paste it in Setup")
+        try:
+            catalogue = await self._get(box, "/api/v1/models/?including_downloading=false")
+            if catalogue.status_code == 502:
+                return gone("locked; open the TiinyOS app once to unlock it")
+            if catalogue.status_code == 401:
+                return gone("its key was refused; paste it again in Setup")
+            catalogue.raise_for_status()
+            running = set(await self.loaded(box))
+            rows = catalogue.json().get("data")
+        except httpx.HTTPError:
+            return gone("not answering; is it plugged in?")
+        except (ValueError, AttributeError):
+            return gone("answered with something that is not a model list")
+        installed = [r for r in rows if isinstance(r, dict) and isinstance(r.get("id"), str)] \
+            if isinstance(rows, list) else []
+        chat = [r["id"] for r in installed if _chats(r)] or [r["id"] for r in installed]
+        ids = list(dict.fromkeys([*chat, *sorted(running)]))
+        if not ids:
+            return gone("has no chat model installed")
+        return [{"id": f"{PREFIX}{box.name}/{m}", "object": "model", "owned_by": box.name,
+                 "hai_box": {"box": box.name, "available": True, "loaded": m in running}}
+                for m in ids]
+
+    async def load(self, name: str, model: str, *, sleep: Callable = asyncio.sleep) -> Response:
+        """Make `model` the chat model running on the box: stop the other chat models running
+        there, start this one, wait for it to run and prove it with a one-token answer.
+
+        tiiny: a start that does not fit the NPU answers like any other and then never runs,
+        so only the answer proves the load."""
+        box = read_boxes().get(name)
+        if box is None:
+            return _error(404, f"no box named {name!r} in boxes.json", "box_unknown")
+        if not box_key(name):
+            return _error(503, f"{name} has no key yet; paste it in Setup", "box_key")
+        quoted = quote(model, safe="")
+        try:
+            running = await self._get(box, "/api/v1/models/running")
+            running.raise_for_status()
+            instances = (running.json().get("instances") or {}).get("running") or []
+            for row in instances if isinstance(instances, list) else []:
+                other = row.get("model_id") if isinstance(row, dict) else None
+                if isinstance(other, str) and other != model and _chats(row):
+                    await self._post(box, f"/api/v1/models/{quote(other, safe='')}/stop", {})
+            if model not in await self.loaded(box):
+                # tiiny: the clients disagree on the verb; the one the box does not know is 404.
+                started = await self._post(box, f"/api/v1/models/{quoted}/launch",
+                                           {"model_id": model})  # fmt: skip
+                if started.status_code in (404, 405):
+                    started = await self._post(box, f"/api/v1/models/{quoted}/start", {})
+                if started.status_code >= 400:
+                    return await self.refusal(box, started, started.content)
+        except httpx.HTTPError:
+            return _error(502, f"{name} did not answer; is it plugged in?", "box_unreachable")
+        except (ValueError, AttributeError):
+            return _error(502, f"{name} answered with something unreadable", "box_error")
+        deadline = time.monotonic() + LOAD_SECONDS
+        probe = json.dumps({"model": model, "max_tokens": 1, "stream": False,
+                            "messages": [{"role": "user", "content": "hi"}]}).encode()
+        while time.monotonic() < deadline:
+            try:
+                answer = await self._client.send(self.request(box, probe, LIST_TIMEOUT),
+                                                 auth=None)  # fmt: skip
+                if answer.status_code == 200 and not busy(answer.content):
+                    return JSONResponse({"box": name, "loaded": model})
+            except httpx.HTTPError:
+                pass
+            await sleep(LOAD_POLL_S)
+        return _error(504, f"{model} did not start on {name}; it may not fit beside what runs "
+                      "there", "box_load_timeout")  # fmt: skip
+
+    async def _post(self, box: Box, path: str, body: dict) -> httpx.Response:
+        return await self._client.post(box.url + path, json=body, headers=self.headers(box),
+                                       timeout=LIST_TIMEOUT, auth=None)  # fmt: skip
+
+
+def _chats(row: dict) -> bool:
+    """tiiny: a catalogue row or running instance whose type says it chats."""
+    kinds = [row.get("type"), *(row.get("capabilities") or [])] if isinstance(
+        row.get("capabilities"), list) else [row.get("type")]
+    return any(isinstance(k, str) and k.lower() in CHAT_TYPES for k in kinds)
+
+
+__all__ = ["PREFIX", "Box", "BoxLane", "box_target", "guest_name", "read_boxes", "usb_url"]

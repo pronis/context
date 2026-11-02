@@ -17,6 +17,7 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response, Strea
 from starlette.routing import Route
 
 from hai_context.auth import CREDENTIAL_HEADERS, GATEWAY, SURFACE, principal, redact
+from hai_context.boxes import BoxLane, box_target, read_boxes
 from hai_context.cloud import (
     PASSTHROUGH_PURPOSE,
     PASSTHROUGH_RESERVE_USD,
@@ -411,6 +412,7 @@ def create_app(
         )
     events = EventHub()
     remote_lane = RemoteLane(client, ledger, events, store, config.privacy)
+    box_lane = BoxLane(client, store)
     # Same Refiner seam as the scroll's eviction headlines (refine.py) — no second model
     # seam, just a second call site. Off unless the caller passed one in (tests: StubRefiner)
     # or the policy is on and cloud is configured; either way it only ever runs when
@@ -1122,6 +1124,11 @@ def create_app(
                     or "an agent's own request on a shared model",
                     who=who,
                 )
+            # A model on the owner's own box (boxes.py): local, so no fence and no ledger row.
+            if (target := box_target(model)) is not None and isinstance(payload, dict):
+                return await box_lane.chat(
+                    name=target[0], model=target[1], payload=payload, path=path, who=who
+                )
             if payload_changed:
                 body = json.dumps(payload).encode()
 
@@ -1296,7 +1303,27 @@ def create_app(
         if principal(request.headers, config.tokens) is None:
             return _error(401, "local token missing or wrong", "invalid_api_key")
         listed = await remote_lane.models() if read_remotes() else []
+        listed += await box_lane.models() if read_boxes() else []
         return JSONResponse({"object": "list", "data": listed})
+
+    async def box_load(request: Request) -> Response:
+        """Make one installed model the chat model running on a box. Only the cockpit's
+        backend picks what the owner's hardware runs."""
+        who = principal(request.headers, config.tokens)
+        if who is None:
+            return _error(401, "local token missing or wrong", "invalid_api_key")
+        if who != SURFACE:
+            return _error(
+                403, f"principal {who!r} may not load a model on a box: that is the {SURFACE}'s",
+                "principal_forbidden",
+            )
+        try:
+            model = (await request.json()).get("model")
+        except (ValueError, AttributeError):
+            model = None
+        if not isinstance(model, str) or not model or len(model) > 200:
+            return _error(400, "expected a JSON body naming the model to load", "invalid_request")
+        return await box_lane.load(request.path_params["name"], model)
 
     @asynccontextmanager
     async def lifespan(_: Starlette) -> AsyncIterator[None]:
@@ -1324,6 +1351,7 @@ def create_app(
             Route("/v1/tokens/spent", tokens_spent),
             Route("/v1/guests/usage", guests_usage),
             Route("/v1/models", models_route, methods=["GET"]),
+            Route("/v1/boxes/{name}/load", box_load, methods=["POST"]),
             Route("/v1/{rest:path}", proxy, methods=["GET", "POST", "DELETE"]),
         ],
         lifespan=lifespan,
@@ -1338,6 +1366,7 @@ def create_app(
     app.state.events = events
     app.state.gate = gate
     app.state.client = client
+    app.state.boxes = box_lane
     return app
 
 

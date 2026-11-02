@@ -20,6 +20,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import httpx
 from starlette.applications import Starlette
@@ -32,6 +33,9 @@ from hai_context import guest_pages, guest_research
 from hai_context.cloud import usage_of, usage_of_answer
 from hai_context.config import Config
 from hai_context.memory.memoryfield import MemoryField, field_from_env
+
+if TYPE_CHECKING:
+    from hai_context.boxes import BoxLane
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +96,8 @@ class Sharing:
     on: bool = False
     policy: str = POLICY_FINISH
     models: tuple[str, ...] = ()
+    # The owner's boxes (boxes.py) whose loaded model is lent too, beside this card's.
+    boxes: tuple[str, ...] = ()
     guests: dict[str, int] = field(default_factory=dict)  # lowercased login -> daily tokens
     max_tokens: int = DEFAULT_MAX_TOKENS  # per answer, whatever the guest asked for
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES
@@ -179,6 +185,8 @@ def read_sharing(path: Path | None = None) -> Sharing:
         on=raw.get("on") is True,
         policy=POLICY_STOP if raw.get("policy") == POLICY_STOP else POLICY_FINISH,
         models=tuple(m for m in models if isinstance(m, str)) if isinstance(models, list) else (),
+        boxes=tuple(b for b in raw["boxes"] if isinstance(b, str))
+        if isinstance(raw.get("boxes"), list) else (),
         guests=guests,
         max_tokens=_positive(raw.get("max_tokens")) or DEFAULT_MAX_TOKENS,
         max_body_bytes=_positive(raw.get("max_body_bytes")) or DEFAULT_MAX_BODY_BYTES,
@@ -583,10 +591,12 @@ def create_guest_app(
     search_client: httpx.AsyncClient | None = None,
     pages_field: Callable[[], MemoryField | None] = field_from_env,
     researcher: guest_research.Researcher | None = None,
+    boxes: BoxLane | None = None,
 ) -> Starlette:
     """`client` is the owner app's, so the llama key is added by its `BackendKey`; the guest's
     own headers are never forwarded. `search_client` reaches SearXNG and carries no key.
-    `pages_field` opens the memoryfield the pages tools read, on their first call."""
+    `pages_field` opens the memoryfield the pages tools read, on their first call. `boxes` is
+    the owner app's box lane: its gates and keys, for a box model the owner lends."""
     usage = GuestUsage(config.db_path)
     opened: list[MemoryField | None] = []
     searcher = search_client or httpx.AsyncClient(timeout=httpx.Timeout(15.0))
@@ -625,24 +635,27 @@ def create_guest_app(
             return await search(request, settings, login)
         if request.url.path == "/mcp":
             return await pages(request, settings, login)
-        # Before anything asks the model server, which could load the model onto the card. The
-        # program is not named: what the owner runs is not the guest's to know.
-        if request.method == "POST" and await gate.gpu_busy():
-            return _error(503, "the owner is using the graphics card; retry later", "owner_busy")
-        if request.method == "GET" and await _asleep(config.llama_backend):
-            # Unloaded until needed: the owner's list names what the next request loads, and the
-            # chat that follows checks the loaded weights as always.
-            listed = [{"id": _stem(m), "object": "model"} for m in settings.models]
-            return JSONResponse({"object": "list", "data": listed})
-        try:
-            shared = await loaded(settings.models)
-        except (httpx.HTTPError, ValueError, AttributeError) as exc:
-            return _error(502, f"the model server did not answer: {type(exc).__name__}", "upstream")
+        # A box the owner lends answers for itself; one unplugged or locked lends nothing.
+        offers = await boxes.offered(settings.boxes) if boxes is not None and settings.boxes \
+            else {}  # fmt: skip
         if request.method == "GET":
-            listed = [{"id": shared.name, "object": "model"}] if shared else []
-            return JSONResponse({"object": "list", "data": listed})
-        if shared is None:
-            return _error(403, "the loaded model is not one the owner shares", "model_not_shared")
+            if await _asleep(config.llama_backend):
+                # Unloaded until needed: the owner's list names what the next request loads,
+                # and the chat that follows checks the loaded weights as always.
+                names = [_stem(m) for m in settings.models]
+            else:
+                try:
+                    shared = await loaded(settings.models)
+                except (httpx.HTTPError, ValueError, AttributeError) as exc:
+                    if not offers:
+                        return _error(502, f"the model server did not answer: {type(exc).__name__}",
+                                      "upstream")  # fmt: skip
+                    shared = None
+                names = [shared.name] if shared else []
+            taken = {n.lower() for n in names}
+            names += [boxes.guest_name(m) for key, (_, m) in offers.items() if key not in taken]
+            return JSONResponse({"object": "list", "data": [{"id": n, "object": "model"}
+                                                             for n in names]})  # fmt: skip
         left_today = settings.guests[login] - usage.spent_today(login)
         if left_today <= 0:
             return _error(429, "daily token cap reached", "daily_cap")
@@ -659,22 +672,44 @@ def create_guest_app(
         forward_usage = asked_usage(raw)
         if body is None:
             return _error(400, "expected a JSON chat body with messages", "invalid_request")
-        # A model the owner lists but has not loaded comes from a picker that still shows the
-        # one shared before: say which one is shared now. Any other name is a client's
-        # placeholder (llama-server ignores the field) and gets the loaded model, unless the
-        # client asked to be strict: then a swapped model must not answer in silence.
         wanted = str(body.get("model", "")).lower()
         strict = request.headers.get(STRICT_HEADER, "").strip() == "1"
-        if wanted != shared.name.lower() and (
-            strict or wanted in {m.lower() for m in settings.models}
-        ):
-            return _error(
-                404,
-                f"the owner now shares {shared.name}, not {body.get('model', '')}",
-                "model_not_found",
-            )
-        model = shared.name
-        body["model"] = shared.upstream_id
+        on_box = offers.get(wanted)
+        if on_box is None:
+            # Before anything asks the model server, which could load the model onto the card.
+            # The program is not named: what the owner runs is not the guest's to know.
+            if await gate.gpu_busy():
+                return _error(503, "the owner is using the graphics card; retry later",
+                              "owner_busy")  # fmt: skip
+            try:
+                shared = await loaded(settings.models)
+            except (httpx.HTTPError, ValueError, AttributeError) as exc:
+                return _error(502, f"the model server did not answer: {type(exc).__name__}",
+                              "upstream")  # fmt: skip
+            listed = {m.lower() for m in settings.models}
+            if shared is None:
+                # A placeholder name gets a box's model when this card lends none.
+                if not offers or strict or wanted in listed:
+                    return _error(403, "the loaded model is not one the owner shares",
+                                  "model_not_shared")  # fmt: skip
+                on_box = next(iter(offers.values()))
+            # A model the owner lists but has not loaded comes from a picker that still shows
+            # the one shared before: say which one is shared now. Any other name is a client's
+            # placeholder (llama-server ignores the field) and gets the loaded model, unless the
+            # client asked to be strict: then a swapped model must not answer in silence.
+            elif wanted != shared.name.lower() and (strict or wanted in listed):
+                return _error(
+                    404,
+                    f"the owner now shares {shared.name}, not {body.get('model', '')}",
+                    "model_not_found",
+                )
+        if on_box is not None and boxes is not None:
+            box, upstream_id = on_box
+            model, holder = boxes.guest_name(upstream_id), boxes.gate(box.name)
+            body["model"] = upstream_id
+        else:
+            model, holder = shared.name, gate
+            body["model"] = shared.upstream_id
         # What an answer that never reports its usage (cut, or left by the guest) is charged
         # for its prompt: the prefill was spent all the same. About four bytes a token.
         estimate = len(json.dumps(body["messages"])) // 4
@@ -698,21 +733,29 @@ def create_guest_app(
         cancel: asyncio.Event | None = None
         handed_off = False
         try:
-            cancel = await gate.admit_guest()
+            cancel = await holder.admit_guest()
             if await request.is_disconnected():
                 # Left while queued: a generation now would run for nobody.
                 return Response(status_code=499)
-            upstream_request = client.build_request(
-                "POST",
-                config.upstream + "/v1/chat/completions",
-                content=json.dumps(body).encode(),
-                headers={"content-type": "application/json"},
-            )
+            if on_box is not None and boxes is not None:
+                upstream_request = boxes.request(on_box[0], json.dumps(body).encode())
+            else:
+                upstream_request = client.build_request(
+                    "POST",
+                    config.upstream + "/v1/chat/completions",
+                    content=json.dumps(body).encode(),
+                    headers={"content-type": "application/json"},
+                )
             try:
                 response = await client.send(upstream_request, stream=True)
             except httpx.HTTPError as exc:
                 return _error(502, f"model server unreachable: {type(exc).__name__}", "upstream")
             content_type = response.headers.get("content-type", "")
+            if on_box is not None and response.status_code == 200 and "json" in content_type:
+                raw = await response.aread()
+                if boxes.busy(raw):
+                    await response.aclose()
+                    return _error(503, "the model is busy; retry shortly", "owner_busy")
             if response.status_code != 200:
                 raw = await response.aread()
                 await response.aclose()
@@ -723,7 +766,7 @@ def create_guest_app(
             held = cancel
 
             def release() -> None:
-                gate.release_guest(held)
+                holder.release_guest(held)
                 unmark()
                 # Never started, the generator never closes the upstream answer either; a
                 # task, since this may run under a cancelled disconnect where await raises.
@@ -731,7 +774,7 @@ def create_guest_app(
                     asyncio.get_running_loop().create_task(response.aclose())
 
             return ReleasingStream(
-                stream(response, cancel, login, model, estimate, forward_usage),
+                stream(response, cancel, login, model, estimate, forward_usage, holder),
                 release=release,
                 media_type=content_type,
             )
@@ -739,7 +782,7 @@ def create_guest_app(
             if not handed_off:
                 unmark()
                 if cancel is not None:
-                    gate.release_guest(cancel)
+                    holder.release_guest(cancel)
 
     async def search(request: Request, settings: Sharing, login: str) -> Response:
         """A web search through the host's SearXNG. Not the model: no gate, no card check.
@@ -849,6 +892,7 @@ def create_guest_app(
         model: str,
         estimate: int,
         forward_usage: bool = False,
+        holder: Gate | None = None,
     ) -> AsyncIterator[bytes]:
         chunks: list[bytes] = []
         pending = b""
@@ -886,7 +930,7 @@ def create_guest_app(
                 # each); upgrade by tokenizing the request through llama-server's /tokenize.
                 prompt, completion = estimate, raw.count(b'"content"')
             usage.add(login, model, prompt, completion)
-            gate.release_guest(cancel)
+            (holder or gate).release_guest(cancel)
             cut.cancel()
             if step is not None and not step.done():
                 step.cancel()

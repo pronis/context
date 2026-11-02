@@ -348,6 +348,38 @@ anywhere but loopback (a LAN address is somebody else's machine and counts as eg
 `HAI_CONTEXT_LOCAL_ONLY_EXEMPT` is a comma-separated list of service hostnames, **empty by
 default** — a service leaves the box only because it was named.
 
+The one exception is the owner's own inference box (next section): it sits on a
+point-to-point USB link, so it counts as local and privacy mode lets it through.
+
+## The owner's own box (the box lane)
+
+A second machine of the owner's that runs models, today a Tiiny AI Pocket Lab, plugged into
+this one by USB-C, sits beside the local llama-server rather than replacing it: both can hold
+a model at once. `src/hai_context/boxes.py`, decision D.104 in hai-os.
+
+- `~/.config/hai/boxes.json` (`HAI_BOXES_FILE`) names each box:
+  `{"boxes": {"tiiny": {"url": "http://172.16.7.177", "host": ""}}}`. The URL must be plain
+  HTTP to an IPv4 address in 172.16.0.0/12, the range the USB link takes; anything else, a
+  LAN address included, is skipped, since the box's HTTP carries prompts and its key in
+  clear. `host` is an optional `Host` header for a box whose gateway routes on one.
+- Its key is `~/.config/hai/credentials/box-<name>` (`HAI_BOX_KEY_DIR`), read per call and
+  sent to that box only.
+- A chat naming `box/<name>/<model>` goes to the box under that model's own id, stored like
+  any exchange, with no redaction, egress row or cap. Owner requests to a box hold a `Gate`
+  of the box's own, so a guest on the door waits for the owner there as on this card.
+- `GET /v1/models?shared=only` lists each box's installed chat models as `box/<name>/<id>`
+  with `hai_box: {box, available, loaded}`, or one greyed entry with the reason (no key,
+  locked, unplugged).
+- `POST /v1/boxes/<name>/load {"model": id}` (the `surface` principal only) stops the other
+  chat models running there, starts the one asked, and returns once a one-token answer
+  proves it runs, or 504 when it never does (a model the box has no room for).
+- The guest door lends a box's loaded models when `sharing.json` `boxes` names it, under
+  the name's last path part (`Qwen/Qwen3-8B` reads `Qwen3-8B`). The graphics-card watch
+  never holds a box model back.
+
+The box's HTTP contract was read from third-party clients' source, not from the vendor;
+`machine/scripts/tiiny_probe.py` in hai-os settles it against a real unit.
+
 ## Anneal-memory as a MemoryRegistry backend
 
 `src/hai_context/memory/` registers anneal-memory in OpenJarvis's `MemoryRegistry`, reached
