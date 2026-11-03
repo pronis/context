@@ -74,7 +74,7 @@ def recover(answer: bytes, tools: dict[str, dict]) -> bytes | None:
         at = match.end()
     if not calls or content[at:].strip():
         return None
-    message["content"] = content[:start].strip() or None
+    message["content"] = content[:start].strip()  # "" with no prose, as llama-server sends
     message["tool_calls"] = calls
     choice["finish_reason"] = "tool_calls"
     return json.dumps(reply).encode()

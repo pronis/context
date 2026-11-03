@@ -49,7 +49,7 @@ def test_the_live_leak_becomes_a_call():
     reply = json.loads(toolcalls.recover(whole(LEAKED), OFFERED))
     choice = reply["choices"][0]
     assert choice["finish_reason"] == "tool_calls"
-    assert choice["message"]["content"] is None
+    assert choice["message"]["content"] == ""
     [call] = choice["message"]["tool_calls"]
     assert call["function"]["name"] == "system_status"
     assert json.loads(call["function"]["arguments"]) == {"part": "sync"}
