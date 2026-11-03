@@ -79,6 +79,17 @@ def test_handshake_lists_three_tools_and_leaves_the_notification_unanswered(fiel
     assert names == {"memory_search", "memory_read", "memory_write"}
 
 
+def test_hai_memory_tools_narrows_what_is_listed_and_what_may_be_called(field, monkeypatch):
+    monkeypatch.setenv("HAI_MEMORY_TOOLS", "memory_search, memory_read")
+
+    listed, refused = _session(field, TOOLS_LIST, _call(3, "memory_write", content="x"))
+
+    assert [tool["name"] for tool in listed["result"]["tools"]] == ["memory_search", "memory_read"]
+    assert refused["result"]["isError"] is True
+    assert _text(refused) == "ValueError: unknown tool 'memory_write'"
+    assert not any(field.pages_dir.rglob("*.md"))
+
+
 def test_an_unknown_protocol_version_is_answered_with_the_newest(field):
     asked = {**INITIALIZE, "params": {**INITIALIZE["params"], "protocolVersion": "1999-01-01"}}
 
