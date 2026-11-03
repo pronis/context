@@ -11,7 +11,7 @@ The composition's context and cloud lane: the OpenAI-compatible proxy on 18701, 
 - The caps a call is judged against are `caps_now()` — the dial's `~/.config/hai/cloud-caps.json` over `config.cloud.*`, field by field, per request; a test must point `cloud.CAPS_FILE` at `tmp_path` or it reads the owner's live caps.
 - A test that isolates the token file must isolate the token store too: `TOKEN_FILE`/`--token-file` alone leaves `~/.config/hai/tokens/<principal>` answering, and the fail-closed path under test never runs.
 
-- `compact_tools` strips a tool's `parameters` only once that tool has itself been called in the request's own history (D.37, amended 2026-10-21); a sibling's call leaves it whole, and nothing re-sends a schema once stripped (`toolschemas.py`, `retry.py` forces it anyway as a last resort).
+- `compact_tools` strips a tool's `parameters` only once that tool has itself been called in the request's own history (D.37, amended 2026-10-21); a sibling's call leaves it whole, and nothing re-sends a schema once stripped (`toolschemas.py`, `retry.py` forces it anyway as a last resort). It runs only past `HAI_TOOL_COMPACT_SHARE` of the window, so the prefix llama-server caches holds still between steps (D.112).
 
 - A lane that reaches a model with no agent loop gets no constitution unless it sends `x-hai-audience`.
 - llama-server runs with `LLAMA_ARG_REASONING=off`; `thinking.py` turns thinking on per request for the lanes switched on in `~/.config/hai/thinking.json` (D.110) and asks once more without it when the reply comes back empty. A lane that needs bare JSON still sends `"chat_template_kwargs": {"enable_thinking": false}` itself, which the switch never overrides.

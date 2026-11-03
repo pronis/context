@@ -41,3 +41,9 @@ def test_env_defaults_to_the_context_port(tmp_path):
 
     assert (config.port, config.host) == (DEFAULT_PORT, "127.0.0.1")
     assert config.tokens == {"gateway": "s3cret"}
+
+
+@pytest.mark.parametrize("share", [-0.1, 1.5])
+def test_a_tool_compact_share_outside_zero_to_one_is_refused(tmp_path, share):
+    with pytest.raises(ConfigError):
+        Config(upstream="http://u", tokens={}, db_path=tmp_path / "db", tool_compact_share=share)

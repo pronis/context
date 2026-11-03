@@ -86,8 +86,16 @@ class Config:
     # Which concept-composition sources are enabled, by name (concepts.py). Empty by
     # default: composition never runs, so it never touches the forwarded body.
     concept_sources: frozenset[str] = frozenset()
+    # Tool schemas compact (B2) only once a request is past this share of the window:
+    # below it they cross whole, so the prompt prefix llama-server caches stays the same
+    # from one step to the next (D.112).
+    tool_compact_share: float = 0.5
 
     def __post_init__(self) -> None:
+        if not 0.0 <= self.tool_compact_share <= 1.0:
+            raise ConfigError(
+                f"HAI_TOOL_COMPACT_SHARE={self.tool_compact_share!r} is not between 0 and 1"
+            )
         if self.doubleshot_when not in DOUBLESHOT_WHEN_VALUES:
             raise ConfigError(
                 f"HAI_DOUBLESHOT_WHEN={self.doubleshot_when!r} is not one of"
@@ -130,6 +138,7 @@ class Config:
             concept_sources=frozenset(
                 s.strip() for s in env.get("HAI_CONCEPT_SOURCES", "").split(",") if s.strip()
             ),
+            tool_compact_share=float(env.get("HAI_TOOL_COMPACT_SHARE", "0.5")),
         )
 
 

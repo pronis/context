@@ -1095,8 +1095,13 @@ def create_app(
             if isinstance(payload, dict) and payload.get("tools"):
                 # Read before compaction, which can cut a schema down to a name and one line.
                 tools_offered = toolcalls.offered(payload)
-                payload["tools"] = compact_tools(payload["tools"], messages)
-                payload_changed = True
+                # A tools block that changes between steps moves the prefix before the first
+                # checkpoint a hybrid model keeps, so llama-server re-reads the whole prompt:
+                # compaction waits until the window needs it (D.112).
+                size = tracked_tokens + len(json.dumps(payload["tools"])) // 4
+                if size > scroll.window_tokens * config.tool_compact_share:
+                    payload["tools"] = compact_tools(payload["tools"], messages)
+                    payload_changed = True
             if (
                 doubleshot is not None
                 and isinstance(payload, dict)
