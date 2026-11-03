@@ -16,6 +16,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 from starlette.routing import Route
 
+from hai_context import thinking
 from hai_context.auth import CREDENTIAL_HEADERS, GATEWAY, SURFACE, principal, redact
 from hai_context.boxes import BoxLane, box_target, read_boxes
 from hai_context.cloud import (
@@ -1030,6 +1031,7 @@ def create_app(
         tracked_tokens = None
         model = None
         concept_summary = None
+        thinking_on = False
         if messages is not None:
             key = session_key(request.headers, messages)
             model = request_model(body)
@@ -1137,6 +1139,12 @@ def create_app(
                 return await box_lane.chat(
                     name=target[0], model=target[1], payload=payload, path=path, who=who
                 )
+            # Only here, on the way to this box's own llama-server: the switch is for its
+            # model, and the lanes above never reach it.
+            if isinstance(payload, dict) and thinking.turn_on(
+                payload, who, request.headers.get(TASK_HEADER, "").strip()
+            ):
+                thinking_on = payload_changed = True
             if payload_changed:
                 body = json.dumps(payload).encode()
 
@@ -1151,6 +1159,52 @@ def create_app(
             concept_sources=concept_summary,
             principal=who,
         )
+
+        async def answer_without_thinking() -> tuple[httpx.Response | None, bytes]:
+            """Ask once more with thinking off, kept as an exchange of its own. None unless
+            the retry itself answered something."""
+            retried = thinking.without_thinking(body)
+            retry_id = store.begin(
+                method=request.method,
+                path=path,
+                upstream=str(url),
+                headers=recorded_headers,
+                body=retried,
+                principal=who,
+            )
+            try:
+                retry = await client.send(
+                    client.build_request(
+                        request.method, url, content=retried,
+                        headers=_forwarded_request_headers(request),
+                    ),
+                    stream=True,
+                )
+                answer = await retry.aread()
+                await retry.aclose()
+            except httpx.HTTPError as exc:
+                store.finish(retry_id, status=None, error=f"{type(exc).__name__}: {exc}")
+                return None, b""
+            store.finish(
+                retry_id, status=retry.status_code,
+                headers=_returned_response_headers(retry), body=answer,
+            )
+            if retry.status_code != 200 or thinking.empty_reply(answer):
+                return None, b""
+            return retry, answer
+
+        async def settle(answer: bytes, content_type: str) -> None:
+            """Record the reply in the scroll and keep the scroll within its budget."""
+            if key is None:
+                return
+            reply = assistant_reply(answer, content_type)
+            if reply:
+                await record(key, "assistant", reply, model=model)
+            before = scroll.active_compaction(key)
+            scroll.evict_to_budget(key)
+            after = scroll.active_compaction(key)
+            if after is not None and (before is None or after["id"] != before["id"]):
+                await slots.save(key, slot_filename(key, after["id"]))
 
         # Held from the send to the end of the stream, so a guest never reaches the model
         # while the owner is using it. Every exit but the stream hands the mark back here.
@@ -1213,15 +1267,8 @@ def create_app(
                         headers=headers,
                         body=retry_answer,
                     )
-                    if key is not None and retry_response.status_code == 200:
-                        reply = assistant_reply(retry_answer, headers.get("content-type", ""))
-                        if reply:
-                            await record(key, "assistant", reply, model=model)
-                        before = scroll.active_compaction(key)
-                        scroll.evict_to_budget(key)
-                        after = scroll.active_compaction(key)
-                        if after is not None and (before is None or after["id"] != before["id"]):
-                            await slots.save(key, slot_filename(key, after["id"]))
+                    if retry_response.status_code == 200:
+                        await settle(retry_answer, headers.get("content-type", ""))
                     return Response(
                         retry_answer,
                         status_code=retry_response.status_code,
@@ -1256,37 +1303,84 @@ def create_app(
                 )
 
             response_headers = _returned_response_headers(response)
+            streamed = "text/event-stream" in response.headers.get("content-type", "")
+            retried_note = "thinking left no answer; asked again without thinking"
+
+            if thinking_on and response.status_code == 200 and not streamed:
+                answer = await response.aread()
+                await response.aclose()
+                original, note = answer, None
+                if thinking.empty_reply(answer):
+                    retry, retry_answer = await answer_without_thinking()
+                    if retry is not None:
+                        note = retried_note
+                        response_headers = _returned_response_headers(retry)
+                        answer = retry_answer
+                store.finish(
+                    exchange_id, status=200,
+                    headers=_returned_response_headers(response), body=original, error=note,
+                )
+                await settle(answer, response_headers.get("content-type", ""))
+                return Response(
+                    answer,
+                    status_code=200,
+                    headers=_with_budget_header(
+                        response_headers, tracked_tokens, scroll.window_tokens
+                    ),
+                    media_type=response_headers.get("content-type"),
+                )
 
             async def stream() -> AsyncIterator[bytes]:
+                # What was sent on, and what the upstream said: the same bytes unless a
+                # thinking retry replaced an empty reply, when the store keeps the original.
                 chunks: list[bytes] = []
+                original: list[bytes] = []
                 error: str | None = None
                 try:
-                    async for chunk in response.aiter_raw():
-                        chunks.append(chunk)
-                        yield chunk
+                    if not (thinking_on and streamed):
+                        async for chunk in response.aiter_raw():
+                            chunks.append(chunk)
+                            original.append(chunk)
+                            yield chunk
+                    else:
+                        watch = thinking.StreamWatch()
+                        held: list[bytes] = []
+                        async for line in response.aiter_lines():
+                            piece = (line + "\n").encode()
+                            original.append(piece)
+                            watch.feed(line)
+                            held.append(piece)
+                            if watch.said_something:
+                                out, held = b"".join(held), []
+                                chunks.append(out)
+                                yield out
+                        if held and response.status_code == 200:
+                            retry, retry_answer = await answer_without_thinking()
+                            if retry is not None:
+                                error = retried_note
+                                held = [thinking.as_stream(
+                                    thinking.reply_content(retry_answer), watch.reply_id,
+                                    watch.model,
+                                )]
+                        if held:
+                            out = b"".join(held)
+                            chunks.append(out)
+                            yield out
                 except httpx.HTTPError as exc:
                     error = f"{type(exc).__name__}: {exc}"
                     raise
                 finally:
                     release_owner()
                     await response.aclose()
-                    answer = b"".join(chunks)
                     store.finish(
                         exchange_id,
                         status=response.status_code,
                         headers=response_headers,
-                        body=answer,
+                        body=b"".join(original),
                         error=error,
                     )
-                    if key is not None and response.status_code == 200:
-                        reply = assistant_reply(answer, response_headers.get("content-type", ""))
-                        if reply:
-                            await record(key, "assistant", reply, model=model)
-                        before = scroll.active_compaction(key)
-                        scroll.evict_to_budget(key)
-                        after = scroll.active_compaction(key)
-                        if after is not None and (before is None or after["id"] != before["id"]):
-                            await slots.save(key, slot_filename(key, after["id"]))
+                    if response.status_code == 200:
+                        await settle(b"".join(chunks), response_headers.get("content-type", ""))
 
             handed_off = True
             return ReleasingStream(
