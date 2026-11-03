@@ -16,7 +16,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 from starlette.routing import Route
 
-from hai_context import thinking
+from hai_context import thinking, toolcalls
 from hai_context.auth import CREDENTIAL_HEADERS, GATEWAY, SURFACE, principal, redact
 from hai_context.boxes import BoxLane, box_target, read_boxes
 from hai_context.cloud import (
@@ -1032,6 +1032,7 @@ def create_app(
         model = None
         concept_summary = None
         thinking_on = False
+        tools_offered: dict[str, dict] = {}
         if messages is not None:
             key = session_key(request.headers, messages)
             model = request_model(body)
@@ -1092,6 +1093,8 @@ def create_app(
                     payload["messages"] = compacted
                     payload_changed = True
             if isinstance(payload, dict) and payload.get("tools"):
+                # Read before compaction, which can cut a schema down to a name and one line.
+                tools_offered = toolcalls.offered(payload)
                 payload["tools"] = compact_tools(payload["tools"], messages)
                 payload_changed = True
             if (
@@ -1306,16 +1309,20 @@ def create_app(
             streamed = "text/event-stream" in response.headers.get("content-type", "")
             retried_note = "thinking left no answer; asked again without thinking"
 
-            if thinking_on and response.status_code == 200 and not streamed:
+            if (thinking_on or tools_offered) and response.status_code == 200 and not streamed:
                 answer = await response.aread()
                 await response.aclose()
                 original, note = answer, None
-                if thinking.empty_reply(answer):
+                if thinking_on and thinking.empty_reply(answer):
                     retry, retry_answer = await answer_without_thinking()
                     if retry is not None:
                         note = retried_note
                         response_headers = _returned_response_headers(retry)
                         answer = retry_answer
+                if recovered := toolcalls.recover(answer, tools_offered):
+                    answer = recovered
+                    made = "a tool call written as text, made a call"
+                    note = "; ".join(filter(None, [note, made]))
                 store.finish(
                     exchange_id, status=200,
                     headers=_returned_response_headers(response), body=original, error=note,
