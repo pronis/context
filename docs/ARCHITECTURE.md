@@ -2,97 +2,25 @@
 
 ## What it owns
 
-Everything between the core and the model: the window. It is an
-OpenAI-compatible recording proxy on `:18701` that keeps every turn verbatim,
-evicts reversibly, applies one policy table, meters tokens, fences egress, and
-carries the cloud escalation lane.
+Everything between the core and the model: the window. It is an OpenAI-compatible recording proxy on `:18701` that keeps every turn verbatim, evicts reversibly, applies one policy table, meters tokens, fences egress, and carries the cloud escalation lane.
 
-Callers do their own work: a core integrates by pointing its engine `base_url`
-here and nothing else. This repo never reaches into the core, and never decides
-*whether* to escalate — it is the transport for a verdict `hai-research` owns.
+Callers do their own work: a core integrates by pointing its engine `base_url` here and nothing else. This repo never reaches into the core, and never decides _whether_ to escalate — it is the transport for a verdict `hai-research` owns.
 
 ## Contract
 
-- Spec: OpenAI `/v1`; Spec 2 rule 5 (shared local token); Spec 4 rule 2 (egress
-  fence).
+- Spec: OpenAI `/v1`; Spec 2 rule 5 (shared local token); Spec 4 rule 2 (egress fence).
 - Port: `127.0.0.1:18701`. `HAI_CONTEXT_HOST` / `HAI_CONTEXT_PORT` move it.
-- Auth: the shared local token, read from `HAI_TOKEN_FILE`, never a flag.
-  Accepted as `Authorization: Bearer`, `api-key`, `x-api-key` or `x-hai-token`;
-  anything else is 401. The token stops here, is never forwarded, and the
-  transcript records it as `<redacted>`.
-- The guest door, a second listener in the same process on `127.0.0.1:18710`
-  (`HAI_GUEST_PORT`), lends the local model to the people named in
-  `~/.config/hai/sharing.json` (`HAI_SHARING_FILE`). It answers `GET /v1/models`,
-  `POST /v1/chat/completions`, `GET /v1/search` and `POST /mcp` only, names a guest by the
-  `Tailscale-User-Login` header `tailscale serve` adds (no header is 401, an
-  unlisted login 403, sharing off 503, a spent daily cap 429), rebuilds the body
-  from an allowlist, and stores only token counts (`guest_usage`). Its limits are
-  `sharing.json` keys, each defaulting when absent or malformed: `requests_per_login`
-  running or queued (1; one more is 429 `busy`), `max_body_bytes` (4 MB; past it
-  413 before the body is held), and `max_tokens` (4096). An answer's `max_tokens` is
-  the lowest of the guest's own, that setting and the tokens left of the guest's day.
-  A guest gone while queued gets no generation, and one gone mid-upload is dropped (499)
-  without an error. The door's server keeps no access log: each line would be a time and
-  the guest's tailnet address. An answer that ends without its
-  usage (cut, or the guest left) is charged its messages' bytes / 4 as prompt. While
-  llama-server's own port (`HAI_LLAMA_BACKEND`, `127.0.0.1:18713`) refuses, the
-  model is unloaded until needed, and `GET /v1/models` lists the owner's
-  `models` without asking the upstream, which would load it. Guests wait
-  while an owner request to the local model is in flight; with `policy: stop` an
-  owner request cuts a running guest answer, streamed (an `owner_priority` frame) or
-  not (503 `owner_priority`). While a process other than llama-server holds an NVIDIA
-  device node (`/dev/nvidia<N>`, read from `/proc/*/fd`, never by opening it, which would
-  wake the card), a new guest chat is 503 `owner_busy` before the upstream is asked, and
-  under `stop` a running one is cut within `GPU_POLL_S` (5 s); `gpu_yield: false` in
-  `sharing.json` turns that off. The same scan, run every `GPU_POLL_S` by the door's
-  lifespan whether sharing is on or not, stops `MODEL_UNITS` once when such a process
-  appears and no answer is in flight (`Gate.watch_card`); the socket stays, so whatever
-  asks next reloads the model and it stays loaded until the card is free again.
-  `gpu_unload: false` turns that off, and `gpu_ignore` lists program names (prefixes of
-  `/proc/<pid>/comm`) that never count for either. A caller sending `X-HAI-Model-Strict: 1`
-  gets 404 `model_not_found`, naming the model shared now, for any `model` other than
-  the loaded one (case-insensitive); without it a placeholder name is still served.
-- The shared lane is the other direction: a model a friend lends this box. A chat
-  naming `shared/<name>/<model>` is forwarded, after the same scroll recording and
-  rewrites as any request, to `<url>/v1/chat/completions` of the remote `<name>` in
-  `~/.config/hai/remotes.json` (`HAI_REMOTES_FILE`, read on every call; a missing or
-  malformed file is no remotes, and an entry whose name is not `[a-z0-9-]{1,32}` or
-  whose URL is not `https://` on a `*.ts.net` host is skipped). The call carries
-  `content-type` and `X-HAI-Model-Strict: 1` and nothing else: no local token, no
-  llama key. The body goes through the secrets pass and the egress descriptor and
-  ledger row before it leaves, and the row is resolved when the stream ends. There
-  is no money cap and no provenance filter (hai-os D.43). A remote's own refusal
-  keeps its status and code with `<name>: ` before its message; an unreachable one
-  is 502 `remote_unreachable` after 5 seconds; an unknown name is 404
-  `remote_unknown`. `GET /v1/models?shared=only` lists one `shared/<name>/<model>`
-  entry per model each remote lends (asked at once, 3 seconds each), or one
-  unavailable `shared/<name>` entry with the reason, and never asks the upstream,
-  which on a box that loads its model when needed would load it: the cockpit's menu
-  asks this when it opens. The plain `GET /v1/models` is the upstream's own bytes and
-  never asks a remote: the engine's health probe reads it with a 2-second timeout,
-  and an offline friend kept the engine from starting while the two were merged.
-  The engine needs no listing to use a shared model; it sends the name it is given.
-- `GET /v1/guests/usage` is the cockpit's read of the door's token counts: per login,
-  today (UTC day, the day the caps count by) and the last 30 days, each as prompt
-  tokens, completion tokens and requests, beside the login's `daily_tokens` from
-  `sharing.json` (`null` for a login since removed; a listed login with no use shows
-  zeros). Only the `surface` principal reads it (401 with no token, 403 for any other);
-  the door itself answers 404 there. It reads the local database and calls nothing out.
+- Auth: the shared local token, read from `HAI_TOKEN_FILE`, never a flag. Accepted as `Authorization: Bearer`, `api-key`, `x-api-key` or `x-hai-token`; anything else is 401. The token stops here, is never forwarded, and the transcript records it as `<redacted>`.
+- The guest door, a second listener in the same process on `127.0.0.1:18710` (`HAI_GUEST_PORT`), lends the local model to the people named in `~/.config/hai/sharing.json` (`HAI_SHARING_FILE`). It answers `GET /v1/models`, `POST /v1/chat/completions`, `GET /v1/search` and `POST /mcp` only, names a guest by the `Tailscale-User-Login` header `tailscale serve` adds (no header is 401, an unlisted login 403, sharing off 503, a spent daily cap 429), rebuilds the body from an allowlist, and stores only token counts (`guest_usage`). Its limits are `sharing.json` keys, each defaulting when absent or malformed: `requests_per_login` running or queued (1; one more is 429 `busy`), `max_body_bytes` (4 MB; past it 413 before the body is held), and `max_tokens` (4096). An answer's `max_tokens` is the lowest of the guest's own, that setting and the tokens left of the guest's day. A guest gone while queued gets no generation, and one gone mid-upload is dropped (499) without an error. The door's server keeps no access log: each line would be a time and the guest's tailnet address. An answer that ends without its usage (cut, or the guest left) is charged its messages' bytes / 4 as prompt. While llama-server's own port (`HAI_LLAMA_BACKEND`, `127.0.0.1:18713`) refuses, the model is unloaded until needed, and `GET /v1/models` lists the owner's `models` without asking the upstream, which would load it. Guests wait while an owner request to the local model is in flight; with `policy: stop` an owner request cuts a running guest answer, streamed (an `owner_priority` frame) or not (503 `owner_priority`). While a process other than llama-server holds an NVIDIA device node (`/dev/nvidia<N>`, read from `/proc/*/fd`, never by opening it, which would wake the card), a new guest chat is 503 `owner_busy` before the upstream is asked, and under `stop` a running one is cut within `GPU_POLL_S` (5 s); `gpu_yield: false` in `sharing.json` turns that off. The same scan, run every `GPU_POLL_S` by the door's lifespan whether sharing is on or not, stops `MODEL_UNITS` once when such a process appears and no answer is in flight (`Gate.watch_card`); the socket stays, so whatever asks next reloads the model and it stays loaded until the card is free again. `gpu_unload: false` turns that off, and `gpu_ignore` lists program names (prefixes of `/proc/<pid>/comm`) that never count for either. A caller sending `X-HAI-Model-Strict: 1` gets 404 `model_not_found`, naming the model shared now, for any `model` other than the loaded one (case-insensitive); without it a placeholder name is still served.
+- The shared lane is the other direction: a model a friend lends this box. A chat naming `shared/<name>/<model>` is forwarded, after the same scroll recording and rewrites as any request, to `<url>/v1/chat/completions` of the remote `<name>` in `~/.config/hai/remotes.json` (`HAI_REMOTES_FILE`, read on every call; a missing or malformed file is no remotes, and an entry whose name is not `[a-z0-9-]{1,32}` or whose URL is not `https://` on a `*.ts.net` host is skipped). The call carries `content-type` and `X-HAI-Model-Strict: 1` and nothing else: no local token, no llama key. The body goes through the secrets pass and the egress descriptor and ledger row before it leaves, and the row is resolved when the stream ends. There is no money cap and no provenance filter (hai-os D.43). A remote's own refusal keeps its status and code with `<name>: ` before its message; an unreachable one is 502 `remote_unreachable` after 5 seconds; an unknown name is 404 `remote_unknown`. `GET /v1/models?shared=only` lists one `shared/<name>/<model>` entry per model each remote lends (asked at once, 3 seconds each), or one unavailable `shared/<name>` entry with the reason, and never asks the upstream, which on a box that loads its model when needed would load it: the cockpit's menu asks this when it opens. The plain `GET /v1/models` is the upstream's own bytes and never asks a remote: the engine's health probe reads it with a 2-second timeout, and an offline friend kept the engine from starting while the two were merged. The engine needs no listing to use a shared model; it sends the name it is given.
+- `GET /v1/guests/usage` is the cockpit's read of the door's token counts: per login, today (UTC day, the day the caps count by) and the last 30 days, each as prompt tokens, completion tokens and requests, beside the login's `daily_tokens` from `sharing.json` (`null` for a login since removed; a listed login with no use shows zeros). Only the `surface` principal reads it (401 with no token, 403 for any other); the door itself answers 404 there. It reads the local database and calls nothing out.
 
 ## How it enters OpenJarvis
 
 Two ways, one live:
 
-- The engine's `[engine.llamacpp] host = "http://127.0.0.1:18701"` — the whole
-  proxy integration, no upstream edit.
-- `hai_context.memory.plugin`, named in `[plugins] modules`, registers
-  anneal-memory under `MemoryRegistry` key `anneal` and the agent's own pages
-  under `memoryfield`, and a composite over both plus the engine's own sqlite
-  documents tier under `hai`. Only the composite is ever built by the engine:
-  every instantiation site reads one value, `[memory] default_backend`, so
-  `default_backend = "hai"` is what turns the other tiers on. The store is
-  whichever one `HAI_ANNEAL_MCP_COMMAND` names — required, never guessed
-  (`DECISIONS.md` D.9, closed 2026-09-08).
+- The engine's `[engine.llamacpp] host = "http://127.0.0.1:18701"` — the whole proxy integration, no upstream edit.
+- `hai_context.memory.plugin`, named in `[plugins] modules`, registers anneal-memory under `MemoryRegistry` key `anneal` and the agent's own pages under `memoryfield`, and a composite over both plus the engine's own sqlite documents tier under `hai`. Only the composite is ever built by the engine: every instantiation site reads one value, `[memory] default_backend`, so `default_backend = "hai"` is what turns the other tiers on. The store is whichever one `HAI_ANNEAL_MCP_COMMAND` names — required, never guessed (`DECISIONS.md` D.9, closed 2026-09-08).
 
 ## Seams
 
@@ -131,7 +59,7 @@ Two ways, one live:
 | `src/hai_context/egress.py` | the egress fence, in Spec 4 rule 2's two halves |
 | `src/hai_context/events.py` | the local event stream |
 | `src/hai_context/guests.py` | the guest door: sharing settings, the owner-first gate, per-guest token counts, the guests' web search through the host's SearXNG (`HAI_SEARXNG_URL`; `q`, `language` and `pageno` passed on as a form, `daily_searches` per login, 200 by default, counted in `guest_searches` with no query), and `POST /mcp` for the lent pages |
-| `src/hai_context/guest_research.py` | the owner's hai-research lent as the `research` tool at the same `POST /mcp` (`sharing.json` `research`, on by default): hai-research's CLI in a subprocess, `ask --no-save --no-critic --where web --depth normal|extended`, its model calls sent back through the door as the guest (`HAI_RESEARCH_PROXY`, `HAI_RESEARCH_HEADERS`), one run at a time across guests, a timeout per depth, the answer built from the digest and cited claims, a failure told without the CLI's text |
+| `src/hai_context/guest_research.py` | the owner's hai-research lent as the `research` tool at the same `POST /mcp` (`sharing.json` `research`, on by default): hai-research's CLI in a subprocess, `ask --no-save --no-critic --where web --depth normal | extended`, its model calls sent back through the door as the guest (`HAI_RESEARCH_PROXY`, `HAI_RESEARCH_HEADERS`), one run at a time across guests, a timeout per depth, the answer built from the digest and cited claims, a failure told without the CLI's text |
 | `src/hai_context/guest_pages.py` | the owner's memoryfield pages lent read-only at the door's `POST /mcp`: `pages_search` and `pages_read` over the categories `sharing.json` `pages` lists (default the hai-write, hai-think and hai-research skills); a skill page answers with its `SKILL.md` from `hai-memoryfield/plugins`, any other with title and body only; JSON-RPC methods as `memory/mcp_server.py`, plain JSON answers, no session |
 | `src/hai_context/remotes.py` | the shared lane: `remotes.json`, `shared/<name>/<model>` forwarding, the remote model list |
 | `src/hai_context/memory/anneal_backend.py` | anneal-memory as a `MemoryRegistry` backend (Blueprint slot 4) |
@@ -142,37 +70,21 @@ Two ways, one live:
 
 ## Gate
 
-`./.conductor-check` — `uv sync --locked`, `ruff check .`, `pytest tests`, then a
-dirty-tree check. Closes with `OK: ruff pytest`.
+`./.conductor-check` — `uv sync --locked`, `ruff check .`, `pytest tests`, then a dirty-tree check. Closes with `OK: ruff pytest`.
 
 ## What breaks it
 
-- The engine config's `[engine.llamacpp] host` moving back to the backend
-  directly: discovery finds `:18703` and inference bypasses this proxy silently
-  (`hai-os/machine/contracts/test_engine_reaches_the_proxy.py`).
-- Taking a port OpenJarvis's engine registry probes by default (`8080`, `30000`,
-  `11434`) — same silent bypass.
+- The engine config's `[engine.llamacpp] host` moving back to the backend directly: discovery finds `:18703` and inference bypasses this proxy silently (`hai-os/machine/contracts/test_engine_reaches_the_proxy.py`).
+- Taking a port OpenJarvis's engine registry probes by default (`8080`, `30000`, `11434`) — same silent bypass.
 - An upstream that stops streaming OpenAI-shaped chunks.
 - A `MemoryRegistry` rename in the fork behind `memory/anneal_backend.py`.
 - The token file being absent or unreadable: every request is 401.
-- Another process holding `:18710`: uvicorn cannot bind the guest door and the
-  whole proxy exits with it.
-- A `llama-server` started with `--tools`, `--mcp-servers-config` or
-  `--ui-mcp-proxy` (or their `LLAMA_ARG_*` variables): a guest's prompt could run
-  commands on the box (`hai-os/machine/contracts/test_llama_server_runs_no_tools.py`).
-- Any header, token or key added to the shared lane's outbound call: it leaves for a
-  machine this box does not run, so only `content-type` and the strict header may
-  cross (`tests/test_shared_lane.py`; `hai-os/machine/contracts/
-  test_every_outbound_route_is_fenced.py` requires the redaction, descriptor and
-  ledger steps on it).
-- The guest door's `X-HAI-Model-Strict` check: without it a friend who swapped the
-  loaded model answers under the old name, and the egress row would say `match`.
-- A remote's URL pointing off the tailnet: `remotes.py` accepts only `https://` on a
-  `*.ts.net` host, because the lane trusts the peer to name the caller by its
-  Tailscale login.
+- Another process holding `:18710`: uvicorn cannot bind the guest door and the whole proxy exits with it.
+- A `llama-server` started with `--tools`, `--mcp-servers-config` or `--ui-mcp-proxy` (or their `LLAMA_ARG_*` variables): a guest's prompt could run commands on the box (`hai-os/machine/contracts/test_llama_server_runs_no_tools.py`).
+- Any header, token or key added to the shared lane's outbound call: it leaves for a machine this box does not run, so only `content-type` and the strict header may cross (`tests/test_shared_lane.py`; `hai-os/machine/contracts/ test_every_outbound_route_is_fenced.py` requires the redaction, descriptor and ledger steps on it).
+- The guest door's `X-HAI-Model-Strict` check: without it a friend who swapped the loaded model answers under the old name, and the egress row would say `match`.
+- A remote's URL pointing off the tailnet: `remotes.py` accepts only `https://` on a `*.ts.net` host, because the lane trusts the peer to name the caller by its Tailscale login.
 
 ## Decisions
 
-`BATCH.md` — Batch 1, including "over-budget is reported, not enforced" and the
-decisions left to the owner. `hai-os/DECISIONS.md` D.9 — store ownership, which
-gates `memory.plugin` entering `[plugins] modules`.
+`BATCH.md` — Batch 1, including "over-budget is reported, not enforced" and the decisions left to the owner. `hai-os/DECISIONS.md` D.9 — store ownership, which gates `memory.plugin` entering `[plugins] modules`.

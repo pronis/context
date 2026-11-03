@@ -17,6 +17,10 @@ if [ ! -f uv.lock ]; then
 fi
 "$UV" sync --locked --all-extras -q
 "$UV" run --no-sync ruff check .
+# Prose is one line per paragraph, never hard-wrapped: prettier owns Markdown layout (.prettierrc.json).
+# A task sandbox mounts ~/.npm read-only; npx then caches under $TMPDIR.
+[ -w "$HOME/.npm/_cacache" ] || export npm_config_cache="${TMPDIR:-/tmp}/npm"
+npx -y prettier@3.9.10 --check --log-level warn "**/*.md"
 if [ ! -d tests ]; then
   echo "OK: ruff; no tests directory yet — nothing to gate"; exit 0
 fi

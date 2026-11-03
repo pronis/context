@@ -6,15 +6,9 @@ Part of HAI OS — OpenJarvis (fork: EvolveJarvis) is the core; this is a sideca
 
 ## The proxy today
 
-`hai-context` serves `/v1/*` on `127.0.0.1:18701`, forwards to the configured upstream
-(llama-server, ollama, later the cloud key), streams the answer through chunk by chunk, and
-records every request and response verbatim into SQLite. A core integrates by pointing its
-engine `base_url` at it — no upstream edit.
+`hai-context` serves `/v1/*` on `127.0.0.1:18701`, forwards to the configured upstream (llama-server, ollama, later the cloud key), streams the answer through chunk by chunk, and records every request and response verbatim into SQLite. A core integrates by pointing its engine `base_url` at it — no upstream edit.
 
-Every request needs the shared local token (Spec 2 rule 5), as `Authorization: Bearer …`,
-`api-key`, `x-api-key` or `x-hai-token`; anything else is refused with 401. The token is read
-from a file, never a flag; it stops here and is never forwarded, and the transcript records it
-as `<redacted>`.
+Every request needs the shared local token (Spec 2 rule 5), as `Authorization: Bearer …`, `api-key`, `x-api-key` or `x-hai-token`; anything else is refused with 401. The token is read from a file, never a flag; it stops here and is never forwarded, and the transcript records it as `<redacted>`.
 
 ```
 HAI_TOKEN_FILE=~/.config/hai/token \
@@ -27,12 +21,7 @@ HAI_CONTEXT_DB=~/.local/share/hai/context/transcripts.sqlite3 \
 
 ## The scroll
 
-Every chat turn crossing the port is kept verbatim in SQLite, indexed by FTS5. When a
-session's live turns pass **80% of the window** (`HAI_CONTEXT_WINDOW`, default 8192), the
-oldest contiguous run of turns is evicted as a *span* and one headline is left in its
-place — turn range, count, token total, the opening of the first turn quoted, and the
-recall URL. Nothing is summarised, rewritten or deleted: the rows stay where they were,
-so eviction is reversible by construction.
+Every chat turn crossing the port is kept verbatim in SQLite, indexed by FTS5. When a session's live turns pass **80% of the window** (`HAI_CONTEXT_WINDOW`, default 8192), the oldest contiguous run of turns is evicted as a _span_ and one headline is left in its place — turn range, count, token total, the opening of the first turn quoted, and the recall URL. Nothing is summarised, rewritten or deleted: the rows stay where they were, so eviction is reversible by construction.
 
 | endpoint | answer |
 | --- | --- |
@@ -44,9 +33,7 @@ All three need the shared local token, like everything else on this port.
 
 ## The policy
 
-What may leave the window, in what order, and when the headlines themselves fold is one
-table, `policy.POLICY` — nothing off the shelf carries it, so it is kept small and explicit
-rather than configurable:
+What may leave the window, in what order, and when the headlines themselves fold is one table, `policy.POLICY` — nothing off the shelf carries it, so it is kept small and explicit rather than configurable:
 
 | row | value |
 | --- | --- |
@@ -57,180 +44,83 @@ rather than configurable:
 | evict at | live turns above 80% of the window, or a budgeted section above its share |
 | compact after | 4 loose headlines; the fifth folds them all into one compaction marker |
 
-A compaction is the marker entry `[compacted] turns a-b (n spans, m turns, t tokens)` in the
-session view, standing where the headlines stood. Everything under it is kept: the spans,
-their headlines and every turn stay in place, and a session shows one marker — the next
-compaction takes over the last one's spans, and the superseded marker stays on record. The
-view also reports `sections`, `budgets` and `over_budget` (a pinned block past its share is
-reported, never cut).
+A compaction is the marker entry `[compacted] turns a-b (n spans, m turns, t tokens)` in the session view, standing where the headlines stood. Everything under it is kept: the spans, their headlines and every turn stay in place, and a session shows one marker — the next compaction takes over the last one's spans, and the superseded marker stays on record. The view also reports `sections`, `budgets` and `over_budget` (a pinned block past its share is reported, never cut).
 
 | endpoint | answer |
 | --- | --- |
 | `GET /v1/context/compactions/{id}` | the marker with its spans and every turn under it, verbatim |
 | `POST /v1/context/compactions/{id}/restore` | puts the headlines back in the view; the marker stays, dated `restored_at` |
 
-Token counts come from the upstream's own tokenizer (`POST {upstream}/tokenize`, which
-llama-server has and ollama does not); when there is none, the count is `len/4` and the
-turn records `token_source = estimate` so an estimate is never later read as a
-measurement.
+Token counts come from the upstream's own tokenizer (`POST {upstream}/tokenize`, which llama-server has and ollama does not); when there is none, the count is `len/4` and the turn records `token_source = estimate` so an estimate is never later read as a measurement.
 
 ### Session key, and where it can diverge
 
-An OpenAI-compatible request carries no session, thread or conversation field, so the
-scroll derives one:
+An OpenAI-compatible request carries no session, thread or conversation field, so the scroll derives one:
 
 1. `X-HAI-Session` or `X-Session-Id` when the caller sends one — always preferred.
-2. Otherwise `auto-<sha256 of the first system + first user message>`, which stays stable
-   for the life of a conversation.
+2. Otherwise `auto-<sha256 of the first system + first user message>`, which stays stable for the life of a conversation.
 
-**Divergence risk.** The core truncates and consolidates its own history independently of
-this sidecar, and its request is the only thing the sidecar sees. Two consequences, both
-open until a caller sends a session id:
+**Divergence risk.** The core truncates and consolidates its own history independently of this sidecar, and its request is the only thing the sidecar sees. Two consequences, both open until a caller sends a session id:
 
-- If the core rewrites or drops its *opening* messages (a system prompt rebuilt per turn,
-  an auto-compaction that replaces the first user message), the derived key changes and
-  the conversation continues on a second scroll. Turns are never lost, but the span
-  boundaries and the 80% trigger then apply per fragment.
-- The eviction here is the scroll's own bookkeeping; it does not shrink what the core
-  sends. Until a lane consumes `sessions/{session}` for assembly, the core's truncation
-  and the scroll's eviction are two independent decisions over the same history.
+- If the core rewrites or drops its _opening_ messages (a system prompt rebuilt per turn, an auto-compaction that replaces the first user message), the derived key changes and the conversation continues on a second scroll. Turns are never lost, but the span boundaries and the 80% trigger then apply per fragment.
+- The eviction here is the scroll's own bookkeeping; it does not shrink what the core sends. Until a lane consumes `sessions/{session}` for assembly, the core's truncation and the scroll's eviction are two independent decisions over the same history.
 
 A caller that sends `X-HAI-Session` avoids both.
 
 ## TokenJuice
 
-A tool output (any turn landing in the `retrieved` section) over the floor — 2 KB by
-default, `HAI_CONTEXT_ARTIFACT_FLOOR` bytes when set — is stashed verbatim under its
-own SHA-256 and replaced by a short preview carrying a `⟦tj:<hash>⟧` marker before it
-ever reaches the scroll — the token count recorded for that turn, and the section
-budget it counts against, are the preview's, not the raw output's. The original is
-never lost, only moved out of the window. Anything at or under the floor is recorded
-untouched; stashing it would cost more than it saves.
-`hai_context.tokenjuice.squeeze` is the primitive; `record()` in `app.py` calls it for
-every retrieved-section turn on its way onto the scroll, which is the "tool-output
-pre-prune" this port is meant to do. What crosses to the upstream is still the
-caller's own request body, forwarded verbatim (the R10 benchmark section below notes
-the same gap for eviction) — pre-prune only shrinks what this port tracks and stores.
+A tool output (any turn landing in the `retrieved` section) over the floor — 2 KB by default, `HAI_CONTEXT_ARTIFACT_FLOOR` bytes when set — is stashed verbatim under its own SHA-256 and replaced by a short preview carrying a `⟦tj:<hash>⟧` marker before it ever reaches the scroll — the token count recorded for that turn, and the section budget it counts against, are the preview's, not the raw output's. The original is never lost, only moved out of the window. Anything at or under the floor is recorded untouched; stashing it would cost more than it saves. `hai_context.tokenjuice.squeeze` is the primitive; `record()` in `app.py` calls it for every retrieved-section turn on its way onto the scroll, which is the "tool-output pre-prune" this port is meant to do. What crosses to the upstream is still the caller's own request body, forwarded verbatim (the R10 benchmark section below notes the same gap for eviction) — pre-prune only shrinks what this port tracks and stores.
 
 | endpoint | answer |
 | --- | --- |
 | `GET /v1/context/juice/{hash}` | the stashed original, whole |
 | `GET /v1/context/juice/{hash}` with `Range: bytes=start-end` | that byte slice, `206` with `Content-Range` |
 
-Same content stashed twice lands on the same row — a `Range` header follows RFC 9110
-§14.1.2 (`start-end`, `start-`, `-suffix`); anything else, or past the end, is `416`.
-Needs the shared local token, like everything else on this port.
+Same content stashed twice lands on the same row — a `Range` header follows RFC 9110 §14.1.2 (`start-end`, `start-`, `-suffix`); anything else, or past the end, is `416`. Needs the shared local token, like everything else on this port.
 
 ## The token meter
 
-`TranscriptStore.tokens_spent` sums `usage.total_tokens` over recorded exchanges in a
-window, skipping rows with no parseable usage — read off disk, never estimated. hai-os
-R9's daily token budget gate reads it: an unknown spend must read as infinity, so the
-gate needs a real number or nothing at all. Nothing in hai-os calls it yet; that wiring
-is a separate decision.
+`TranscriptStore.tokens_spent` sums `usage.total_tokens` over recorded exchanges in a window, skipping rows with no parseable usage — read off disk, never estimated. hai-os R9's daily token budget gate reads it: an unknown spend must read as infinity, so the gate needs a real number or nothing at all. Nothing in hai-os calls it yet; that wiring is a separate decision.
 
 | endpoint | answer |
 | --- | --- |
 | `GET /v1/tokens/spent` | `{day, since, until, tokens_spent}` for today |
 | `GET /v1/guests/usage` | `surface` only: per guest login, `{daily_tokens, today, last_30_days}` token counts and requests |
 
-`since`/`until` bracket the owner's local calendar day, not UTC's, converted to the UTC
-bounds `started_at` is stored in — drawn proxy-side so every caller gets the same day
-regardless of its own timezone. Needs the shared local token, like everything else on
-this port.
+`since`/`until` bracket the owner's local calendar day, not UTC's, converted to the UTC bounds `started_at` is stored in — drawn proxy-side so every caller gets the same day regardless of its own timezone. Needs the shared local token, like everything else on this port.
 
 ## Artifacts, progressive tool schemas, and the compacted retry
 
-A field survey of context-management mechanisms (PRD P1) named three more, beside
-TokenJuice's own pre-prune — `hai_context.artifacts`, `hai_context.toolschemas` and
-`hai_context.retry`. All three are pure functions over a request body, tested against
-a fake upstream and a fake tool set; only the last is on the default request path.
+A field survey of context-management mechanisms (PRD P1) named three more, beside TokenJuice's own pre-prune — `hai_context.artifacts`, `hai_context.toolschemas` and `hai_context.retry`. All three are pure functions over a request body, tested against a fake upstream and a fake tool set; only the last is on the default request path.
 
-**Artifacts** (`artifacts.py`) generalise TokenJuice's stash with a configurable floor
-and a callable tool instead of an HTTP endpoint a human has to know about:
-`squeeze_tool_messages` stashes any tool-role message over a given floor the same way
-`squeeze` does, and `with_fetch_tool` adds a `fetch_artifact` function schema —
-`digest`, `start`, `end` — once something has actually been stashed, so a model that
-sees a `⟦tj:<hash>⟧` marker can ask for more of it itself.
+**Artifacts** (`artifacts.py`) generalise TokenJuice's stash with a configurable floor and a callable tool instead of an HTTP endpoint a human has to know about: `squeeze_tool_messages` stashes any tool-role message over a given floor the same way `squeeze` does, and `with_fetch_tool` adds a `fetch_artifact` function schema — `digest`, `start`, `end` — once something has actually been stashed, so a model that sees a `⟦tj:<hash>⟧` marker can ask for more of it itself.
 
-**Progressive tool schemas** (`toolschemas.py`) group `tools` into skills by name — the
-part before an MCP-style `__`, or the whole name when there is none — and compact every
-skill that is neither named in the latest user turn nor already called earlier in the
-request's own history down to a name and the first line of its description, dropping
-`parameters` entirely. A skill stays (or returns to) full schema from the turn it is
-actually used, for the rest of the conversation. `compact_tools` runs on every chat
-request that carries `tools`; a request without one is untouched.
+**Progressive tool schemas** (`toolschemas.py`) group `tools` into skills by name — the part before an MCP-style `__`, or the whole name when there is none — and compact every skill that is neither named in the latest user turn nor already called earlier in the request's own history down to a name and the first line of its description, dropping `parameters` entirely. A skill stays (or returns to) full schema from the turn it is actually used, for the rest of the conversation. `compact_tools` runs on every chat request that carries `tools`; a request without one is untouched.
 
-Compaction begins at a request's *second* call. A model that has been handed a name
-with no `parameters` cannot call that tool correctly, and nothing re-sends the schema
-afterwards, so stripping a request that has landed no tool call of its own buys a blind
-call rather than a saving: measured on 2026-09-18, the request that produced
-`read_file {"path": "greet.py"}` straight at llama-server produced `read_file {}`
-through the proxy. A request whose history carries no `tool_calls` therefore crosses
-whole, and the saving starts from the turn after. The compacted retry below passes
-`force=True` to compact one anyway, because there the alternative is no answer at all.
+Compaction begins at a request's _second_ call. A model that has been handed a name with no `parameters` cannot call that tool correctly, and nothing re-sends the schema afterwards, so stripping a request that has landed no tool call of its own buys a blind call rather than a saving: measured on 2026-09-18, the request that produced `read_file {"path": "greet.py"}` straight at llama-server produced `read_file {}` through the proxy. A request whose history carries no `tool_calls` therefore crosses whole, and the saving starts from the turn after. The compacted retry below passes `force=True` to compact one anyway, because there the alternative is no answer at all.
 
-**The compacted retry** (`retry.py`) is what a context-length rejection from the
-upstream gets: `is_context_length_error` reads the status and body for the wording
-real servers use (llama.cpp, vLLM, OpenAI-compatible), and on a match `compact_body`
-applies both mechanisms at once and at their most aggressive — every tool message
-squeezed regardless of size, every tool schema stripped regardless of relevance — for
-one retry. A retry that gets through answers as if it had the first time. One that
-does not gets a `422` naming exactly what did not fit — `policy.Policy.breakdown()`,
-the same per-section accounting the R10 benchmark prints to a terminal, as JSON —
-instead of the upstream's own error text.
+**The compacted retry** (`retry.py`) is what a context-length rejection from the upstream gets: `is_context_length_error` reads the status and body for the wording real servers use (llama.cpp, vLLM, OpenAI-compatible), and on a match `compact_body` applies both mechanisms at once and at their most aggressive — every tool message squeezed regardless of size, every tool schema stripped regardless of relevance — for one retry. A retry that gets through answers as if it had the first time. One that does not gets a `422` naming exactly what did not fit — `policy.Policy.breakdown()`, the same per-section accounting the R10 benchmark prints to a terminal, as JSON — instead of the upstream's own error text.
 
 ## llama.cpp KV-slot control
 
-A compaction folds loose headlines into one marker; undoing it (`POST
-.../restore`) should not cost the upstream a full prompt replay. Around both —
-the proxy's own compaction and its restore — `hai_context.slots.SlotClient`
-calls llama-server's `POST /slots/{id}?action=save|restore`. There is nothing on
-the OpenAI-compatible wire that says which slot served a session, so the mapping
-(`slot_id_for`) is a hash of the session key — correct only when the server runs
-a single slot (`-np 1`, `HAI_CONTEXT_SLOT_PARALLEL` default `1`), which is HAI
-OS's one-owner, one-active-session premise. A slot call failure never blocks the
-request it rides on: the KV cache is a speed optimization, the scroll's SQLite
-rows are the source of truth. Run llama-server with `--slots --slot-save-path
+A compaction folds loose headlines into one marker; undoing it (`POST .../restore`) should not cost the upstream a full prompt replay. Around both — the proxy's own compaction and its restore — `hai_context.slots.SlotClient` calls llama-server's `POST /slots/{id}?action=save|restore`. There is nothing on the OpenAI-compatible wire that says which slot served a session, so the mapping (`slot_id_for`) is a hash of the session key — correct only when the server runs a single slot (`-np 1`, `HAI_CONTEXT_SLOT_PARALLEL` default `1`), which is HAI OS's one-owner, one-active-session premise. A slot call failure never blocks the request it rides on: the KV cache is a speed optimization, the scroll's SQLite rows are the source of truth. Run llama-server with `--slots --slot-save-path
 <dir>` for this to do anything.
 
 ## R10 benchmark
 
-PRD R10 — "the benchmark that fails when the context layer does not fit an 8k
-local model" (Blueprint slot 12). `scripts/r10_benchmark.py` starts a real
-llama-server (CPU, the Qwen3-0.6B test GGUF), drives a scripted session through
-the real proxy, and reads back `scroll.section_tokens` — identity, pinned task,
-retrieved tool schemas, working-set history — tokenised by the upstream's own
-`/tokenize`, never the chars/4 estimate. It asserts a golden session fits the
-window, and that a deliberately oversized pinned block is caught and reported
-with the same per-section breakdown — proving the loud-failure path is not dead
-code. Not a pytest test: a sandboxed test's own network namespace cannot reach a
-server started outside its call, so this is a standalone script that starts the
-server itself and drives it in one process.
+PRD R10 — "the benchmark that fails when the context layer does not fit an 8k local model" (Blueprint slot 12). `scripts/r10_benchmark.py` starts a real llama-server (CPU, the Qwen3-0.6B test GGUF), drives a scripted session through the real proxy, and reads back `scroll.section_tokens` — identity, pinned task, retrieved tool schemas, working-set history — tokenised by the upstream's own `/tokenize`, never the chars/4 estimate. It asserts a golden session fits the window, and that a deliberately oversized pinned block is caught and reported with the same per-section breakdown — proving the loud-failure path is not dead code. Not a pytest test: a sandboxed test's own network namespace cannot reach a server started outside its call, so this is a standalone script that starts the server itself and drives it in one process.
 
 ```
 python3 scripts/r10_benchmark.py
 ```
 
-Known gap the benchmark documents rather than hides: the proxy does not yet trim
-what actually crosses to the upstream on eviction (README, "the scroll's own
-bookkeeping"), so this checks the assembled and tracked context against the
-window, not the raw forwarded prompt — the server is given real headroom
-(`LLAMA_CTX_SIZE`, default 16384) so the scripted requests always complete.
+Known gap the benchmark documents rather than hides: the proxy does not yet trim what actually crosses to the upstream on eviction (README, "the scroll's own bookkeeping"), so this checks the assembled and tracked context against the window, not the raw forwarded prompt — the server is given real headroom (`LLAMA_CTX_SIZE`, default 16384) so the scripted requests always complete.
 
 ## The cloud escalation lane
 
-Spec 5 Stage 4's `escalate` verdict has two lanes; this port is the first one's
-transport. R4 decides that a task is beyond the local model, and says so on the
-request — `X-HAI-Escalate: <purpose>`, with `X-HAI-Escalate-Reason` and
-`X-HAI-Task`. Nothing else triggers a cloud call: no header, no egress. This port
-never decides to escalate (RULES, "one escalation contract").
+Spec 5 Stage 4's `escalate` verdict has two lanes; this port is the first one's transport. R4 decides that a task is beyond the local model, and says so on the request — `X-HAI-Escalate: <purpose>`, with `X-HAI-Escalate-Reason` and `X-HAI-Task`. Nothing else triggers a cloud call: no header, no egress. This port never decides to escalate (RULES, "one escalation contract").
 
-**The model is ours, and known before the request leaves.** OpenRouter is transport;
-the model comes from a small pinned table in `cloud.py`, one row per purpose, so the
-destination can be named in advance and B8's egress descriptor can carry it. The
-caller's own `model` field is ignored. An unknown purpose is a `400` — a call whose
-destination we cannot name does not leave.
+**The model is ours, and known before the request leaves.** OpenRouter is transport; the model comes from a small pinned table in `cloud.py`, one row per purpose, so the destination can be named in advance and B8's egress descriptor can carry it. The caller's own `model` field is ignored. An unknown purpose is a `400` — a call whose destination we cannot name does not leave.
 
 | purpose | pinned model | override |
 | --- | --- | --- |
@@ -242,50 +132,19 @@ destination we cannot name does not leave.
 | `wrap` | `google/gemma-4-31b-it` | `HAI_CLOUD_MODEL_WRAP` |
 | `auto` | `openrouter/auto` | opt-in only: `HAI_CLOUD_ALLOW_AUTO=1` |
 
-The gateway may escalate for any purpose. Any other principal may escalate only for
-the purposes `PRINCIPAL_PURPOSES` in `cloud.py` names: today the scheduler, for `wrap`,
-which is how HAI OS's hourly anneal wrap gets compressed, and research, for `reason`
-and `cheap`, which its source critic and skill drafts use (hai-os D.83).
+The gateway may escalate for any purpose. Any other principal may escalate only for the purposes `PRINCIPAL_PURPOSES` in `cloud.py` names: today the scheduler, for `wrap`, which is how HAI OS's hourly anneal wrap gets compressed, and research, for `reason` and `cheap`, which its source critic and skill drafts use (hai-os D.83).
 
-Interim picks favoring cost over the prior top-tier pins (the owner 2026-09-05): these
-OpenRouter slugs and prices are unverified against the live API (no network reaches
-OpenRouter from this sandboxed process) and are corrected at the first real call — via
-the env override above — which is the owner's to make. `auto` picks its model after the
-request has left, so nothing in the table can name that destination in advance; it is
-priced at the table's ceiling and the upstream's own reported cost overrides that in the
-ledger.
+Interim picks favoring cost over the prior top-tier pins (the owner 2026-09-05): these OpenRouter slugs and prices are unverified against the live API (no network reaches OpenRouter from this sandboxed process) and are corrected at the first real call — via the env override above — which is the owner's to make. `auto` picks its model after the request has left, so nothing in the table can name that destination in advance; it is priced at the table's ceiling and the upstream's own reported cost overrides that in the ledger.
 
-The table is fed by the Router's skill→model binding where one exists; until then
-these are the defaults. LiteLLM Router is deliberately absent: it earns its place
-when multi-provider cooldown is a real problem, and one provider is not that
-(decision 2026-09-01).
+The table is fed by the Router's skill→model binding where one exists; until then these are the defaults. LiteLLM Router is deliberately absent: it earns its place when multi-provider cooldown is a real problem, and one provider is not that (decision 2026-09-01).
 
-**Every cloud call is a logged exception.** One R8 ledger row per attempt — sent,
-refused or failed — with model, purpose, reason, prompt and completion tokens, cost,
-and where the cost number came from (`upstream` when OpenRouter reported it, else the
-price table, in the `token_source` idiom used elsewhere here).
+**Every cloud call is a logged exception.** One R8 ledger row per attempt — sent, refused or failed — with model, purpose, reason, prompt and completion tokens, cost, and where the cost number came from (`upstream` when OpenRouter reported it, else the price table, in the `token_source` idiom used elsewhere here).
 
-**The egress fence, in the two halves Spec 4 rule 2 puts it in.** Provenance is
-enforced *at retrieval*: the cloud-bound prompt is assembled from
-`ScrollStore.retrieve(session, exclude_provenance=…)`, which excludes `texting:*` and
-`vault:*` turns and has **no default** for that argument — an unfiltered
-cloud-bound retrieval raises rather than sending the texts. A message tags itself with
-a `provenance` field; anything silent is the owner's own words. Secrets and PII are
-then caught by a regex pass at the exit (`egress.PATTERNS`): the backstop a
-string-and-destination check can actually do, never a substitute for the provenance
-rule. What crosses to OpenRouter is that assembled, filtered, redacted body — not the
-caller's own, which stays verbatim on the scroll.
+**The egress fence, in the two halves Spec 4 rule 2 puts it in.** Provenance is enforced _at retrieval_: the cloud-bound prompt is assembled from `ScrollStore.retrieve(session, exclude_provenance=…)`, which excludes `texting:*` and `vault:*` turns and has **no default** for that argument — an unfiltered cloud-bound retrieval raises rather than sending the texts. A message tags itself with a `provenance` field; anything silent is the owner's own words. Secrets and PII are then caught by a regex pass at the exit (`egress.PATTERNS`): the backstop a string-and-destination check can actually do, never a substitute for the provenance rule. What crosses to OpenRouter is that assembled, filtered, redacted body — not the caller's own, which stays verbatim on the scroll.
 
-**Budget caps are hard stops, checked before the call is built.** Per day and per task,
-against the ledger's own rows, priced from the pinned table plus a reserved answer
-length. Over either cap is a `402` and a `blocked` ledger row; nothing leaves.
+**Budget caps are hard stops, checked before the call is built.** Per day and per task, against the ledger's own rows, priced from the pinned table plus a reserved answer length. Over either cap is a `402` and a `blocked` ledger row; nothing leaves.
 
-**The key is never on disk here.** Read at proxy start from systemd-creds
-(`$CREDENTIALS_DIRECTORY/openrouter`, i.e. `LoadCredential=openrouter:…`) or
-`OPENROUTER_API_KEY`, held only in this process, kept out of every dataclass repr, and
-recorded as `<redacted>` in the transcript. No agent process sees it: agents talk to
-this port with the shared local token, and the cloud key stops here like the local one
-does. Unconfigured is the normal state — an escalation then fails loudly with `503`.
+**The key is never on disk here.** Read at proxy start from systemd-creds (`$CREDENTIALS_DIRECTORY/openrouter`, i.e. `LoadCredential=openrouter:…`) or `OPENROUTER_API_KEY`, held only in this process, kept out of every dataclass repr, and recorded as `<redacted>` in the transcript. No agent process sees it: agents talk to this port with the shared local token, and the cloud key stops here like the local one does. Unconfigured is the normal state — an escalation then fails loudly with `503`.
 
 ```
 HAI_CLOUD_ALLOW_AUTO=  \
@@ -299,15 +158,11 @@ HAI_CLOUD_DAY_USD=2.00 HAI_CLOUD_TASK_USD=0.50 \
 | `GET /v1/cloud/ledger` | R8's cockpit row: the calls, the caps, today's spend, the pinned table |
 | `GET /v1/cloud/egress` | the egress descriptors as they happen (SSE), for a cockpit watching live |
 
-The lane is non-streaming on purpose: the ledger entry is part of the contract and
-`usage` only arrives with the completed answer. An escalation is a rare exception, not
-the hot path.
+The lane is non-streaming on purpose: the ledger entry is part of the contract and `usage` only arrives with the completed answer. An escalation is a rare exception, not the hot path.
 
 ## Nothing leaves unannounced
 
-Every request bound for a non-local upstream is described **before** it is sent. The
-descriptor is five fields — assembled after the provenance filter and the redaction pass,
-so it describes the body that actually goes on the wire:
+Every request bound for a non-local upstream is described **before** it is sent. The descriptor is five fields — assembled after the provenance filter and the redaction pass, so it describes the body that actually goes on the wire:
 
 | field | value |
 | --- | --- |
@@ -318,23 +173,13 @@ so it describes the body that actually goes on the wire:
 | `reason` | what R4 gave on `X-HAI-Escalate-Reason` |
 | `risk` | `low` for system scaffolding only, `medium` for the owner's conversation, `high` for tool output or foreign provenance — **one level higher on an `auto` route** |
 
-It is written to the R8 ledger's `egress_events` table before the request is built, and
-published on `GET /v1/cloud/egress` (SSE) so the cockpit shows what is leaving while it
-leaves. The ledger row is the record; the stream is best-effort and a subscriber that stops
-reading drops events rather than holding up the call.
+It is written to the R8 ledger's `egress_events` table before the request is built, and published on `GET /v1/cloud/egress` (SSE) so the cockpit shows what is leaving while it leaves. The ledger row is the record; the stream is best-effort and a subscriber that stops reading drops events rather than holding up the call.
 
-**The promise is checked against the answer.** When the response comes back, the model it
-reports is written to the same row and compared with the one announced: `match`, `mismatch`,
-or `unreported` when the upstream named none (or never answered). A row still `pending` is a
-request that left and never resolved. `auto` is exactly the case where a mismatch is
-expected, which is why the descriptor says so before sending.
+**The promise is checked against the answer.** When the response comes back, the model it reports is written to the same row and compared with the one announced: `match`, `mismatch`, or `unreported` when the upstream named none (or never answered). A row still `pending` is a request that left and never resolved. `auto` is exactly the case where a mismatch is expected, which is why the descriptor says so before sending.
 
 ## Privacy mode
 
-`HAI_CONTEXT_LOCAL_ONLY=1` refuses to **construct** a non-local upstream — not to call one.
-`CloudUpstream.__init__` and `create_app` raise `LocalOnlyError` at boot, naming the upstream
-and the config line that enables it, so a private box fails at start rather than at the first
-escalation:
+`HAI_CONTEXT_LOCAL_ONLY=1` refuses to **construct** a non-local upstream — not to call one. `CloudUpstream.__init__` and `create_app` raise `LocalOnlyError` at boot, naming the upstream and the config line that enables it, so a private box fails at start rather than at the first escalation:
 
 ```
 privacy mode (HAI_CONTEXT_LOCAL_ONLY=1) refuses to construct the non-local upstream
@@ -343,169 +188,58 @@ OPENROUTER_API_KEY. Remove that line, unset HAI_CONTEXT_LOCAL_ONLY, or name the 
 HAI_CONTEXT_LOCAL_ONLY_EXEMPT (exemptions now: none).
 ```
 
-Both upstreams are covered: the escalation lane, and `HAI_CONTEXT_UPSTREAM` when it points
-anywhere but loopback (a LAN address is somebody else's machine and counts as egress).
-`HAI_CONTEXT_LOCAL_ONLY_EXEMPT` is a comma-separated list of service hostnames, **empty by
-default** — a service leaves the box only because it was named.
+Both upstreams are covered: the escalation lane, and `HAI_CONTEXT_UPSTREAM` when it points anywhere but loopback (a LAN address is somebody else's machine and counts as egress). `HAI_CONTEXT_LOCAL_ONLY_EXEMPT` is a comma-separated list of service hostnames, **empty by default** — a service leaves the box only because it was named.
 
-The exceptions are the owner's own machines (next two sections): an inference box on a
-point-to-point USB link, and his other boxes on the tailnet. Both count as local and privacy
-mode lets them through.
+The exceptions are the owner's own machines (next two sections): an inference box on a point-to-point USB link, and his other boxes on the tailnet. Both count as local and privacy mode lets them through.
 
 ## The owner's own box (the box lane)
 
-A second machine of the owner's that runs models, today a Tiiny AI Pocket Lab, plugged into
-this one by USB-C, sits beside the local llama-server rather than replacing it: both can hold
-a model at once. `src/hai_context/boxes.py`, decision D.105 in hai-os.
+A second machine of the owner's that runs models, today a Tiiny AI Pocket Lab, plugged into this one by USB-C, sits beside the local llama-server rather than replacing it: both can hold a model at once. `src/hai_context/boxes.py`, decision D.105 in hai-os.
 
-- `~/.config/hai/boxes.json` (`HAI_BOXES_FILE`) names each box:
-  `{"boxes": {"tiiny": {"url": "http://172.16.7.177", "host": ""}}}`. The URL must be plain
-  HTTP to an IPv4 address in 172.16.0.0/12, the range the USB link takes; anything else, a
-  LAN address included, is skipped, since the box's HTTP carries prompts and its key in
-  clear. `host` is an optional `Host` header for a box whose gateway routes on one.
-- Its key is `~/.config/hai/credentials/box-<name>` (`HAI_BOX_KEY_DIR`), read per call and
-  sent to that box only.
-- A chat naming `box/<name>/<model>` goes to the box under that model's own id, stored like
-  any exchange, with no redaction, egress row or cap. Owner requests to a box hold a `Gate`
-  of the box's own, so a guest on the door waits for the owner there as on this card.
-- `GET /v1/models?shared=only` lists each box's installed chat models as `box/<name>/<id>`
-  with `hai_box: {box, available, loaded}`, or one greyed entry with the reason (no key,
-  locked, unplugged).
-- `POST /v1/boxes/<name>/load {"model": id}` (the `surface` principal only) stops the other
-  chat models running there, starts the one asked, and returns once a one-token answer
-  proves it runs, or 504 when it never does (a model the box has no room for).
-- The guest door lends a box's loaded models when `sharing.json` `boxes` names it, under
-  the name's last path part (`Qwen/Qwen3-8B` reads `Qwen3-8B`). The graphics-card watch
-  never holds a box model back.
+- `~/.config/hai/boxes.json` (`HAI_BOXES_FILE`) names each box: `{"boxes": {"tiiny": {"url": "http://172.16.7.177", "host": ""}}}`. The URL must be plain HTTP to an IPv4 address in 172.16.0.0/12, the range the USB link takes; anything else, a LAN address included, is skipped, since the box's HTTP carries prompts and its key in clear. `host` is an optional `Host` header for a box whose gateway routes on one.
+- Its key is `~/.config/hai/credentials/box-<name>` (`HAI_BOX_KEY_DIR`), read per call and sent to that box only.
+- A chat naming `box/<name>/<model>` goes to the box under that model's own id, stored like any exchange, with no redaction, egress row or cap. Owner requests to a box hold a `Gate` of the box's own, so a guest on the door waits for the owner there as on this card.
+- `GET /v1/models?shared=only` lists each box's installed chat models as `box/<name>/<id>` with `hai_box: {box, available, loaded}`, or one greyed entry with the reason (no key, locked, unplugged).
+- `POST /v1/boxes/<name>/load {"model": id}` (the `surface` principal only) stops the other chat models running there, starts the one asked, and returns once a one-token answer proves it runs, or 504 when it never does (a model the box has no room for).
+- The guest door lends a box's loaded models when `sharing.json` `boxes` names it, under the name's last path part (`Qwen/Qwen3-8B` reads `Qwen3-8B`). The graphics-card watch never holds a box model back.
 
-The box's HTTP contract was read from third-party clients' source, not from the vendor;
-`machine/scripts/tiiny_probe.py` in hai-os settles it against a real unit.
+The box's HTTP contract was read from third-party clients' source, not from the vendor; `machine/scripts/tiiny_probe.py` in hai-os settles it against a real unit.
 
 ## The owner's other boxes (the own lane)
 
-Every box of the owner's uses every other one's local models: its card's model and any box
-plugged into it. `src/hai_context/own.py`, D.105 amended 2026-11-02. Nothing is configured:
-who the owner is comes from `tailscale status --json`, the user that owns this node.
+Every box of the owner's uses every other one's local models: its card's model and any box plugged into it. `src/hai_context/own.py`, D.105 amended 2026-11-02. Nothing is configured: who the owner is comes from `tailscale status --json`, the user that owns this node.
 
-- On the box that serves, the guest door answers a request whose `Tailscale-User-Login` is
-  that user's as the owner (`OwnerDoor`), sharing on or off: `GET /v1/models` (`local`, this
-  card's model, plus every `box/<name>/<model>`), `POST /v1/chat/completions` (no cap, no
-  count, holding guests back as any owner request does) and `POST /v1/load` (a box model).
-- On the box that uses, every online, untagged node the same user owns is a remote named by
-  its first DNS label, at `https://<node>:<HAI_GUEST_PORT>` (`OwnLane`). Its models are
-  listed as `shared/<node>/<model>` with `hai_shared: {remote, own: true, available,
-  loaded}`; a node whose door does not answer (a phone) is left out. A chat on one is stored
-  like any exchange, with no redaction, egress row or cap, and nothing that authenticates
-  this box crosses. A `remotes.json` entry of the same name is shadowed.
-- `POST /v1/remotes/<node>/load {"model": "box/<name>/<id>"}` (the `surface` principal
-  only) starts that model on the node's box.
+- On the box that serves, the guest door answers a request whose `Tailscale-User-Login` is that user's as the owner (`OwnerDoor`), sharing on or off: `GET /v1/models` (`local`, this card's model, plus every `box/<name>/<model>`), `POST /v1/chat/completions` (no cap, no count, holding guests back as any owner request does) and `POST /v1/load` (a box model).
+- On the box that uses, every online, untagged node the same user owns is a remote named by its first DNS label, at `https://<node>:<HAI_GUEST_PORT>` (`OwnLane`). Its models are listed as `shared/<node>/<model>` with `hai_shared: {remote, own: true, available, loaded}`; a node whose door does not answer (a phone) is left out. A chat on one is stored like any exchange, with no redaction, egress row or cap, and nothing that authenticates this box crosses. A `remotes.json` entry of the same name is shadowed.
+- `POST /v1/remotes/<node>/load {"model": "box/<name>/<id>"}` (the `surface` principal only) starts that model on the node's box.
 
 ## Anneal-memory as a MemoryRegistry backend
 
-`src/hai_context/memory/` registers anneal-memory in OpenJarvis's `MemoryRegistry`, reached
-over MCP, under its own key `"anneal"` — **never** as `tools.storage.default_backend`. That
-registry's `MemoryBackend` ABC is a document-chunk store/retrieve; anneal is not a chunk
-store, so making it the default would push `jarvis memory index` chunks into episodes and
-compress vault text into identity on every wrap. `examples/memory.toml` is the shipped
-config: it also turns off OpenJarvis's own `FactStore` (`[memory] enabled = false`) and
-`context_from_memory`, so the only memory always loaded into a prompt is anneal's continuity
-file — sent once per session as this proxy's pinned `identity` section (`policy.py`,
-`POLICY.pinned`) — with everything else pulled on demand through the `record` / `recall`
-tools this backend wraps.
+`src/hai_context/memory/` registers anneal-memory in OpenJarvis's `MemoryRegistry`, reached over MCP, under its own key `"anneal"` — **never** as `tools.storage.default_backend`. That registry's `MemoryBackend` ABC is a document-chunk store/retrieve; anneal is not a chunk store, so making it the default would push `jarvis memory index` chunks into episodes and compress vault text into identity on every wrap. `examples/memory.toml` is the shipped config: it also turns off OpenJarvis's own `FactStore` (`[memory] enabled = false`) and `context_from_memory`, so the only memory always loaded into a prompt is anneal's continuity file — sent once per session as this proxy's pinned `identity` section (`policy.py`, `POLICY.pinned`) — with everything else pulled on demand through the `record` / `recall` tools this backend wraps.
 
-Which store it opens is `HAI_ANNEAL_MCP_COMMAND`, and that variable has no default: anneal
-keeps one store per `--db`, and left to itself it opens the one the owner's own editor
-usually has a server holding. Two servers on one SQLite file unlink each other's write-ahead
-log and both keep reporting success, so a deployment that has not named its store gets no
-anneal tier and a startup warning saying so. HAI OS names
-`~/.local/state/hai/anneal/memory.db` on `hai-gateway.service`.
+Which store it opens is `HAI_ANNEAL_MCP_COMMAND`, and that variable has no default: anneal keeps one store per `--db`, and left to itself it opens the one the owner's own editor usually has a server holding. Two servers on one SQLite file unlink each other's write-ahead log and both keep reporting success, so a deployment that has not named its store gets no anneal tier and a startup warning saying so. HAI OS names `~/.local/state/hai/anneal/memory.db` on `hai-gateway.service`.
 
-Every episode this backend writes is tagged with the source convention `openjarvis:<operator>`
-(`anneal_backend.tag_source`) unless the caller already gave it a namespaced one, so anneal's
-own wrap never mistakes machine-originated writes for something a human said or decided.
+Every episode this backend writes is tagged with the source convention `openjarvis:<operator>` (`anneal_backend.tag_source`) unless the caller already gave it a namespaced one, so anneal's own wrap never mistakes machine-originated writes for something a human said or decided.
 
-Two modules, split for safety: `anneal_backend.py` is inert on import (all OpenJarvis imports
-are deferred into function bodies) and holds the logic; `plugin.py` is the thin shim that
-`[plugins] modules` should actually name — importing *it* is what launches anneal's MCP
-server and registers it. Tests exercise `anneal_backend.py` against a fake anneal MCP server
-(`tests/support/fake_mcp.py`, a real stdio JSON-RPC subprocess) and a fake `MemoryRegistry`
-(`tests/support/fake_openjarvis.py`); the owner's anneal store is never touched, started, or
-read. One test does drive the real `anneal-memory` binary against a store in `tmp_path`, and
-it is why the rest can be trusted — the fake had been answering a `retrieve_relevant` tool
-anneal does not have, and accepting a `record` without the `episode_type` it requires, so
-every test passed while the backend could not write a single episode (found 2026-09-08).
+Two modules, split for safety: `anneal_backend.py` is inert on import (all OpenJarvis imports are deferred into function bodies) and holds the logic; `plugin.py` is the thin shim that `[plugins] modules` should actually name — importing _it_ is what launches anneal's MCP server and registers it. Tests exercise `anneal_backend.py` against a fake anneal MCP server (`tests/support/fake_mcp.py`, a real stdio JSON-RPC subprocess) and a fake `MemoryRegistry` (`tests/support/fake_openjarvis.py`); the owner's anneal store is never touched, started, or read. One test does drive the real `anneal-memory` binary against a store in `tmp_path`, and it is why the rest can be trusted — the fake had been answering a `retrieve_relevant` tool anneal does not have, and accepting a `record` without the `episode_type` it requires, so every test passed while the backend could not write a single episode (found 2026-09-08).
 
 ## Memoryfield, and `hai-memory`
 
-`memory/memoryfield.py` is the tier of agent-written pages: Markdown with frontmatter under
-`$HAI_MEMORYFIELD_ROOT/pages`, a disposable vector index (`index.sqlite3`), and staged JSON
-for every refused `external_untrusted` write. No root set, no tier.
+`memory/memoryfield.py` is the tier of agent-written pages: Markdown with frontmatter under `$HAI_MEMORYFIELD_ROOT/pages`, a disposable vector index (`index.sqlite3`), and staged JSON for every refused `external_untrusted` write. No root set, no tier.
 
-**The embedder is llama.cpp by default (D.42).** `llamacpp_embedder()` posts to a second
-`llama-server` instance — `--embeddings`, its own GGUF, `http://127.0.0.1:18706` — installed
-by `machine/install/model-backend.sh` and run by `machine/boot/units/hai-llama-embed.service`,
-so a fresh box needs no model runtime beyond the llama.cpp the composition already ships for
-chat. `ollama_embedder()` is still there for a box that runs Ollama for other reasons:
-`HAI_MEMORYFIELD_EMBED_BACKEND=ollama` picks it, `HAI_MEMORYFIELD_EMBED_MODEL` names the model
-and `HAI_LLAMACPP_EMBED_URL`/`HAI_OLLAMA_URL` move the endpoint. Two embedders put the same
-page at different coordinates, so the index records which one built it (`meta.embedder`, e.g.
-`llamacpp:nomic-embed-text`) and a mismatch re-embeds every page through the same self-healing
-path a stale index takes. The model's window (2048 tokens) is smaller than `PAGE_SOFT_CAP`, which is only a warning, so
-the index truncates what it sends to `EMBED_CHAR_BUDGET` (6000 bytes) — the page on disk keeps
-every byte. Without that a too-long page is written and then fails to index, and fails again at
-every later open, because the catch-up retries exactly the pages the index is missing.
+**The embedder is llama.cpp by default (D.42).** `llamacpp_embedder()` posts to a second `llama-server` instance — `--embeddings`, its own GGUF, `http://127.0.0.1:18706` — installed by `machine/install/model-backend.sh` and run by `machine/boot/units/hai-llama-embed.service`, so a fresh box needs no model runtime beyond the llama.cpp the composition already ships for chat. `ollama_embedder()` is still there for a box that runs Ollama for other reasons: `HAI_MEMORYFIELD_EMBED_BACKEND=ollama` picks it, `HAI_MEMORYFIELD_EMBED_MODEL` names the model and `HAI_LLAMACPP_EMBED_URL`/`HAI_OLLAMA_URL` move the endpoint. Two embedders put the same page at different coordinates, so the index records which one built it (`meta.embedder`, e.g. `llamacpp:nomic-embed-text`) and a mismatch re-embeds every page through the same self-healing path a stale index takes. The model's window (2048 tokens) is smaller than `PAGE_SOFT_CAP`, which is only a warning, so the index truncates what it sends to `EMBED_CHAR_BUDGET` (6000 bytes) — the page on disk keeps every byte. Without that a too-long page is written and then fails to index, and fails again at every later open, because the catch-up retries exactly the pages the index is missing.
 
-**A page reaches a prompt only above a relevance floor.** The backend's `retrieve`, the
-path that feeds an engine turn's context, drops every page whose cosine to the question is
-under `MIN_SCORE` (0.60; `HAI_MEMORYFIELD_MIN_SCORE` overrides it). Without the floor, the
-nearest page was injected however far away it was. The value was measured on
-nomic-embed-text-v1.5: unrelated questions topped out at 0.524, on-topic ones started at
-0.680. A different embedder needs it measured again. `memory_search` applies no floor,
-because the agent calling it sees each score.
+**A page reaches a prompt only above a relevance floor.** The backend's `retrieve`, the path that feeds an engine turn's context, drops every page whose cosine to the question is under `MIN_SCORE` (0.60; `HAI_MEMORYFIELD_MIN_SCORE` overrides it). Without the floor, the nearest page was injected however far away it was. The value was measured on nomic-embed-text-v1.5: unrelated questions topped out at 0.524, on-topic ones started at 0.680. A different embedder needs it measured again. `memory_search` applies no floor, because the agent calling it sees each score.
 
-With no embedder answering, `memory_read` still works — pages are
-plain files — and `memory_search`/`memory_write` report
-`memoryfield unavailable: no embedder answered at <url>` rather than a traceback.
+With no embedder answering, `memory_read` still works — pages are plain files — and `memory_search`/`memory_write` report `memoryfield unavailable: no embedder answered at <url>` rather than a traceback.
 
-**Pages sync across boxes; the index does not (D.35).** `HAI_MEMORYFIELD_ROOT` and the index
-location are separate settings, because they travel differently: pages are small, named-once
-Markdown files — a page's id is a hash of its own body, so two boxes writing different pages
-never collide — which is exactly the shape `.hai-shared/` and `~/.claude/projects` already sync
-conflict-free. The index is a live SQLite file, and Syncthing cannot carry one of those without
-losing whatever sits in its `-wal`. `MemoryField.index_root` (env: `HAI_MEMORYFIELD_INDEX_ROOT`)
-names where `index.sqlite3` lives; unset, it needs no configuration and defaults to
-`memoryfield.DEFAULT_INDEX_ROOT` (`~/.local/state/hai/memoryfield`), per box. This composition's
-own deployment sets `HAI_MEMORYFIELD_ROOT` to `.hai-shared/memoryfield` in the repo (synced) and
-leaves the index setting at its default (not synced).
+**Pages sync across boxes; the index does not (D.35).** `HAI_MEMORYFIELD_ROOT` and the index location are separate settings, because they travel differently: pages are small, named-once Markdown files — a page's id is a hash of its own body, so two boxes writing different pages never collide — which is exactly the shape `.hai-shared/` and `~/.claude/projects` already sync conflict-free. The index is a live SQLite file, and Syncthing cannot carry one of those without losing whatever sits in its `-wal`. `MemoryField.index_root` (env: `HAI_MEMORYFIELD_INDEX_ROOT`) names where `index.sqlite3` lives; unset, it needs no configuration and defaults to `memoryfield.DEFAULT_INDEX_ROOT` (`~/.local/state/hai/memoryfield`), per box. This composition's own deployment sets `HAI_MEMORYFIELD_ROOT` to `.hai-shared/memoryfield` in the repo (synced) and leaves the index setting at its default (not synced).
 
-**Every page carries `host:`** in its frontmatter — `os.uname().nodename`, set by `write()` for
-every page unless a caller's `metadata` already names one (how the migration backfill set it on
-pages written before this field existed). Once pages are shared, a page seeded from local repos
-or installed tools otherwise reads as if it describes whichever box happens to be reading it.
-Every page also carries `author:`, the user who wrote it, because `host` names a machine and
-the shared repository below holds pages from several people.
+**Every page carries `host:`** in its frontmatter — `os.uname().nodename`, set by `write()` for every page unless a caller's `metadata` already names one (how the migration backfill set it on pages written before this field existed). Once pages are shared, a page seeded from local repos or installed tools otherwise reads as if it describes whichever box happens to be reading it. Every page also carries `author:`, the user who wrote it, because `host` names a machine and the shared repository below holds pages from several people.
 
-**Learned pages cross instances through git (D.52).** A learned page is one without
-`generated_by:`: something measured, or a seam that turned out different from its docs.
-`MemoryField.shared_root` (env: `HAI_MEMORYFIELD_SHARED_ROOT`, default
-`memoryfield.DEFAULT_SHARED_ROOT`, `~/Documents/GitHub/hai-os/hai-memoryfield`) names a git
-checkout of the `hai-memoryfield` repository on Forgejo. With it set, a learned page is written to
-`<shared_root>/pages/`, and `write()`/`delete()` commit that one file, `pull --rebase`, and push.
-The rebase runs here rather than in `machine/sync/git_sync.py`, which never rebases, because
-several instances commit on `main` at once. Every commit adds or removes its own file, so
-replaying one instance's commits on top of another's cannot conflict. Generated pages describe
-one box (D.41) and stay under `HAI_MEMORYFIELD_ROOT`. The field reads, searches and heals both
-directories as one. If the checkout is not cloned yet, or a commit or push fails, the page stays
-on disk: the failure is logged, and the next write publishes whatever was left behind. Anyone
-who can push to the repository is trusted: their pages are read like the owner's.
+**Learned pages cross instances through git (D.52).** A learned page is one without `generated_by:`: something measured, or a seam that turned out different from its docs. `MemoryField.shared_root` (env: `HAI_MEMORYFIELD_SHARED_ROOT`, default `memoryfield.DEFAULT_SHARED_ROOT`, `~/Documents/GitHub/hai-os/hai-memoryfield`) names a git checkout of the `hai-memoryfield` repository on Forgejo. With it set, a learned page is written to `<shared_root>/pages/`, and `write()`/`delete()` commit that one file, `pull --rebase`, and push. The rebase runs here rather than in `machine/sync/git_sync.py`, which never rebases, because several instances commit on `main` at once. Every commit adds or removes its own file, so replaying one instance's commits on top of another's cannot conflict. Generated pages describe one box (D.41) and stay under `HAI_MEMORYFIELD_ROOT`. The field reads, searches and heals both directories as one. If the checkout is not cloned yet, or a commit or push fails, the page stays on disk: the failure is logged, and the next write publishes whatever was left behind. Anyone who can push to the repository is trusted: their pages are read like the owner's.
 
-**The index self-heals, once, at open.** Opening a `MemoryField` diffs the page ids on disk
-against the ids the index already has and (re)embeds only the difference — never a full
-rebuild, so a peer box's steady trickle of synced pages, or an index that predates a pages-root
-move, gets caught up cheaply the next time this box's `hai-memory` or the gateway restarts. An
-index that already matches costs one directory listing and one query, no embedding calls. A
-box that wants pages picked up without restarting anything runs `hai-memory seed` (below), which
-opens the field the same way.
+**The index self-heals, once, at open.** Opening a `MemoryField` diffs the page ids on disk against the ids the index already has and (re)embeds only the difference — never a full rebuild, so a peer box's steady trickle of synced pages, or an index that predates a pages-root move, gets caught up cheaply the next time this box's `hai-memory` or the gateway restarts. An index that already matches costs one directory listing and one query, no embedding calls. A box that wants pages picked up without restarting anything runs `hai-memory seed` (below), which opens the field the same way.
 
 `hai-memory` (`memory/mcp_server.py`) is the same field outside the engine:
 
@@ -516,6 +250,4 @@ opens the field the same way.
 | `hai-memory delete <page_id>` | removes one page, commits the removal and prints `{"deleted": ...}`; an unknown id prints an error and exits 1. A cancelled proposal uses this. |
 | `hai-memory serve` | a stdio MCP server with `memory_search` (previews), `memory_read` (one whole page; both take an optional `kind` of work, `code`, `research`, `reasoning`, `human` or `memory`, and then keep only the page's sections for it: a heading whose whole text is tags, such as `### Code`, marks the block under it, and an untagged block is for every kind, D.84) and `memory_write` (one page, `model_inferred` unless told otherwise; a page's id hashes its content, so a corrected page names the one it supersedes in `replaces`, which is deleted once the new one is written). Every call is also recorded as a proposal in `$HAI_PROPOSALS_DIR` (default `.hai-shared/proposals` in the composition root; `memory/proposals.py`, the format `machine/proposals.py` defines), so it shows in the owner's evening review: an ordinary page is written and recorded as applied, so the owner can cancel it, while a page whose category starts with `code/` is not written and waits as a pending proposal for approval (D.83). |
 
-Both read `HAI_MEMORYFIELD_ROOT` and exit 2 without it. The server shares the field with the
-gateway safely: pages are files and the index is a rollback-journal SQLite file, with no WAL
-for a second process to unlink.
+Both read `HAI_MEMORYFIELD_ROOT` and exit 2 without it. The server shares the field with the gateway safely: pages are files and the index is a rollback-journal SQLite file, with no WAL for a second process to unlink.

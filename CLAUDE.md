@@ -1,9 +1,6 @@
 # hai-context
 
-The composition's context and cloud lane: the OpenAI-compatible proxy on 18701,
-the memory tiers the engine composes, and the escalation fence. The
-composition's own rules are in `../CLAUDE.md`; the memoryfield and `hai-memory`
-are documented in `README.md`.
+The composition's context and cloud lane: the OpenAI-compatible proxy on 18701, the memory tiers the engine composes, and the escalation fence. The composition's own rules are in `../CLAUDE.md`; the memoryfield and `hai-memory` are documented in `README.md`.
 
 - Only `gateway` may escalate to the cloud lane for any purpose; another principal only for what `cloud.PRINCIPAL_PURPOSES` names (`scheduler` → `wrap`). The 403 lives at `escalate()`'s entrance in `src/hai_context/app.py`, never at a call site.
 - `escalate()` assembles its own messages from the scroll and forwards role and content only, with no tools and no stream, so an agent's tool loop never fits through it (DECISIONS D.24).
