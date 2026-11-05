@@ -67,7 +67,7 @@ async def test_naming_no_audience_forwards_the_body_untouched(config, upstream, 
     """Regression guard: the engine's own agent loop carries its persona from
     the builder and must not be given a second one."""
     app = create_app(config, httpx.AsyncClient(transport=upstream))
-    body = json.dumps(_payload()).encode()
+    body = json.dumps({**_payload(), "stream": True}).encode()
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://ctx") as client:

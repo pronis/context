@@ -63,7 +63,7 @@ async def test_off_by_default_the_forwarded_body_is_byte_identical(config, upstr
     forwarded upstream is untouched even for a model that would otherwise get the
     terse tier."""
     app = create_app(config, httpx.AsyncClient(transport=upstream))
-    body = json.dumps(_payload("qwen3-0.6b-instruct")).encode()
+    body = json.dumps({**_payload("qwen3-0.6b-instruct"), "stream": True}).encode()
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://ctx") as client:

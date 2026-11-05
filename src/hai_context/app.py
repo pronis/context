@@ -413,6 +413,7 @@ def create_app(
             per_month_usd=published.get("per_month_usd", config.cloud.per_month_usd),
         )
     events = EventHub()
+    reasoning = EventHub()
     remote_lane = RemoteLane(client, ledger, events, store, config.privacy)
     box_lane = BoxLane(client, store)
     tailnet = Tailnet()
@@ -663,14 +664,9 @@ def create_app(
             "guests": guests,
         })  # fmt: skip
 
-    async def egress_stream(request: Request) -> Response:
-        """The descriptors as they happen, SSE on this box's own port: the cockpit sees what
-        is leaving while it leaves. History is the ledger's `egress` rows, not this stream."""
-        if principal(request.headers, config.tokens) is None:
-            return _error(401, "local token missing or wrong", "invalid_api_key")
-
+    def sse_of(hub: EventHub) -> StreamingResponse:
         async def body() -> AsyncIterator[bytes]:
-            async with events.subscribe() as queue:
+            async with hub.subscribe() as queue:
                 while True:
                     event = await queue.get()
                     payload = json.dumps(event["data"])
@@ -679,6 +675,26 @@ def create_app(
         return StreamingResponse(
             body(), media_type="text/event-stream", headers={"cache-control": "no-store"}
         )
+
+    async def egress_stream(request: Request) -> Response:
+        """The descriptors as they happen, SSE on this box's own port: the cockpit sees what
+        is leaving while it leaves. History is the ledger's `egress` rows, not this stream."""
+        if principal(request.headers, config.tokens) is None:
+            return _error(401, "local token missing or wrong", "invalid_api_key")
+        return sse_of(events)
+
+    async def reasoning_stream(request: Request) -> Response:
+        """The chat lane's reasoning as it is written, for the Talk panel. The owner's
+        thoughts in the model's words: the cockpit's backend alone reads them."""
+        who = principal(request.headers, config.tokens)
+        if who is None:
+            return _error(401, "local token missing or wrong", "invalid_api_key")
+        if who != SURFACE:
+            return _error(
+                403, f"principal {who!r} may not read the chat's reasoning: that is the "
+                f"{SURFACE}'s", "principal_forbidden",
+            )
+        return sse_of(reasoning)
 
     async def escalate(request: Request, key: str, purpose: str, who: str) -> JSONResponse:
         """The cloud lane. Our model from the pinned table, our budget, our fence — and one
@@ -1032,6 +1048,7 @@ def create_app(
         model = None
         concept_summary = None
         thinking_on = False
+        gathering = False
         tools_offered: dict[str, dict] = {}
         if messages is not None:
             key = session_key(request.headers, messages)
@@ -1153,6 +1170,14 @@ def create_app(
                 payload, who, request.headers.get(TASK_HEADER, "").strip()
             ):
                 thinking_on = payload_changed = True
+            # The engine's chat asks for a whole reply. Read as a stream it is the same
+            # reply, and the reasoning can be shown while it is written.
+            if (messages is not None and isinstance(payload, dict) and not payload.get("stream")
+                    and thinking.lane_of(who, request.headers.get(TASK_HEADER, "").strip())
+                    == thinking.CHAT):
+                payload["stream"] = True
+                payload["stream_options"] = {"include_usage": True}
+                gathering = payload_changed = True
             if payload_changed:
                 body = json.dumps(payload).encode()
 
@@ -1251,6 +1276,8 @@ def create_app(
                 # preview and every tool schema down to a name and one line — before the
                 # loud failure. Not a policy decision, a last resort.
                 retried_body = compact_body(body, juice)
+                if gathering:
+                    retried_body = thinking.not_streamed(retried_body)
                 retry_request = client.build_request(
                     request.method,
                     url,
@@ -1314,10 +1341,35 @@ def create_app(
             streamed = "text/event-stream" in response.headers.get("content-type", "")
             retried_note = "thinking left no answer; asked again without thinking"
 
-            if (thinking_on or tools_offered) and response.status_code == 200 and not streamed:
-                answer = await response.aread()
-                await response.aclose()
+            gathered = gathering and streamed and response.status_code == 200
+            if gathered or (
+                (thinking_on or tools_offered) and response.status_code == 200 and not streamed
+            ):
+                if gathered:
+                    try:
+                        answer = await thinking.gather(
+                            response.aiter_lines(),
+                            lambda delta: reasoning.publish(
+                                "reasoning", {"exchange": exchange_id, "delta": delta}
+                            ),
+                        )
+                    except thinking.StreamFailed as exc:
+                        store.finish(exchange_id, status=500, body=exc.body, error=str(exc))
+                        return Response(exc.body, 500, media_type="application/json")
+                    except httpx.HTTPError as exc:
+                        store.finish(exchange_id, status=None, error=f"{type(exc).__name__}: {exc}")
+                        return _error(
+                            502, f"upstream {config.upstream} failed mid-reply: {exc}",
+                            "upstream_error",
+                        )
+                    finally:
+                        await response.aclose()
+                    response_headers = {**response_headers, "content-type": "application/json"}
+                else:
+                    answer = await response.aread()
+                    await response.aclose()
                 original, note = answer, None
+                first_headers = response_headers
                 if thinking_on and thinking.empty_reply(answer):
                     retry, retry_answer = await answer_without_thinking()
                     if retry is not None:
@@ -1329,8 +1381,7 @@ def create_app(
                     made = "a tool call written as text, made a call"
                     note = "; ".join(filter(None, [note, made]))
                 store.finish(
-                    exchange_id, status=200,
-                    headers=_returned_response_headers(response), body=original, error=note,
+                    exchange_id, status=200, headers=first_headers, body=original, error=note,
                 )
                 await settle(answer, response_headers.get("content-type", ""))
                 return Response(
@@ -1485,6 +1536,7 @@ def create_app(
             Route("/v1/context/juice/{digest}", juice_retrieve),
             Route("/v1/cloud/ledger", cloud_ledger),
             Route("/v1/cloud/egress", egress_stream),
+            Route("/v1/chat/reasoning", reasoning_stream),
             Route("/v1/tokens/spent", tokens_spent),
             Route("/v1/guests/usage", guests_usage),
             Route("/v1/models", models_route, methods=["GET"]),
@@ -1502,6 +1554,7 @@ def create_app(
     app.state.ledger = ledger
     app.state.guest_usage = guest_usage
     app.state.events = events
+    app.state.reasoning = reasoning
     app.state.gate = gate
     app.state.client = client
     app.state.boxes = box_lane

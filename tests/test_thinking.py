@@ -283,3 +283,94 @@ async def test_a_failed_streamed_retry_hands_back_the_original_stream(
     response = await ask(client, GATEWAY, body(stream=True))
     assert response.content == original
     assert len(upstream.requests) == 2
+
+
+# --- the chat lane's whole reply, read as a stream ---------------------------------------
+
+
+async def test_gather_puts_a_stream_back_as_the_whole_reply():
+    pieces: list[str] = []
+
+    async def lines():
+        for line in sse({"reasoning_content": "hm"}, {"reasoning_content": "m"},
+                        {"content": "39"}, {"content": "1"}).decode().splitlines():
+            yield line
+
+    message = json.loads(await thinking.gather(lines(), pieces.append))["choices"][0]
+    assert pieces == ["hm", "m"]
+    assert message["message"]["content"] == "391"
+    assert message["message"]["reasoning_content"] == "hmm"
+    assert message["finish_reason"] == "stop"
+
+
+async def test_gather_joins_a_tool_call_written_in_pieces():
+    async def lines():
+        for line in sse(
+            {"tool_calls": [{"index": 0, "id": "t", "function": {"name": "calc", "arguments": ""}}]},
+            {"tool_calls": [{"index": 0, "function": {"arguments": '{"a"'}}]},
+            {"tool_calls": [{"index": 0, "function": {"arguments": ": 1}"}}]},
+            finish="tool_calls",
+        ).decode().splitlines():
+            yield line
+
+    choice = json.loads(await thinking.gather(lines(), lambda _: None))["choices"][0]
+    assert choice["finish_reason"] == "tool_calls"
+    assert choice["message"]["tool_calls"] == [{
+        "type": "function", "id": "t", "function": {"name": "calc", "arguments": '{"a": 1}'},
+    }]
+
+
+async def test_an_error_in_the_stream_is_a_failure_not_an_empty_reply():
+    async def lines():
+        yield 'data: {"error": {"code": 500, "message": "device lost"}}'
+
+    with pytest.raises(thinking.StreamFailed, match="device lost"):
+        await thinking.gather(lines(), lambda _: None)
+
+
+async def test_the_engine_chat_is_streamed_upstream_and_handed_back_whole(
+        client, upstream, thinking_file):
+    switch(thinking_file, chat=True)
+    upstream.chat_queue = [
+        (200, sse({"reasoning_content": "hmm"}, {"content": "391"}), SSE)]
+
+    response = await ask(client, GATEWAY, body())
+
+    assert sent(upstream)["stream"] is True
+    assert response.headers["content-type"].startswith("application/json")
+    assert response.json()["choices"][0]["message"]["content"] == "391"
+
+
+async def test_a_gathered_empty_reply_is_still_asked_again(client, upstream, thinking_file):
+    switch(thinking_file, chat=True)
+    upstream.chat_queue = [
+        (200, sse({"reasoning_content": "unclosed"}), SSE),
+        (200, whole("391"), JSON),
+    ]
+    response = await ask(client, GATEWAY, body())
+    assert response.json()["choices"][0]["message"]["content"] == "391"
+    assert sent(upstream, 1)["stream"] is False
+
+
+async def test_the_json_lanes_stay_whole_upstream(client, upstream):
+    upstream.chat_queue = [(200, whole("{}"), JSON)]
+    await ask(client, GATEWAY, body(), task="dream")
+    assert sent(upstream)["stream"] is False
+
+
+async def test_reasoning_is_published_to_the_cockpits_stream(app, client, upstream):
+    upstream.chat_queue = [(200, sse({"reasoning_content": "hmm"}, {"content": "ok"}), SSE)]
+    async with app.state.reasoning.subscribe() as queue:
+        await ask(client, GATEWAY, body())
+        event = queue.get_nowait()
+    assert event["event"] == "reasoning"
+    assert event["data"]["delta"] == "hmm"
+
+
+@pytest.mark.parametrize(("token", "status"), [
+    (None, 401), ("wrong", 401), (TOKENS[GATEWAY], 403), (TOKENS["research"], 403),
+])
+async def test_only_the_cockpit_reads_the_reasoning(client, token, status):
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    response = await client.get("/v1/chat/reasoning", headers=headers)
+    assert response.status_code == status

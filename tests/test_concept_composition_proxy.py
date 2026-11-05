@@ -63,7 +63,7 @@ async def test_off_by_default_the_forwarded_body_is_byte_identical(config, upstr
     app = create_app(
         config, httpx.AsyncClient(transport=upstream), concept_catalog=CATALOG
     )
-    body = json.dumps(_payload("follow commit-hygiene here")).encode()
+    body = json.dumps({**_payload("follow commit-hygiene here"), "stream": True}).encode()
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://ctx") as client:
