@@ -1214,6 +1214,7 @@ def create_app(
                     == thinking.CHAT):
                 payload["stream"] = True
                 payload["stream_options"] = {"include_usage": True}
+                payload["return_progress"] = True
                 gathering = payload_changed = True
             if payload_changed:
                 body = json.dumps(payload).encode()
@@ -1392,6 +1393,9 @@ def create_app(
                             response.aiter_lines(),
                             lambda delta: reasoning.publish(
                                 "reasoning", {"exchange": exchange_id, "delta": delta}
+                            ),
+                            lambda percent: reasoning.publish(
+                                "reasoning", {"exchange": exchange_id, "reading": percent}
                             ),
                         ))
                     except thinking.StreamFailed as exc:

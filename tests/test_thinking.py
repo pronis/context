@@ -289,6 +289,23 @@ async def test_a_failed_streamed_retry_hands_back_the_original_stream(
 # --- the chat lane's whole reply, read as a stream ---------------------------------------
 
 
+async def test_gather_reports_how_far_the_model_has_read_the_prompt():
+    # The shape llama-server answered with on the laptop, 2026-11-05.
+    frames = [{"prompt_progress": {"total": 12510, "cache": 0, "processed": p, "time_ms": 1}}
+              for p in (0, 2054, 12510)]
+
+    async def lines():
+        for frame in frames:
+            yield "data: " + json.dumps(frame)
+        for line in sse({"content": "ok"}).decode().splitlines():
+            yield line
+
+    read: list[int] = []
+    reply = json.loads(await thinking.gather(lines(), lambda piece: None, read.append))
+    assert read == [0, 16, 100]
+    assert reply["choices"][0]["message"]["content"] == "ok"
+
+
 async def test_gather_puts_a_stream_back_as_the_whole_reply():
     pieces: list[str] = []
 

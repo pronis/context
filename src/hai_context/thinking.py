@@ -90,6 +90,7 @@ def not_streamed(body: bytes) -> bytes:
     payload = json.loads(body)
     payload["stream"] = False
     payload.pop("stream_options", None)
+    payload.pop("return_progress", None)
     return json.dumps(payload).encode()
 
 
@@ -167,9 +168,14 @@ class StreamFailed(Exception):
         self.body = body
 
 
-async def gather(lines: AsyncIterator[str], on_reasoning: Callable[[str], None]) -> bytes:
+async def gather(
+    lines: AsyncIterator[str],
+    on_reasoning: Callable[[str], None],
+    on_reading: Callable[[int], None] = lambda percent: None,
+) -> bytes:
     """A streamed reply read to its end, as the whole reply a non-streaming caller asked
-    for. Each piece of reasoning goes to `on_reasoning` as it arrives."""
+    for. Each piece of reasoning goes to `on_reasoning` as it arrives, and how much of the
+    prompt the model has read to `on_reading`, a percentage, since that can take a minute."""
     reply: dict = {"object": "chat.completion"}
     content, reasoning = "", ""
     calls: dict[int, dict] = {}
@@ -181,6 +187,9 @@ async def gather(lines: AsyncIterator[str], on_reasoning: Callable[[str], None])
         chunk = json.loads(data)
         if "error" in chunk:
             raise StreamFailed(data.encode())
+        progress = chunk.get("prompt_progress") or {}
+        if progress.get("total"):
+            on_reading(min(100, 100 * progress.get("processed", 0) // progress["total"]))
         for field in ("id", "created", "model", "system_fingerprint", "usage", "timings"):
             if chunk.get(field) is not None:
                 reply[field] = chunk[field]
