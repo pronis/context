@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import httpx
 from starlette.applications import Starlette
@@ -310,6 +311,10 @@ def local_day_bounds() -> tuple[str, str]:
     start_local = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
     end_local = start_local + timedelta(days=1)
     return start_local.astimezone(UTC).isoformat(), end_local.astimezone(UTC).isoformat()
+
+
+class ChatStopped(Exception):
+    """The owner pressed Stop on the call being awaited."""
 
 
 def _error(status: int, message: str, code: str) -> JSONResponse:
@@ -682,6 +687,38 @@ def create_app(
         if principal(request.headers, config.tokens) is None:
             return _error(401, "local token missing or wrong", "invalid_api_key")
         return sse_of(events)
+
+    # The chat lane's calls in flight, each its own task so one can be cut without touching
+    # the request's: a cancelled request task would have to be told apart from a shutdown.
+    chat_calls: set[asyncio.Task] = set()
+
+    async def cuttable(call: Awaitable[Any]) -> Any:
+        """Await a step of a chat call so `/v1/chat/stop` can cut it."""
+        step = asyncio.ensure_future(call)
+        chat_calls.add(step)
+        try:
+            return await step
+        except asyncio.CancelledError:
+            if step.cancelled() and not asyncio.current_task().cancelling():
+                raise ChatStopped from None
+            raise
+        finally:
+            chat_calls.discard(step)
+
+    async def chat_stop(request: Request) -> Response:
+        """Cut every chat call in flight, for the Stop button. The cockpit's backend alone."""
+        who = principal(request.headers, config.tokens)
+        if who is None:
+            return _error(401, "local token missing or wrong", "invalid_api_key")
+        if who != SURFACE:
+            return _error(
+                403, f"principal {who!r} may not stop the chat: that is the {SURFACE}'s",
+                "principal_forbidden",
+            )
+        running = list(chat_calls)
+        for step in running:
+            step.cancel()
+        return JSONResponse({"stopped": len(running)})
 
     async def reasoning_stream(request: Request) -> Response:
         """The chat lane's reasoning as it is written, for the Talk panel. The owner's
@@ -1206,18 +1243,21 @@ def create_app(
                 principal=who,
             )
             try:
-                retry = await client.send(
+                retry = await cuttable(client.send(
                     client.build_request(
                         request.method, url, content=retried,
                         headers=_forwarded_request_headers(request),
                     ),
                     stream=True,
-                )
+                ))
                 answer = await retry.aread()
                 await retry.aclose()
             except httpx.HTTPError as exc:
                 store.finish(retry_id, status=None, error=f"{type(exc).__name__}: {exc}")
                 return None, b""
+            except ChatStopped:
+                store.finish(retry_id, status=499, error="stopped")
+                raise
             store.finish(
                 retry_id, status=retry.status_code,
                 headers=_returned_response_headers(retry), body=answer,
@@ -1248,7 +1288,8 @@ def create_app(
                 request.method, url, content=body, headers=_forwarded_request_headers(request)
             )
             try:
-                response = await client.send(upstream_request, stream=True)
+                sending = client.send(upstream_request, stream=True)
+                response = await (cuttable(sending) if gathering else sending)
             except httpx.HTTPError as exc:
                 store.finish(exchange_id, status=None, error=f"{type(exc).__name__}: {exc}")
                 return _error(
@@ -1347,12 +1388,12 @@ def create_app(
             ):
                 if gathered:
                     try:
-                        answer = await thinking.gather(
+                        answer = await cuttable(thinking.gather(
                             response.aiter_lines(),
                             lambda delta: reasoning.publish(
                                 "reasoning", {"exchange": exchange_id, "delta": delta}
                             ),
-                        )
+                        ))
                     except thinking.StreamFailed as exc:
                         store.finish(exchange_id, status=500, body=exc.body, error=str(exc))
                         return Response(exc.body, 500, media_type="application/json")
@@ -1453,6 +1494,9 @@ def create_app(
                 headers=_with_budget_header(response_headers, tracked_tokens, scroll.window_tokens),
                 media_type=response.headers.get("content-type"),
             )
+        except ChatStopped:
+            store.finish(exchange_id, status=499, error="stopped")
+            return _error(499, "stopped by the owner", "stopped")
         finally:
             if not handed_off:
                 release_owner()
@@ -1537,6 +1581,7 @@ def create_app(
             Route("/v1/cloud/ledger", cloud_ledger),
             Route("/v1/cloud/egress", egress_stream),
             Route("/v1/chat/reasoning", reasoning_stream),
+            Route("/v1/chat/stop", chat_stop, methods=["POST"]),
             Route("/v1/tokens/spent", tokens_spent),
             Route("/v1/guests/usage", guests_usage),
             Route("/v1/models", models_route, methods=["GET"]),
