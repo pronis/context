@@ -9,6 +9,9 @@ owner switched on in `thinking.json`, which hai-surface writes. A body that alre
 With thinking on, the model can leave the whole answer inside an unclosed thinking block,
 so `content` comes back empty. `empty_reply` and `stream_reply_empty` spot that, and the
 proxy asks once more with thinking off (`without_thinking`).
+
+The chat lane's whole replies are streamed from llama-server all the same (`gather`), so
+the reasoning can be shown while it is written and a hang-up reaches the model.
 """
 
 from __future__ import annotations
@@ -16,6 +19,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 
 from hai_context.auth import GATEWAY, SURFACE
@@ -82,15 +86,20 @@ def turn_on(payload: dict, who: str, task: str, path: Path | None = None) -> boo
     return True
 
 
+def not_streamed(body: bytes) -> bytes:
+    payload = json.loads(body)
+    payload["stream"] = False
+    payload.pop("stream_options", None)
+    return json.dumps(payload).encode()
+
+
 def without_thinking(body: bytes) -> bytes:
     """The same request with thinking off and not streamed: the retry is read whole."""
-    payload = json.loads(body)
+    payload = json.loads(not_streamed(body))
     payload["chat_template_kwargs"] = {
         **(payload.get("chat_template_kwargs") or {}),
         "enable_thinking": False,
     }
-    payload["stream"] = False
-    payload.pop("stream_options", None)
     return json.dumps(payload).encode()
 
 
@@ -148,6 +157,55 @@ class StreamWatch:
                 str(delta.get("content") or "").strip() or delta.get("tool_calls")
             ):
                 self.said_something = True
+
+
+class StreamFailed(Exception):
+    """llama-server opened the stream 200, then sent an error in it."""
+
+    def __init__(self, body: bytes) -> None:
+        super().__init__(body.decode("utf-8", "replace")[:200])
+        self.body = body
+
+
+async def gather(lines: AsyncIterator[str], on_reasoning: Callable[[str], None]) -> bytes:
+    """A streamed reply read to its end, as the whole reply a non-streaming caller asked
+    for. Each piece of reasoning goes to `on_reasoning` as it arrives."""
+    reply: dict = {"object": "chat.completion"}
+    content, reasoning = "", ""
+    calls: dict[int, dict] = {}
+    finish = None
+    async for line in lines:
+        data = line[len("data:"):].strip() if line.startswith("data:") else ""
+        if not data or data == "[DONE]":
+            continue
+        chunk = json.loads(data)
+        if "error" in chunk:
+            raise StreamFailed(data.encode())
+        for field in ("id", "created", "model", "system_fingerprint", "usage", "timings"):
+            if chunk.get(field) is not None:
+                reply[field] = chunk[field]
+        for choice in chunk.get("choices") or []:
+            finish = choice.get("finish_reason") or finish
+            delta = choice.get("delta") or {}
+            content += delta.get("content") or ""
+            if piece := delta.get("reasoning_content"):
+                reasoning += piece
+                on_reasoning(piece)
+            for call in delta.get("tool_calls") or []:
+                held = calls.setdefault(call.get("index", 0), {
+                    "type": "function", "function": {"name": "", "arguments": ""},
+                })
+                held["id"] = call.get("id") or held.get("id", "")
+                function = call.get("function") or {}
+                held["function"]["name"] += function.get("name") or ""
+                held["function"]["arguments"] += function.get("arguments") or ""
+    message: dict = {"role": "assistant", "content": content or None}
+    if reasoning:
+        message["reasoning_content"] = reasoning
+    if calls:
+        message["tool_calls"] = [calls[index] for index in sorted(calls)]
+    reply["choices"] = [{"index": 0, "finish_reason": finish or "stop", "message": message}]
+    return json.dumps(reply).encode()
 
 
 def as_stream(text: str, reply_id: str | None, model: str | None) -> bytes:
