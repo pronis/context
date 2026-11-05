@@ -29,11 +29,18 @@ would then cut by scale rather than by relevance. Each tier is asked for
 tier, then rank 1, and so on. The score handed downstream is the composite
 position, `1/(position+1)`, which is the one quantity every tier's answer
 shares; the tier's own score survives in `metadata["tier_score"]`.
+
+**A sqlite hit must share words with the question.** That tier ORs the question's
+words, so one shared word is a hit. Its bm25 cannot carry a floor: on the same
+questions it ran from 1e-6 on one row to 30 on 180 (measured 2026-11-05, 70
+recorded questions over memoryfield paragraphs).
 """
 
 from __future__ import annotations
 
 import logging
+import os
+import re
 from typing import Any
 
 log = logging.getLogger(__name__)
@@ -45,6 +52,31 @@ TIERS = ("memoryfield", "anneal", "sqlite")
 #: Where a write with no tier hint goes: the document-chunk store, which is
 #: what the `MemoryBackend` ABC describes and the only tier that can delete.
 DEFAULT_TIER = "sqlite"
+
+#: The fewest real words a sqlite hit must share with the question, overridable
+#: with `HAI_SQLITE_MIN_WORDS`. On 13 short recorded questions over 180 paragraphs,
+#: top-5 hits fell from 60 to 6; a floor of half the question's words as well
+#: left 1, too few to tell it was better.
+MIN_WORDS = 2
+
+#: Words any note contains, so sharing one says nothing about the question.
+_STOPWORDS = frozenset(
+    "a an and are as at be but by can do does for from has have how i if in is it its me"
+    " my no not of on or our so that the their them then there these they this to us was"
+    " we were what when where which who why will with would you your".split()
+)
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in re.findall(r"\w+", text.lower()) if w not in _STOPWORDS}
+
+
+def shares_enough(query: str, content: str) -> bool:
+    """A question with fewer real words than the floor needs them all; "what is this?"
+    has none, so it reaches nothing."""
+    asked = _words(query)
+    floor = int(os.environ.get("HAI_SQLITE_MIN_WORDS", MIN_WORDS))
+    return bool(asked) and len(asked & _words(content)) >= min(floor, len(asked))
 
 
 def route(metadata: dict[str, Any]) -> str:
@@ -125,6 +157,8 @@ def build_backend_class() -> type:
             for name, backend in self.tiers.items():
                 try:
                     hits = list(backend.retrieve(query, top_k=top_k, **kwargs))[:top_k]
+                    if name == "sqlite":
+                        hits = [h for h in hits if shares_enough(query, h.content)]
                 except Exception:
                     # A dead anneal subprocess degrades the answer; it never
                     # takes out the turn.

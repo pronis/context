@@ -14,6 +14,8 @@ from tests.support.fake_openjarvis import install as install_fake_openjarvis
 
 @pytest.fixture
 def registry(monkeypatch):
+    # The merge's tests ask "q" of made-up hits; the floor's own tests set it back.
+    monkeypatch.setenv("HAI_SQLITE_MIN_WORDS", "0")
     return install_fake_openjarvis(monkeypatch)
 
 
@@ -132,6 +134,33 @@ def test_the_merge_interleaves_by_rank_and_never_sorts_by_the_tiers_scores(regis
     assert [h.metadata["tier"] for h in hits[:3]] == ["memoryfield", "anneal", "sqlite"]
     assert hits[2].metadata["tier_score"] == 8.4
     assert hits[3].metadata["tier_rank"] == 1
+
+
+def test_a_document_sharing_one_word_with_the_question_is_not_context(registry, monkeypatch):
+    """The sqlite tier ORs the question's words, so one shared word is a hit, and its
+    bm25 runs from 1e-6 on one row to 30 on 180: no score floor holds across sizes."""
+    monkeypatch.delenv("HAI_SQLITE_MIN_WORDS", raising=False)
+    sqlite = FakeTier("sqlite", [_hit("How the sync job carries a store across boxes.", 1.0)])
+    backend = build(registry, sqlite=sqlite)
+
+    assert backend.retrieve("what is the sync situation?", top_k=5) == []
+    assert [h.content for h in backend.retrieve("does the sync job run?", top_k=5)] == [
+        "How the sync job carries a store across boxes."
+    ]
+    # A one-word question can share no more than that word.
+    assert len(backend.retrieve("sync", top_k=5)) == 1
+    # Words like these match any note, so a question made of them reaches nothing.
+    assert backend.retrieve("how is this for the store?", top_k=5)
+    assert backend.retrieve("what is this?", top_k=5) == []
+    monkeypatch.setenv("HAI_SQLITE_MIN_WORDS", "1")
+    assert len(backend.retrieve("what is the sync situation?", top_k=5)) == 1
+
+
+def test_the_floor_leaves_the_other_tiers_alone(registry, monkeypatch):
+    monkeypatch.delenv("HAI_SQLITE_MIN_WORDS", raising=False)
+    memoryfield = FakeTier("memoryfield", [_hit("nothing in common", 0.7)])
+    backend = build(registry, memoryfield=memoryfield)
+    assert len(backend.retrieve("what is the sync situation?", top_k=5)) == 1
 
 
 def test_top_k_is_respected_across_the_merged_list(registry):
