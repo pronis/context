@@ -5,6 +5,7 @@ with thinking off — whole or streamed — against a fake upstream."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import httpx
@@ -306,7 +307,8 @@ async def test_gather_puts_a_stream_back_as_the_whole_reply():
 async def test_gather_joins_a_tool_call_written_in_pieces():
     async def lines():
         for line in sse(
-            {"tool_calls": [{"index": 0, "id": "t", "function": {"name": "calc", "arguments": ""}}]},
+            {"tool_calls": [{"index": 0, "id": "t",
+                             "function": {"name": "calc", "arguments": ""}}]},
             {"tool_calls": [{"index": 0, "function": {"arguments": '{"a"'}}]},
             {"tool_calls": [{"index": 0, "function": {"arguments": ": 1}"}}]},
             finish="tool_calls",
@@ -374,3 +376,99 @@ async def test_only_the_cockpit_reads_the_reasoning(client, token, status):
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     response = await client.get("/v1/chat/reasoning", headers=headers)
     assert response.status_code == status
+
+
+class HeldReply(httpx.AsyncByteStream):
+    """A reply llama-server is still writing: one piece of thinking, then nothing."""
+
+    def __init__(self) -> None:
+        self.closed = False
+
+    async def __aiter__(self):
+        yield sse({"reasoning_content": "hmm"}).split(b"\n\n")[0] + b"\n\n"
+        await asyncio.Event().wait()
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+async def stop(client, who: str = SURFACE) -> httpx.Response:
+    headers = {"Authorization": f"Bearer {TOKENS[who]}"}
+    return await client.post("/v1/chat/stop", headers=headers)
+
+
+async def stop_once_held(client) -> dict:
+    for _ in range(200):
+        stopped = (await stop(client)).json()
+        if stopped["stopped"]:
+            return stopped
+        await asyncio.sleep(0.01)
+    raise AssertionError("no chat call was ever held")
+
+
+@pytest.mark.parametrize(("token", "status"), [
+    (None, 401), ("wrong", 401), (TOKENS[GATEWAY], 403), (TOKENS["research"], 403),
+])
+async def test_only_the_cockpit_stops_a_chat(client, token, status):
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    assert (await client.post("/v1/chat/stop", headers=headers)).status_code == status
+
+
+async def test_stop_answers_with_nothing_running(client):
+    assert (await stop(client)).json() == {"stopped": 0}
+
+
+async def test_stop_cuts_a_call_still_waiting_for_its_first_token(client, upstream, config):
+    # llama-server sends headers at the first token: 40 to 56 s of prompt processing.
+    real = upstream.handle_async_request
+
+    async def waits_forever(request):
+        if request.url.path != CHAT:
+            return await real(request)
+        await asyncio.Event().wait()
+
+    upstream.handle_async_request = waits_forever
+    call = asyncio.create_task(ask(client, GATEWAY, body()))
+    await stop_once_held(client)
+    # Never a 5xx or a dropped connection: the engine's SDK retries those, which would
+    # start a new model call after Stop.
+    assert (await asyncio.wait_for(call, 2)).status_code == 499
+    row = TranscriptStore(config.db_path).exchanges()[-1]
+    assert (row["status"], row["error"]) == (499, "stopped")
+
+
+async def test_stop_cuts_a_call_mid_reply_and_frees_the_model(client, upstream, config):
+    held = HeldReply()
+
+    real = upstream.handle_async_request
+
+    async def writes_forever(request):
+        if request.url.path != CHAT:
+            return await real(request)
+        return httpx.Response(200, headers=SSE, stream=held)
+
+    upstream.handle_async_request = writes_forever
+    call = asyncio.create_task(ask(client, GATEWAY, body()))
+    await stop_once_held(client)
+    assert (await asyncio.wait_for(call, 2)).status_code == 499
+    assert held.closed, "the cut never reached llama-server"
+    upstream.handle_async_request = real
+    upstream.chat_queue = [(200, sse({"content": "391"}), SSE)]
+    assert (await asyncio.wait_for(ask(client, GATEWAY, body()), 2)).status_code == 200
+
+
+async def test_stop_leaves_the_other_lanes_running(client, upstream):
+    release = asyncio.Event()
+    real = upstream.handle_async_request
+
+    async def held(request):
+        if request.url.path == CHAT:
+            await release.wait()
+        return await real(request)
+
+    upstream.handle_async_request = held
+    call = asyncio.create_task(ask(client, "research", body(), task="research"))
+    await asyncio.sleep(0.05)
+    assert (await stop(client)).json() == {"stopped": 0}
+    release.set()
+    assert (await asyncio.wait_for(call, 2)).status_code == 200
