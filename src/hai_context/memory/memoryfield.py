@@ -54,11 +54,13 @@ PAGE_SOFT_CAP = 8192
 #: `PAGE_SOFT_CAP` is a warning, not a limit, and nomic-embed-text-v1.5 — both
 #: backends serve it — has a 2048-token window a request must fit in one piece.
 #: Measured 2026-09-18 on this field's own pages: 3499 bytes tokenised to 1104,
-#: so ~3.2 bytes a token, and 6000 bytes is under 2048 at that ratio with room
-#: for prose that tokenises worse. An over-long page would otherwise be written
-#: to disk and then fail to index — and fail again at every later open, since
-#: the catch-up retries exactly the pages the index is missing.
-EMBED_CHAR_BUDGET = 6000
+#: so ~3.2 bytes a token. Remeasured 2026-11-08 over all 139 pages: pages
+#: dense with JSON and paths run to 2.82 characters a token, so 6000 reached
+#: 2128 tokens and three pages never indexed; 5000 is 1773 there, with room
+#: down to 2.44. An over-long page would otherwise be written to disk and then
+#: fail to index — and fail again at every later open, since the catch-up
+#: retries exactly the pages the index is missing.
+EMBED_CHAR_BUDGET = 5000
 
 #: The four provenance labels of hai-os `memory/memory_policy.py` (task Memory
 #: W2), which owns the shared version. Mirrored here as plain values rather
