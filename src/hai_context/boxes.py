@@ -20,6 +20,8 @@ code (it queued a second request instead) and a start that does not fit the NPU.
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import email.parser
 import email.policy
 import ipaddress
@@ -55,8 +57,11 @@ LOAD_POLL_S = 2.0
 # tiiny: the catalogue marks the model types that chat; anything else (images, OCR, speech)
 # is left off the menu.
 CHAT_TYPES = frozenset({"main", "chat", "llm", "text"})
-# Speech: the OpenAI routes the box serves (dev.tiiny.ai), a line of text and a clip at most.
+# Speech, a line of text and a clip at most. tiiny: its OpenAI `/v1/audio/speech` answers 500
+# "The upstream TTS model failed" for Kokoro and its native `/v1/synthesize` (what `tiiny run tts`
+# calls) speaks, the voice under `config.speaker`, a base64 wav in JSON (seen 2026-11-08).
 SPEECH_PATH = "/v1/audio/speech"
+SYNTHESIZE_PATH = "/v1/synthesize"
 TRANSCRIBE_PATH = "/v1/audio/transcriptions"
 SPEECH_TIMEOUT = httpx.Timeout(120.0, connect=5.0)
 MAX_SPEECH_CHARS = 4000
@@ -457,8 +462,9 @@ class BoxLane:
         return started
 
     async def speak(self, request: Request, *, name: str, model: str, voice: str) -> Response:
-        """`POST /v1/audio/speech` on the box: the caller's text, the owner's model and voice
-        (a client's own voice names a voice of another engine)."""
+        """`POST /v1/audio/speech` from the box: the caller's text, the owner's model and voice
+        (a client's own voice names a voice of another engine), always wav, the one format the
+        box makes."""
         try:
             asked = json.loads(await request.body())
             text = asked["input"]
@@ -472,10 +478,21 @@ class BoxLane:
         if fmt not in SPEECH_FORMATS:
             kinds = ", ".join(sorted(SPEECH_FORMATS))
             return _error(400, f"response_format must be one of {kinds}", "invalid_request")
-        body = {"model": model, "input": text, "voice": voice, "response_format": fmt}
-        return await self._voice(name, model, lambda box: self._client.post(
-            box.url + SPEECH_PATH, json=body, headers=self.headers(box), timeout=SPEECH_TIMEOUT,
-            auth=None))  # fmt: skip
+        body = {"model": model, "text": text, "config": {"speaker": voice}}
+        answer = await self._voice(name, model, lambda box: self._client.post(
+            box.url + SYNTHESIZE_PATH, json=body, headers=self.headers(box),
+            timeout=SPEECH_TIMEOUT, auth=None))  # fmt: skip
+        if answer.status_code != 200:
+            return answer
+        try:
+            spoken = json.loads(answer.body)
+            audio = base64.b64decode(spoken["audio_data"], validate=True)
+        except (ValueError, KeyError, TypeError, binascii.Error):
+            audio = b""
+        if not audio:
+            return _error(502, f"{name} answered with no audio", "box_error")
+        # shortcut: wav even when mp3 is asked; transcode once a client cannot play wav.
+        return Response(audio, status_code=200, media_type="audio/wav")
 
     async def transcribe(self, request: Request, *, name: str, model: str) -> Response:
         """`POST /v1/audio/transcriptions` on the box: the caller's clip, the owner's model, plain
@@ -551,6 +568,7 @@ def _chats(row: dict) -> bool:
 
 
 __all__ = [
-    "PREFIX", "SPEECH_PATH", "TRANSCRIBE_PATH", "Box", "BoxLane", "box_target", "guest_name",
+    "PREFIX", "SPEECH_PATH", "SYNTHESIZE_PATH", "TRANSCRIBE_PATH", "Box", "BoxLane",
+    "box_target", "guest_name",
     "read_boxes", "unglued", "usb_url",
 ]  # fmt: skip
