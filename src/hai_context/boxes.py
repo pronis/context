@@ -10,9 +10,11 @@ A box answers one request at a time, so it has a `Gate` of its own: owner reques
 guests back as owner requests to this box's card do. Its key is a file beside the llama key,
 read per call, and goes to that box alone.
 
-The box today is a Tiiny AI Pocket Lab. Its HTTP contract is read from third-party clients'
-source (docs/plans/2026-10-30-sharing-inference.md, chunk 8), not yet from a real unit:
-every path below marked `tiiny:` is that reading, settled by `machine/scripts/tiiny_probe.py`.
+The box today is a Tiiny AI Pocket Lab. Its HTTP contract was first read from third-party
+clients' source (docs/plans/2026-10-30-sharing-inference.md, chunk 8), then checked on a real
+unit with `machine/scripts/tiiny_probe.py` on 2026-11-08 (memoryfield "Tiiny HTTP contract").
+A comment marked `tiiny:` is a reading of the box; two the unit has not shown yet are the busy
+code (it queued a second request instead) and a start that does not fit the NPU.
 """
 
 from __future__ import annotations
