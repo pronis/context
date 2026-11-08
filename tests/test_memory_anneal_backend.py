@@ -194,7 +194,9 @@ def test_a_wrap_opens_with_a_token_and_a_refused_save_raises(memory_registry, cl
 def test_the_real_anneal_binary_wraps_the_way_this_backend_expects(memory_registry, tmp_path):
     """prepare → token, a malformed save refused, cancel releases, a real save lands."""
     db = tmp_path / "memory.db"
-    subprocess.run(["anneal-memory", "--db", str(db), "init"], check=True, capture_output=True)
+    # Created open, as hai-gateway.service creates the composition's store (machine/boot).
+    subprocess.run(["anneal-memory", "--db", str(db), "init", "--no-baton"], check=True,
+                   capture_output=True)
     live = FakeAnnealClient(["anneal-memory", "--db", str(db), "serve"])
     live.initialize()
     backend = anneal_backend.build_backend_class()(live, operator="test")

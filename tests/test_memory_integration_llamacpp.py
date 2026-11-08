@@ -40,6 +40,12 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+@pytest.fixture(autouse=True)
+def backend_key_file():
+    """Overrides conftest's empty key file: this module talks only to the box's live embedder,
+    which since the llama key (D.17) refuses a request without the box's own key."""
+
+
 @pytest.fixture
 def field(tmp_path):
     mf = MemoryField(tmp_path / "memoryfield", llamacpp_embedder())
