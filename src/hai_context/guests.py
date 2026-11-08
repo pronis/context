@@ -606,7 +606,7 @@ def create_guest_app(
     busy: dict[str, set[object]] = {}  # login -> the marks of its requests running or queued
     # A lent research's model calls come back through this door as the guest who asked.
     lent_research = researcher or guest_research.Researcher(
-        f"http://127.0.0.1:{config.guest_port}", LOGIN_HEADER
+        f"http://127.0.0.1:{config.guest_port}", LOGIN_HEADER, searxng=config.searxng
     )
 
     async def loaded(shared: tuple[str, ...]) -> Loaded | None:

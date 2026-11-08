@@ -90,12 +90,17 @@ def argv(question: str, depth: str, base: list[str] | None = None) -> list[str]:
     ]  # fmt: skip
 
 
-def child_env(door_url: str, login_header: str, login: str) -> dict[str, str]:
-    return {
+def child_env(door_url: str, login_header: str, login: str, searxng: str = "") -> dict[str, str]:
+    """The run's model calls come back through the door; its searches go to the door's own
+    SearXNG, since hai-research's fallback, DuckDuckGo, refuses this box."""
+    env = {
         **os.environ,
         "HAI_RESEARCH_PROXY": door_url,
         "HAI_RESEARCH_HEADERS": json.dumps({login_header: login}),
     }
+    if searxng:
+        env["HAI_RESEARCH_SEARXNG_URL"] = searxng
+    return env
 
 
 def answer(result: dict[str, Any]) -> str:
@@ -136,8 +141,11 @@ async def _stop(proc: asyncio.subprocess.Process) -> None:
 class Researcher:
     """Runs one lent research at a time."""
 
-    def __init__(self, door_url: str, login_header: str, base: list[str] | None = None) -> None:
+    def __init__(
+        self, door_url: str, login_header: str, base: list[str] | None = None, searxng: str = ""
+    ) -> None:
         self._door_url = door_url
+        self._searxng = searxng
         self._login_header = login_header
         self._base = base
         self._lock = asyncio.Lock()
@@ -150,7 +158,7 @@ class Researcher:
         async with self._lock:
             return await self._invoke(
                 argv(question, depth, self._base),
-                child_env(self._door_url, self._login_header, login),
+                child_env(self._door_url, self._login_header, login, self._searxng),
                 TIMEOUT_S[depth],
             )
 

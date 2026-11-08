@@ -5,7 +5,9 @@ one run at a time, and a failure told without the CLI's own text."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
+import shlex
 import sys
 
 import httpx
@@ -28,13 +30,14 @@ RESULT = {
     "sources": [{"url": "https://a.example/bees"}, {"url": "https://b.example/dist"}],
 }  # fmt: skip
 
-# A stand-in for hai-research's CLI: records its argv and the two variables, then answers.
+# A stand-in for hai-research's CLI: records its argv and the door's variables, then answers.
 FAKE = """
 import json, os, sys, time
 record, mode = sys.argv[1], sys.argv[2]
 with open(record, "a") as out:
     out.write(json.dumps({"argv": sys.argv[3:], "proxy": os.environ.get("HAI_RESEARCH_PROXY"),
-                          "headers": os.environ.get("HAI_RESEARCH_HEADERS")}) + "\\n")
+                          "headers": os.environ.get("HAI_RESEARCH_HEADERS"),
+                          "searxng": os.environ.get("HAI_RESEARCH_SEARXNG_URL")}) + "\\n")
 if mode == "slow":
     time.sleep(30)
 if mode == "fail":
@@ -129,6 +132,25 @@ async def test_a_run_is_web_only_unsaved_without_critic_and_calls_the_model_as_t
     assert "2. Its length gives the distance. (https://b.example/dist)" in text
     assert "Angles researched: how bees signal direction; how bees signal distance" in text
     assert text.endswith("Pages read: 2.")
+
+
+async def test_the_door_built_as_served_hands_the_run_its_searxng(
+    config, sharing, fake_cli, monkeypatch
+):
+    """The door as `create_guest_app` builds it in production (no researcher passed): the CLI
+    from `HAI_RESEARCH_CLI`, and the door's own SearXNG handed on. Without it hai-research fell
+    back to DuckDuckGo, which blocks this box: every lent run on 2026-11-08 failed."""
+    monkeypatch.setenv("HAI_RESEARCH_CLI", shlex.join(fake_cli()))
+    monkeypatch.delenv("HAI_RESEARCH_SEARXNG_URL", raising=False)
+    config = dataclasses.replace(config, searxng="http://searx.invalid:8888")
+    model = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: pytest.fail("model hit")))
+    app = create_guest_app(config, Gate(), model, pages_field=lambda: None)
+    async with talk(app) as guest:
+        reply = (await guest.post(MCP, headers=LOGIN, json=call(1, question="bees"))).json()
+    assert reply["result"]["isError"] is False
+    [run] = fake_cli.calls()
+    assert run["searxng"] == "http://searx.invalid:8888"
+    assert run["proxy"] == f"http://127.0.0.1:{config.guest_port}"
 
 
 async def test_extended_depth_is_passed_and_bad_arguments_are_refused_before_any_run(
