@@ -193,6 +193,13 @@ async def test_the_box_glued_partials_are_dropped_from_a_transcript(owner, tiiny
         ("Remind me to call Nicholas tomorrow morning.About the pocket lab.Remind me to call "
          "Nicholas tomorrow morning about the pocket lab.",
          "Remind me to call Nicholas tomorrow morning about the pocket lab."),
+        # A partial cut mid-sentence, so no full stop before the final (French, seen 2026-11-08).
+        ("Bonjour. Ceci vient deBonjour, ceci vient du moteur de l'application.",
+         "Bonjour, ceci vient du moteur de l'application."),
+        # A capital inside a word is not a glued partial.
+        ("My iPhone broke and I cried.", "My iPhone broke and I cried."),
+        ("We ate at McDonald and then at McDonald again.",
+         "We ate at McDonald and then at McDonald again."),
         ("Bonjour, ceci est un essai. Une deuxième phrase.",
          "Bonjour, ceci est un essai. Une deuxième phrase."),
         # Glued but unrelated: nothing is dropped.

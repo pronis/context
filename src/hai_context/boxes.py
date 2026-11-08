@@ -71,7 +71,8 @@ SPEECH_FORMATS = frozenset({"mp3", "wav", "opus", "aac", "flac", "pcm"})
 VOICE_START_S = 60.0
 FFMPEG = "ffmpeg"
 CONVERT_TIMEOUT_S = 60.0
-_GLUED = re.compile(r"(?<=[.!?])(?=[A-ZÀ-ÖØ-Þ])")
+# A sentence end, or a word cut short, run straight into a capitalised word.
+_GLUED = re.compile(r"(?<=[.!?])(?=[A-ZÀ-ÖØ-Þ])|(?<=[a-zß-öø-ÿ])(?=[A-ZÀ-ÖØ-Þ][a-zß-öø-ÿ])")
 # Share of the earlier pieces' words the final transcript must hold for them to be partials.
 PARTIAL_OVERLAP = 0.6
 
@@ -179,9 +180,9 @@ def _ids(listed: object, key: str = "id") -> list[str]:
 
 def unglued(text: str) -> str:
     """tiiny: Qwen3-ASR's `text` can carry the server's streaming partials glued, with no space,
-    before the final transcript ("...morning.Remind me ... lab.", seen on English clips
-    2026-11-08; French came back clean). The pieces before the last are dropped only when most
-    of their words are in the last, so a real "A.B" in a transcript stays."""
+    before the final transcript ("...morning.Remind me ... lab.", or a partial cut mid-sentence,
+    "Ceci vient deBonjour, ceci vient ...", seen 2026-11-08). The pieces before the last are
+    dropped only when most of their words are in the last, so a real "A.B" or "iPhone" stays."""
     text = text.strip()
     pieces = _GLUED.split(text)
     if len(pieces) < 2:
