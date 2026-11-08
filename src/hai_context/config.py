@@ -68,6 +68,9 @@ class Config:
     llama_backend: str = ""
     # The host's SearXNG, which the door lends guests through `GET /v1/search`; "" offers none.
     searxng: str = ""
+    # Pages a lent research reads per pass (an extended run makes up to 4 passes); each page is
+    # one model call, so this trades depth for wall clock. 3 read too little for the owner.
+    research_sources: int = 6
     window_tokens: int = DEFAULT_WINDOW_TOKENS
     # llama-server slots serving this session; correct only at -np 1 (slots.py).
     slot_parallel: int = 1
@@ -128,6 +131,7 @@ class Config:
             guest_port=int(env.get("HAI_GUEST_PORT", DEFAULT_GUEST_PORT)),
             llama_backend=env.get("HAI_LLAMA_BACKEND", "127.0.0.1:18713"),
             searxng=env.get("HAI_SEARXNG_URL", "http://127.0.0.1:18711").rstrip("/"),
+            research_sources=int(env.get("HAI_GUEST_RESEARCH_SOURCES", "6")),
             window_tokens=int(env.get("HAI_CONTEXT_WINDOW", DEFAULT_WINDOW_TOKENS)),
             slot_parallel=int(env.get("HAI_CONTEXT_SLOT_PARALLEL", "1")),
             artifact_floor_bytes=int(env.get("HAI_CONTEXT_ARTIFACT_FLOOR", str(FLOOR_BYTES))),

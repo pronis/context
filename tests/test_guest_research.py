@@ -119,7 +119,7 @@ async def test_a_run_is_web_only_unsaved_without_critic_and_calls_the_model_as_t
     [run] = fake_cli.calls()
     assert run["argv"] == [
         "ask", "--no-save", "--no-critic", "--where", "web", "--depth", "normal",
-        "--", "-how do bees dance?",
+        "--max-sources", "6", "--", "-how do bees dance?",
     ]  # fmt: skip
     assert run["proxy"] == "http://127.0.0.1:18710"
     assert json.loads(run["headers"]) == {LOGIN_HEADER: "friend@github"}
@@ -142,7 +142,7 @@ async def test_the_door_built_as_served_hands_the_run_its_searxng(
     back to DuckDuckGo, which blocks this box: every lent run on 2026-11-08 failed."""
     monkeypatch.setenv("HAI_RESEARCH_CLI", shlex.join(fake_cli()))
     monkeypatch.delenv("HAI_RESEARCH_SEARXNG_URL", raising=False)
-    config = dataclasses.replace(config, searxng="http://searx.invalid:8888")
+    config = dataclasses.replace(config, searxng="http://searx.invalid:8888", research_sources=9)
     model = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: pytest.fail("model hit")))
     app = create_guest_app(config, Gate(), model, pages_field=lambda: None)
     async with talk(app) as guest:
@@ -150,6 +150,8 @@ async def test_the_door_built_as_served_hands_the_run_its_searxng(
     assert reply["result"]["isError"] is False
     [run] = fake_cli.calls()
     assert run["searxng"] == "http://searx.invalid:8888"
+    # The owner found 3 pages too few for a research (2026-11-08); the door's setting decides.
+    assert run["argv"][7:9] == ["--max-sources", "9"]
     assert run["proxy"] == f"http://127.0.0.1:{config.guest_port}"
 
 

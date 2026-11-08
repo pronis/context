@@ -29,8 +29,8 @@ DEPTHS = ("normal", "extended")
 #: hai-research's own cap on a question (`cli.MAX_QUESTION_CHARS`), restated: sidecars
 #: integrate over the wire, not over cross-repo imports.
 MAX_QUESTION_CHARS = 500
-#: A normal run is about one model call per page read (3 by default); an extended one splits
-#: the question into up to four angles of three pages each, plus the split and the summary.
+#: A normal run is about one model call per page read (`Config.research_sources`, 6 by default);
+#: an extended one splits the question into up to four angles of that many pages each.
 TIMEOUT_S = {"normal": 600.0, "extended": 1500.0}
 #: From `hai-context/`, the checkout layout the composition runs from.
 DEFAULT_COMMAND = "../hai-research/.venv/bin/hai-research"
@@ -45,7 +45,7 @@ TOOL = {
         "the user asks you to research, look into or find sources on something (recherche, "
         "sources). Takes one to several minutes. depth 'extended' splits the question into "
         "several angles and reads more pages; use it for broad questions or when the user "
-        "asks for deep or thorough research."
+        "asks for deep or thorough research (recherche approfondie)."
     ),
     "inputSchema": {
         "type": "object",
@@ -82,11 +82,11 @@ def arguments(args: dict[str, Any]) -> tuple[str, str]:
     return question, depth
 
 
-def argv(question: str, depth: str, base: list[str] | None = None) -> list[str]:
+def argv(question: str, depth: str, base: list[str] | None = None, sources: int = 6) -> list[str]:
     # `--` so a question that starts with a dash is still the question.
     return [
         *(base or command()), "ask", "--no-save", "--no-critic", "--where", "web",
-        "--depth", depth, "--", question,
+        "--depth", depth, "--max-sources", str(sources), "--", question,
     ]  # fmt: skip
 
 
@@ -142,10 +142,16 @@ class Researcher:
     """Runs one lent research at a time."""
 
     def __init__(
-        self, door_url: str, login_header: str, base: list[str] | None = None, searxng: str = ""
+        self,
+        door_url: str,
+        login_header: str,
+        base: list[str] | None = None,
+        searxng: str = "",
+        sources: int = 6,
     ) -> None:
         self._door_url = door_url
         self._searxng = searxng
+        self._sources = sources
         self._login_header = login_header
         self._base = base
         self._lock = asyncio.Lock()
@@ -157,7 +163,7 @@ class Researcher:
             return BUSY, True
         async with self._lock:
             return await self._invoke(
-                argv(question, depth, self._base),
+                argv(question, depth, self._base, self._sources),
                 child_env(self._door_url, self._login_header, login, self._searxng),
                 TIMEOUT_S[depth],
             )
