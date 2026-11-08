@@ -743,7 +743,7 @@ def create_guest_app(
                 # Left while queued: a generation now would run for nobody.
                 return Response(status_code=499)
             if on_box is not None and boxes is not None:
-                upstream_request = boxes.request(on_box[0], json.dumps(body).encode())
+                upstream_request = boxes.request(on_box[0], boxes.wire(body))
             else:
                 upstream_request = client.build_request(
                     "POST",

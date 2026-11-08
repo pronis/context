@@ -177,6 +177,17 @@ class BoxLane:
             out["host"] = box.host
         return out
 
+    @staticmethod
+    def wire(payload: dict) -> bytes:
+        """A chat body as the box gets it, the owner's or a guest's. The box's server thinks
+        unless told not to, and Qwen3.6 there thought 4000 tokens over a greeting and never
+        answered (2026-11-08): thinking is off, as on this box's own model (D.22), unless the
+        caller named it."""
+        kwargs = payload.get("chat_template_kwargs")
+        kwargs = kwargs if isinstance(kwargs, dict) else {}
+        kwargs = {"enable_thinking": False, **kwargs}
+        return json.dumps({**payload, "chat_template_kwargs": kwargs}).encode()
+
     def request(self, box: Box, body: bytes, timeout: httpx.Timeout = CALL_TIMEOUT):
         return self._client.build_request(
             "POST", box.url + "/v1/chat/completions", content=body, headers=self.headers(box),
@@ -216,7 +227,7 @@ class BoxLane:
             return _error(404, f"no box named {name!r} in boxes.json", "box_unknown")
         if not box_key(name):
             return _error(503, f"{name} has no key yet; paste it in Setup", "box_key")
-        wire = json.dumps({**payload, "model": model}).encode()
+        wire = self.wire({**payload, "model": model})
         exchange_id = self._store.begin(
             method="POST",
             path=path,

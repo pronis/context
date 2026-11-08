@@ -224,6 +224,22 @@ async def test_a_box_model_goes_to_the_box_with_its_key_and_its_own_name(
     assert owner.state.ledger.egress_entries() == []
 
 
+@pytest.mark.parametrize(
+    ("asked", "sent_thinking"), [({}, False), ({"enable_thinking": True}, True)]
+)
+async def test_the_box_thinks_only_when_the_caller_asks(owner, tiiny, box_on, asked, sent_thinking):
+    # The box's server thinks unless told not to; a Qwen3.6 greeting ran 4000 tokens there with
+    # no answer (2026-11-08). Off, as on this box's own model (D.22), unless the caller names it.
+    tiiny.run(QWEN)
+    body = box_chat(chat_template_kwargs={**asked, "top_k": 20})
+    async with talk(owner) as c:
+        response = await within(c.post(CHAT, json=body, headers=OWNER))
+    assert response.status_code == 200
+    (sent,) = [r for r in tiiny.seen if r.url.path == CHAT]
+    kwargs = json.loads(sent.content)["chat_template_kwargs"]
+    assert kwargs == {"enable_thinking": sent_thinking, "top_k": 20}
+
+
 async def test_a_host_header_goes_with_the_box_that_names_one(owner, tiiny, box_on):
     box_on(host="openai.api.tiiny")
     tiiny.run(QWEN)
@@ -405,6 +421,7 @@ async def test_a_guest_naming_the_box_model_gets_it_from_the_box(door, lent, tii
     assert json.loads(sent.content)["model"] == QWEN
     assert sent.headers["authorization"] == f"Bearer {KEY}"
     assert "tailscale-user-login" not in sent.headers
+    assert json.loads(sent.content)["chat_template_kwargs"] == {"enable_thinking": False}
     assert llama.chats == []
 
 
