@@ -52,7 +52,7 @@ async def test_off_by_default_the_outgoing_prompt_is_byte_identical(config, upst
     app = create_app(
         config, httpx.AsyncClient(transport=upstream), doubleshot_refiner=StubRefiner()
     )
-    body = json.dumps(_payload("hello there")).encode()
+    body = json.dumps({**_payload("hello there"), "stream": True}).encode()
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://ctx") as client:

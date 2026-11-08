@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from collections.abc import Callable, Iterable
@@ -247,10 +248,21 @@ HANDLERS: dict[str, Callable[[MemoryField, dict[str, Any]], str]] = {
 }
 
 
+def offered() -> list[str]:
+    """The tools this server lists and runs: `HAI_MEMORY_TOOLS` (comma-separated)
+    narrows them for one launcher, so a small model can search and read pages
+    without writing any; unset, every tool."""
+    named = os.environ.get("HAI_MEMORY_TOOLS")
+    if named is None:
+        return list(HANDLERS)
+    wanted = {name.strip() for name in named.split(",")}
+    return [name for name in HANDLERS if name in wanted]
+
+
 def call_tool(field: MemoryField, name: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """A tool's answer, failures included: a failed call is a result, never a dead server."""
     try:
-        handler = HANDLERS.get(name)
+        handler = HANDLERS.get(name) if name in offered() else None
         if handler is None:
             raise ValueError(f"unknown tool {name!r}")
         text, is_error = handler(field, arguments), False
@@ -284,7 +296,7 @@ def handle(field: MemoryField, message: Any) -> dict[str, Any] | None:
     elif method == "ping":
         result = {}
     elif method == "tools/list":
-        result = {"tools": TOOLS}
+        result = {"tools": [tool for tool in TOOLS if tool["name"] in offered()]}
     elif method == "tools/call":
         result = call_tool(field, params.get("name"), params.get("arguments") or {})
     else:

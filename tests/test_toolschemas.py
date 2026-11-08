@@ -9,7 +9,10 @@ saving (`A_CALL`, below, is what every compacting case has to carry).
 
 from __future__ import annotations
 
+import json
+
 from hai_context.toolschemas import compact_tools, skill_of
+from tests.conftest import TOKEN
 
 TOOLS = [
     {
@@ -126,3 +129,36 @@ def test_only_the_latest_user_turn_is_read_for_a_match():
 def test_non_function_tools_pass_through_unexamined():
     weird = [{"type": "web_search"}]
     assert compact_tools(weird, A_CALL) == weird
+
+
+# --- through the proxy ------------------------------------------------------------------
+# Live, 2026-11-03: every Talk step on Nemotron-3-Nano re-read its whole 5-7k prompt
+# (`cache_n` 0, 70-123 s of prefill each), because compaction changed the tools block
+# between steps and a hybrid model can roll back only to a checkpoint at a user message.
+
+
+def _step(content: str) -> dict:
+    return {"model": "hai-local", "stream": False, "tools": TOOLS,
+            "messages": [{"role": "user", "content": content},
+                         {"role": "assistant", "content": None, "tool_calls": [
+                             {"id": "c1", "type": "function",
+                              "function": {"name": "git__commit", "arguments": "{}"}}]},
+                         {"role": "tool", "tool_call_id": "c1", "name": "git__commit",
+                          "content": "done"}]}
+
+
+async def _forwarded_tools(client, upstream, body: dict) -> list[dict]:
+    response = await client.post("/v1/chat/completions", json=body, headers={
+        "Authorization": f"Bearer {TOKEN}", "x-hai-session": "s-toolschemas"})
+    assert response.status_code == 200
+    return json.loads(upstream.requests[-1].content)["tools"]
+
+
+async def test_a_small_request_keeps_a_called_tools_schema(client, upstream):
+    assert await _forwarded_tools(client, upstream, _step("tidy up")) == TOOLS
+
+
+async def test_a_request_past_the_share_still_compacts(client, upstream):
+    # The fixture's window is the 8192-token default; ~6000 words of turn put it past half.
+    tools = await _forwarded_tools(client, upstream, _step("word " * 6000))
+    assert "parameters" not in {t["function"]["name"]: t for t in tools}["git__commit"]["function"]

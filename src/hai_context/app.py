@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import httpx
 from starlette.applications import Starlette
@@ -16,6 +17,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 from starlette.routing import Route
 
+from hai_context import thinking, toolcalls
 from hai_context.auth import CREDENTIAL_HEADERS, GATEWAY, SURFACE, principal, redact
 from hai_context.boxes import BoxLane, box_target, read_boxes
 from hai_context.cloud import (
@@ -311,6 +313,10 @@ def local_day_bounds() -> tuple[str, str]:
     return start_local.astimezone(UTC).isoformat(), end_local.astimezone(UTC).isoformat()
 
 
+class ChatStopped(Exception):
+    """The owner pressed Stop on the call being awaited."""
+
+
 def _error(status: int, message: str, code: str) -> JSONResponse:
     return JSONResponse(
         {"error": {"message": message, "type": "invalid_request_error", "code": code}},
@@ -412,6 +418,7 @@ def create_app(
             per_month_usd=published.get("per_month_usd", config.cloud.per_month_usd),
         )
     events = EventHub()
+    reasoning = EventHub()
     remote_lane = RemoteLane(client, ledger, events, store, config.privacy)
     box_lane = BoxLane(client, store)
     tailnet = Tailnet()
@@ -662,14 +669,9 @@ def create_app(
             "guests": guests,
         })  # fmt: skip
 
-    async def egress_stream(request: Request) -> Response:
-        """The descriptors as they happen, SSE on this box's own port: the cockpit sees what
-        is leaving while it leaves. History is the ledger's `egress` rows, not this stream."""
-        if principal(request.headers, config.tokens) is None:
-            return _error(401, "local token missing or wrong", "invalid_api_key")
-
+    def sse_of(hub: EventHub) -> StreamingResponse:
         async def body() -> AsyncIterator[bytes]:
-            async with events.subscribe() as queue:
+            async with hub.subscribe() as queue:
                 while True:
                     event = await queue.get()
                     payload = json.dumps(event["data"])
@@ -678,6 +680,58 @@ def create_app(
         return StreamingResponse(
             body(), media_type="text/event-stream", headers={"cache-control": "no-store"}
         )
+
+    async def egress_stream(request: Request) -> Response:
+        """The descriptors as they happen, SSE on this box's own port: the cockpit sees what
+        is leaving while it leaves. History is the ledger's `egress` rows, not this stream."""
+        if principal(request.headers, config.tokens) is None:
+            return _error(401, "local token missing or wrong", "invalid_api_key")
+        return sse_of(events)
+
+    # The chat lane's calls in flight, each its own task so one can be cut without touching
+    # the request's: a cancelled request task would have to be told apart from a shutdown.
+    chat_calls: set[asyncio.Task] = set()
+
+    async def cuttable(call: Awaitable[Any]) -> Any:
+        """Await a step of a chat call so `/v1/chat/stop` can cut it."""
+        step = asyncio.ensure_future(call)
+        chat_calls.add(step)
+        try:
+            return await step
+        except asyncio.CancelledError:
+            if step.cancelled() and not asyncio.current_task().cancelling():
+                raise ChatStopped from None
+            raise
+        finally:
+            chat_calls.discard(step)
+
+    async def chat_stop(request: Request) -> Response:
+        """Cut every chat call in flight, for the Stop button. The cockpit's backend alone."""
+        who = principal(request.headers, config.tokens)
+        if who is None:
+            return _error(401, "local token missing or wrong", "invalid_api_key")
+        if who != SURFACE:
+            return _error(
+                403, f"principal {who!r} may not stop the chat: that is the {SURFACE}'s",
+                "principal_forbidden",
+            )
+        running = list(chat_calls)
+        for step in running:
+            step.cancel()
+        return JSONResponse({"stopped": len(running)})
+
+    async def reasoning_stream(request: Request) -> Response:
+        """The chat lane's reasoning as it is written, for the Talk panel. The owner's
+        thoughts in the model's words: the cockpit's backend alone reads them."""
+        who = principal(request.headers, config.tokens)
+        if who is None:
+            return _error(401, "local token missing or wrong", "invalid_api_key")
+        if who != SURFACE:
+            return _error(
+                403, f"principal {who!r} may not read the chat's reasoning: that is the "
+                f"{SURFACE}'s", "principal_forbidden",
+            )
+        return sse_of(reasoning)
 
     async def escalate(request: Request, key: str, purpose: str, who: str) -> JSONResponse:
         """The cloud lane. Our model from the pinned table, our budget, our fence — and one
@@ -1030,6 +1084,9 @@ def create_app(
         tracked_tokens = None
         model = None
         concept_summary = None
+        thinking_on = False
+        gathering = False
+        tools_offered: dict[str, dict] = {}
         if messages is not None:
             key = session_key(request.headers, messages)
             model = request_model(body)
@@ -1090,8 +1147,15 @@ def create_app(
                     payload["messages"] = compacted
                     payload_changed = True
             if isinstance(payload, dict) and payload.get("tools"):
-                payload["tools"] = compact_tools(payload["tools"], messages)
-                payload_changed = True
+                # Read before compaction, which can cut a schema down to a name and one line.
+                tools_offered = toolcalls.offered(payload)
+                # A tools block that changes between steps moves the prefix before the first
+                # checkpoint a hybrid model keeps, so llama-server re-reads the whole prompt:
+                # compaction waits until the window needs it (D.112).
+                size = tracked_tokens + len(json.dumps(payload["tools"])) // 4
+                if size > scroll.window_tokens * config.tool_compact_share:
+                    payload["tools"] = compact_tools(payload["tools"], messages)
+                    payload_changed = True
             if (
                 doubleshot is not None
                 and isinstance(payload, dict)
@@ -1137,6 +1201,21 @@ def create_app(
                 return await box_lane.chat(
                     name=target[0], model=target[1], payload=payload, path=path, who=who
                 )
+            # Only here, on the way to this box's own llama-server: the switch is for its
+            # model, and the lanes above never reach it.
+            if isinstance(payload, dict) and thinking.turn_on(
+                payload, who, request.headers.get(TASK_HEADER, "").strip()
+            ):
+                thinking_on = payload_changed = True
+            # The engine's chat asks for a whole reply. Read as a stream it is the same
+            # reply, and the reasoning can be shown while it is written.
+            if (messages is not None and isinstance(payload, dict) and not payload.get("stream")
+                    and thinking.lane_of(who, request.headers.get(TASK_HEADER, "").strip())
+                    == thinking.CHAT):
+                payload["stream"] = True
+                payload["stream_options"] = {"include_usage": True}
+                payload["return_progress"] = True
+                gathering = payload_changed = True
             if payload_changed:
                 body = json.dumps(payload).encode()
 
@@ -1152,6 +1231,55 @@ def create_app(
             principal=who,
         )
 
+        async def answer_without_thinking() -> tuple[httpx.Response | None, bytes]:
+            """Ask once more with thinking off, kept as an exchange of its own. None unless
+            the retry itself answered something."""
+            retried = thinking.without_thinking(body)
+            retry_id = store.begin(
+                method=request.method,
+                path=path,
+                upstream=str(url),
+                headers=recorded_headers,
+                body=retried,
+                principal=who,
+            )
+            try:
+                retry = await cuttable(client.send(
+                    client.build_request(
+                        request.method, url, content=retried,
+                        headers=_forwarded_request_headers(request),
+                    ),
+                    stream=True,
+                ))
+                answer = await retry.aread()
+                await retry.aclose()
+            except httpx.HTTPError as exc:
+                store.finish(retry_id, status=None, error=f"{type(exc).__name__}: {exc}")
+                return None, b""
+            except ChatStopped:
+                store.finish(retry_id, status=499, error="stopped")
+                raise
+            store.finish(
+                retry_id, status=retry.status_code,
+                headers=_returned_response_headers(retry), body=answer,
+            )
+            if retry.status_code != 200 or thinking.empty_reply(answer):
+                return None, b""
+            return retry, answer
+
+        async def settle(answer: bytes, content_type: str) -> None:
+            """Record the reply in the scroll and keep the scroll within its budget."""
+            if key is None:
+                return
+            reply = assistant_reply(answer, content_type)
+            if reply:
+                await record(key, "assistant", reply, model=model)
+            before = scroll.active_compaction(key)
+            scroll.evict_to_budget(key)
+            after = scroll.active_compaction(key)
+            if after is not None and (before is None or after["id"] != before["id"]):
+                await slots.save(key, slot_filename(key, after["id"]))
+
         # Held from the send to the end of the stream, so a guest never reaches the model
         # while the owner is using it. Every exit but the stream hands the mark back here.
         release_owner = gate.owner_start()
@@ -1161,7 +1289,8 @@ def create_app(
                 request.method, url, content=body, headers=_forwarded_request_headers(request)
             )
             try:
-                response = await client.send(upstream_request, stream=True)
+                sending = client.send(upstream_request, stream=True)
+                response = await (cuttable(sending) if gathering else sending)
             except httpx.HTTPError as exc:
                 store.finish(exchange_id, status=None, error=f"{type(exc).__name__}: {exc}")
                 return _error(
@@ -1189,6 +1318,8 @@ def create_app(
                 # preview and every tool schema down to a name and one line — before the
                 # loud failure. Not a policy decision, a last resort.
                 retried_body = compact_body(body, juice)
+                if gathering:
+                    retried_body = thinking.not_streamed(retried_body)
                 retry_request = client.build_request(
                     request.method,
                     url,
@@ -1213,15 +1344,8 @@ def create_app(
                         headers=headers,
                         body=retry_answer,
                     )
-                    if key is not None and retry_response.status_code == 200:
-                        reply = assistant_reply(retry_answer, headers.get("content-type", ""))
-                        if reply:
-                            await record(key, "assistant", reply, model=model)
-                        before = scroll.active_compaction(key)
-                        scroll.evict_to_budget(key)
-                        after = scroll.active_compaction(key)
-                        if after is not None and (before is None or after["id"] != before["id"]):
-                            await slots.save(key, slot_filename(key, after["id"]))
+                    if retry_response.status_code == 200:
+                        await settle(retry_answer, headers.get("content-type", ""))
                     return Response(
                         retry_answer,
                         status_code=retry_response.status_code,
@@ -1256,37 +1380,115 @@ def create_app(
                 )
 
             response_headers = _returned_response_headers(response)
+            streamed = "text/event-stream" in response.headers.get("content-type", "")
+            retried_note = "thinking left no answer; asked again without thinking"
+
+            gathered = gathering and streamed and response.status_code == 200
+            if gathered or (
+                (thinking_on or tools_offered) and response.status_code == 200 and not streamed
+            ):
+                if gathered:
+                    try:
+                        answer = await cuttable(thinking.gather(
+                            response.aiter_lines(),
+                            lambda delta: reasoning.publish(
+                                "reasoning", {"exchange": exchange_id, "delta": delta}
+                            ),
+                            lambda percent: reasoning.publish(
+                                "reasoning", {"exchange": exchange_id, "reading": percent}
+                            ),
+                        ))
+                    except thinking.StreamFailed as exc:
+                        store.finish(exchange_id, status=500, body=exc.body, error=str(exc))
+                        return Response(exc.body, 500, media_type="application/json")
+                    except httpx.HTTPError as exc:
+                        store.finish(exchange_id, status=None, error=f"{type(exc).__name__}: {exc}")
+                        return _error(
+                            502, f"upstream {config.upstream} failed mid-reply: {exc}",
+                            "upstream_error",
+                        )
+                    finally:
+                        await response.aclose()
+                    response_headers = {**response_headers, "content-type": "application/json"}
+                else:
+                    answer = await response.aread()
+                    await response.aclose()
+                original, note = answer, None
+                first_headers = response_headers
+                if thinking_on and thinking.empty_reply(answer):
+                    retry, retry_answer = await answer_without_thinking()
+                    if retry is not None:
+                        note = retried_note
+                        response_headers = _returned_response_headers(retry)
+                        answer = retry_answer
+                if recovered := toolcalls.recover(answer, tools_offered):
+                    answer = recovered
+                    made = "a tool call written as text, made a call"
+                    note = "; ".join(filter(None, [note, made]))
+                store.finish(
+                    exchange_id, status=200, headers=first_headers, body=original, error=note,
+                )
+                await settle(answer, response_headers.get("content-type", ""))
+                return Response(
+                    answer,
+                    status_code=200,
+                    headers=_with_budget_header(
+                        response_headers, tracked_tokens, scroll.window_tokens
+                    ),
+                    media_type=response_headers.get("content-type"),
+                )
 
             async def stream() -> AsyncIterator[bytes]:
+                # What was sent on, and what the upstream said: the same bytes unless a
+                # thinking retry replaced an empty reply, when the store keeps the original.
                 chunks: list[bytes] = []
+                original: list[bytes] = []
                 error: str | None = None
                 try:
-                    async for chunk in response.aiter_raw():
-                        chunks.append(chunk)
-                        yield chunk
+                    if not (thinking_on and streamed):
+                        async for chunk in response.aiter_raw():
+                            chunks.append(chunk)
+                            original.append(chunk)
+                            yield chunk
+                    else:
+                        watch = thinking.StreamWatch()
+                        held: list[bytes] = []
+                        async for line in response.aiter_lines():
+                            piece = (line + "\n").encode()
+                            original.append(piece)
+                            watch.feed(line)
+                            held.append(piece)
+                            if watch.said_something:
+                                out, held = b"".join(held), []
+                                chunks.append(out)
+                                yield out
+                        if held and response.status_code == 200:
+                            retry, retry_answer = await answer_without_thinking()
+                            if retry is not None:
+                                error = retried_note
+                                held = [thinking.as_stream(
+                                    thinking.reply_content(retry_answer), watch.reply_id,
+                                    watch.model,
+                                )]
+                        if held:
+                            out = b"".join(held)
+                            chunks.append(out)
+                            yield out
                 except httpx.HTTPError as exc:
                     error = f"{type(exc).__name__}: {exc}"
                     raise
                 finally:
                     release_owner()
                     await response.aclose()
-                    answer = b"".join(chunks)
                     store.finish(
                         exchange_id,
                         status=response.status_code,
                         headers=response_headers,
-                        body=answer,
+                        body=b"".join(original),
                         error=error,
                     )
-                    if key is not None and response.status_code == 200:
-                        reply = assistant_reply(answer, response_headers.get("content-type", ""))
-                        if reply:
-                            await record(key, "assistant", reply, model=model)
-                        before = scroll.active_compaction(key)
-                        scroll.evict_to_budget(key)
-                        after = scroll.active_compaction(key)
-                        if after is not None and (before is None or after["id"] != before["id"]):
-                            await slots.save(key, slot_filename(key, after["id"]))
+                    if response.status_code == 200:
+                        await settle(b"".join(chunks), response_headers.get("content-type", ""))
 
             handed_off = True
             return ReleasingStream(
@@ -1296,6 +1498,9 @@ def create_app(
                 headers=_with_budget_header(response_headers, tracked_tokens, scroll.window_tokens),
                 media_type=response.headers.get("content-type"),
             )
+        except ChatStopped:
+            store.finish(exchange_id, status=499, error="stopped")
+            return _error(499, "stopped by the owner", "stopped")
         finally:
             if not handed_off:
                 release_owner()
@@ -1379,6 +1584,8 @@ def create_app(
             Route("/v1/context/juice/{digest}", juice_retrieve),
             Route("/v1/cloud/ledger", cloud_ledger),
             Route("/v1/cloud/egress", egress_stream),
+            Route("/v1/chat/reasoning", reasoning_stream),
+            Route("/v1/chat/stop", chat_stop, methods=["POST"]),
             Route("/v1/tokens/spent", tokens_spent),
             Route("/v1/guests/usage", guests_usage),
             Route("/v1/models", models_route, methods=["GET"]),
@@ -1396,6 +1603,7 @@ def create_app(
     app.state.ledger = ledger
     app.state.guest_usage = guest_usage
     app.state.events = events
+    app.state.reasoning = reasoning
     app.state.gate = gate
     app.state.client = client
     app.state.boxes = box_lane

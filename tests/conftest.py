@@ -48,7 +48,7 @@ class FakeUpstream(httpx.AsyncBaseTransport):
         self.props: dict | None = None
         self.props_requests: list[httpx.Request] = []
         self.slot_requests: list[httpx.Request] = []
-        # A queue of (status, content) for chat/completions calls in order — the last
+        # A queue of (status, content[, headers]) for chat/completions calls in order — the last
         # entry repeats once exhausted. Unset (None), the fixed status/chunks above answer
         # every call, which is what every test but the context-length retry ones need.
         self.chat_queue: list[tuple[int, bytes]] | None = None
@@ -127,8 +127,11 @@ class FakeUpstream(httpx.AsyncBaseTransport):
 
         if self.chat_queue is not None:
             index = min(len(self.requests), len(self.chat_queue)) - 1
-            status, content = self.chat_queue[index]
-            return httpx.Response(status, headers=self.headers, content=content)
+            status, content, *headers = self.chat_queue[index]
+            return httpx.Response(
+                status, headers=headers[0] if headers else self.headers,
+                content=_chunks([content]),
+            )
 
         async def body() -> AsyncIterator[bytes]:
             for chunk in self.chunks:
@@ -221,6 +224,14 @@ def sharing_file(tmp_path, monkeypatch) -> Path:
     """No test reads the owner's real `sharing.json`; absent by default, which means off."""
     path = tmp_path / "sharing.json"
     monkeypatch.setenv("HAI_SHARING_FILE", str(path))
+    return path
+
+
+@pytest.fixture(autouse=True)
+def thinking_file(tmp_path, monkeypatch) -> Path:
+    """No test reads the owner's real `thinking.json`; absent by default, which means off."""
+    path = tmp_path / "thinking.json"
+    monkeypatch.setenv("HAI_THINKING_FILE", str(path))
     return path
 
 
