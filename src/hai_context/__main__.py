@@ -35,9 +35,20 @@ class _UnloggedProtocol(AutoHTTPProtocol):  # type: ignore[misc, valid-type]
         self.access_log = False
 
 
+#: Seconds a stop waits for open requests before cancelling them. The cockpit's backend holds
+#: `/v1/chat/reasoning` open forever, so uvicorn's default (wait for all) never finished a stop:
+#: systemd killed every restart after 90 s, and the cockpit lost its box models meanwhile.
+GRACE_S = 5
+
+
+def owner_config(app, host: str, port: int) -> uvicorn.Config:
+    return uvicorn.Config(app, host=host, port=port, log_level="info",
+                          timeout_graceful_shutdown=GRACE_S)
+
+
 def door_config(app, port: int) -> uvicorn.Config:
     return uvicorn.Config(app, host="127.0.0.1", port=port, log_level="info",
-                          http=_UnloggedProtocol)
+                          http=_UnloggedProtocol, timeout_graceful_shutdown=GRACE_S)
 
 
 async def serve(config: Config) -> None:
@@ -56,9 +67,7 @@ async def serve(config: Config) -> None:
     )
     door_task = asyncio.ensure_future(door.serve())
     try:
-        await uvicorn.Server(
-            uvicorn.Config(app, host=config.host, port=config.port, log_level="info")
-        ).serve()
+        await uvicorn.Server(owner_config(app, config.host, config.port)).serve()
     finally:
         door.should_exit = True
         await door_task
