@@ -7,11 +7,14 @@ from __future__ import annotations
 
 import base64
 import json
+import shutil
+import subprocess
 
 import httpx
 import pytest
 
 import tests.test_box_lane as lane
+from hai_context import boxes
 from hai_context.boxes import unglued
 from tests.test_box_lane import BOX_IP, KEY, OWNER, Tiiny
 from tests.test_guest_door import LOGIN, SHARING, talk, within
@@ -62,7 +65,9 @@ class SpeakingTiiny(Tiiny):
             return httpx.Response(200, json={
                 "audio_data": base64.b64encode(WAV).decode(), "sample_rate": 24000,
                 "duration": 1.0, "success": True, "error": None})
-        return httpx.Response(200, json={"text": self.heard})
+        # The real box hears only wav: a webm or mp3 clip comes back as an empty transcript.
+        heard = self.heard if b"RIFF" in request.content and b"WAVE" in request.content else ""
+        return httpx.Response(200, json={"text": heard})
 
 
 @pytest.fixture
@@ -128,6 +133,43 @@ async def test_the_owner_gets_a_transcript_and_the_box_gets_the_configured_model
     assert WAV in sent.content
     assert f'name="model"\r\n\r\n{ASR}'.encode() in sent.content
     assert b'name="response_format"\r\n\r\njson' in sent.content
+
+
+def webm() -> bytes:
+    """A one-second clip in the browser's recording format (MediaRecorder: webm/opus)."""
+    return subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=f=440:d=1", "-c:a", "libopus",
+         "-f", "webm", "pipe:1"], capture_output=True, check=True).stdout  # fmt: skip
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg is not installed")
+async def test_a_browser_recording_reaches_the_box_as_wav(owner, tiiny, box_on):
+    async with talk(owner) as c:
+        response = await within(c.post(TRANSCRIBE, headers=OWNER,
+                                       files={"file": ("recording.webm", webm(), "audio/webm")}))
+    assert response.json() == {"text": "Bonjour, ceci est un essai."}
+    (sent,) = [r for r in tiiny.seen if r.url.path == TRANSCRIBE]
+    assert b'filename="recording.wav"' in sent.content
+    assert b"Content-Type: audio/wav" in sent.content or b"content-type: audio/wav" in sent.content
+
+
+async def test_a_clip_that_is_not_audio_is_refused_before_the_box(owner, tiiny, box_on):
+    async with talk(owner) as c:
+        response = await within(c.post(TRANSCRIBE, headers=OWNER,
+                                       files={"file": ("x.webm", b"not audio", "audio/webm")}))
+    assert response.status_code == 415
+    assert not [r for r in tiiny.seen if r.url.path == TRANSCRIBE]
+
+
+async def test_without_ffmpeg_a_recording_is_refused_with_the_fix(owner, tiiny, box_on,
+                                                                   monkeypatch):
+    monkeypatch.setattr(boxes, "FFMPEG", "ffmpeg-not-installed-here")
+    async with talk(owner) as c:
+        response = await within(c.post(TRANSCRIBE, headers=OWNER,
+                                       files={"file": ("r.webm", b"\x1aE\xdf\xa3", "audio/webm")}))
+    assert response.status_code == 503
+    assert "ffmpeg" in response.json()["error"]["message"]
+    assert not [r for r in tiiny.seen if r.url.path == TRANSCRIBE]
 
 
 async def test_the_box_glued_partials_are_dropped_from_a_transcript(owner, tiiny, box_on):

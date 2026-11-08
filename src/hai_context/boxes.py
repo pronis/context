@@ -28,6 +28,7 @@ import ipaddress
 import json
 import os
 import re
+import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -68,6 +69,8 @@ MAX_SPEECH_CHARS = 4000
 MAX_AUDIO_BYTES = 25 * 1024 * 1024  # OpenAI's own limit for a transcription upload
 SPEECH_FORMATS = frozenset({"mp3", "wav", "opus", "aac", "flac", "pcm"})
 VOICE_START_S = 60.0
+FFMPEG = "ffmpeg"
+CONVERT_TIMEOUT_S = 60.0
 _GLUED = re.compile(r"(?<=[.!?])(?=[A-ZÀ-ÖØ-Þ])")
 # Share of the earlier pieces' words the final transcript must hold for them to be partials.
 PARTIAL_OVERLAP = 0.6
@@ -207,6 +210,43 @@ def _upload(content_type: str, raw: bytes) -> tuple[str, bytes, str] | None:
                 name = part.get_filename() or "audio.wav"
                 return name, data, part.get_content_type()
     return None
+
+
+class AudioError(Exception):
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+async def as_wav(data: bytes) -> bytes:
+    """The clip as 16 kHz mono wav. tiiny: its ASR hears only wav; webm (what a browser's
+    MediaRecorder makes) and mp3 come back as an empty transcript (seen 2026-11-08)."""
+    if data[:4] == b"RIFF" and data[8:12] == b"WAVE":
+        return data
+    # A file, not stdin: an mp4 or m4a recording keeps its index at the end, past a pipe's reach.
+    with tempfile.NamedTemporaryFile(prefix="hai-clip-") as clip:
+        clip.write(data)
+        clip.flush()
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                FFMPEG, "-v", "error", "-i", clip.name, "-ac", "1", "-ar", "16000",
+                "-f", "wav", "pipe:1", stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)  # fmt: skip
+        except FileNotFoundError:
+            raise AudioError(503, "only a wav clip can be heard until ffmpeg is installed on "
+                             "the owner's machine (apt or pacman install ffmpeg)") from None
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), CONVERT_TIMEOUT_S)
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
+            raise AudioError(413, "the clip took too long to convert") from None
+    at = out.find(b"data", 12)
+    if proc.returncode != 0 or at < 0 or len(out) <= at + 8:
+        raise AudioError(415, "the clip is not audio this machine can read")
+    # ffmpeg cannot seek back into a pipe, so the RIFF and data sizes are placeholders.
+    size = lambda n: n.to_bytes(4, "little")  # noqa: E731
+    return b"RIFF" + size(len(out) - 8) + out[8:at + 4] + size(len(out) - at - 8) + out[at + 8:]
 
 
 class BoxLane:
@@ -506,6 +546,11 @@ class BoxLane:
         if upload is None:
             return _error(400, "expected a multipart form with the clip as `file`",
                           "invalid_request")  # fmt: skip
+        try:
+            wav = await as_wav(upload[1])
+        except AudioError as exc:
+            return _error(exc.status, str(exc), "unsupported_audio")
+        upload = (Path(upload[0]).stem + ".wav", wav, "audio/wav")
         # tiiny: `verbose_json` is a 400; `json` is the only shape with the text alone.
         form = {"model": model, "response_format": "json"}
 
@@ -568,7 +613,7 @@ def _chats(row: dict) -> bool:
 
 
 __all__ = [
-    "PREFIX", "SPEECH_PATH", "SYNTHESIZE_PATH", "TRANSCRIBE_PATH", "Box", "BoxLane",
-    "box_target", "guest_name",
+    "PREFIX", "SPEECH_PATH", "SYNTHESIZE_PATH", "TRANSCRIBE_PATH", "AudioError", "Box",
+    "BoxLane", "as_wav", "box_target", "guest_name",
     "read_boxes", "unglued", "usb_url",
 ]  # fmt: skip
