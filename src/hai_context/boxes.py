@@ -44,6 +44,9 @@ from hai_context.guests import Gate, ReleasingStream
 DEFAULT_BOXES_FILE = "~/.config/hai/boxes.json"
 DEFAULT_KEY_DIR = "~/.config/hai/credentials"
 PREFIX = "box/"
+#: A chat naming this answers on the model running on the owner's box, else on this box's own
+#: model: "whichever local model is loaded", for a caller that does not mind which (a job).
+ANY_LOCAL = "any-local"
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 # The range a Tiiny's USB link takes (a /30 per device); a LAN address is refused, since its
 # plain HTTP would carry prompts and the key across a shared network.
@@ -396,6 +399,20 @@ class BoxLane:
         rows = response.json().get("data")
         return _ids([r for r in rows if isinstance(r, dict) and r.get("supports_chat") is not False]
                     if isinstance(rows, list) else [])  # fmt: skip
+
+    async def running(self) -> tuple[str, str] | None:
+        """(box name, model) of the first keyed box with a chat model running now, else None:
+        where an `ANY_LOCAL` chat goes. A box unplugged or locked is passed over."""
+        for box in read_boxes().values():
+            if not box_key(box.name):
+                continue
+            try:
+                found = await self.loaded(box)
+            except (httpx.HTTPError, ValueError, AttributeError):
+                continue
+            if found:
+                return box.name, found[0]
+        return None
 
     async def offered(self, names: tuple[str, ...]) -> dict[str, tuple[Box, str]]:
         """For the guest door: guest name -> (box, model id) of each model loaded on a box the

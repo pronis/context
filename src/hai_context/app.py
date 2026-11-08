@@ -19,7 +19,7 @@ from starlette.routing import Route
 
 from hai_context import thinking, toolcalls
 from hai_context.auth import CREDENTIAL_HEADERS, GATEWAY, SURFACE, principal, redact
-from hai_context.boxes import BoxLane, box_target, read_boxes
+from hai_context.boxes import ANY_LOCAL, BoxLane, box_target, read_boxes
 from hai_context.cloud import (
     PASSTHROUGH_PURPOSE,
     PASSTHROUGH_RESERVE_USD,
@@ -1197,7 +1197,10 @@ def create_app(
                     who=who,
                 )
             # A model on the owner's own box (boxes.py): local, so no fence and no ledger row.
-            if (target := box_target(model)) is not None and isinstance(payload, dict):
+            # "Whichever local model is loaded": the box's when one runs there, since it is the
+            # larger model; else on to this box's llama-server, which answers any name.
+            target = await box_lane.running() if model == ANY_LOCAL else box_target(model)
+            if target is not None and isinstance(payload, dict):
                 return await box_lane.chat(
                     name=target[0], model=target[1], payload=payload, path=path, who=who
                 )

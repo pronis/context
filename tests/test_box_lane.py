@@ -460,3 +460,37 @@ async def test_an_unplugged_box_lends_nothing_and_the_card_still_answers(
         response = await within(g.post(CHAT, json=chat(), headers=LOGIN))
     assert [m["id"] for m in listed] == ["model-a"]
     assert response.status_code == 200 and len(llama.chats) == 1
+
+
+# -- any-local: whichever local model is loaded, the box's first --------------
+
+
+async def test_any_local_answers_on_the_model_running_on_the_box(owner, tiiny, llama, box_on):
+    async with talk(owner) as c:
+        response = await within(c.post(CHAT, json=chat(model=boxes.ANY_LOCAL), headers=OWNER))
+    assert response.status_code == 200 and b"hi" in response.content
+    (sent,) = [r for r in tiiny.seen if r.url.path == CHAT]
+    # The running chat model, never the image model running beside it.
+    assert json.loads(sent.content)["model"] == "Ornith-1.0-35B"
+    assert llama.chats == []
+
+
+@pytest.mark.parametrize("why", ["nothing runs", "locked", "unplugged", "no key", "no box"])
+async def test_any_local_falls_back_to_this_cards_model(
+    owner, tiiny, llama, box_on, boxes_file, tmp_path, why
+):
+    if why == "nothing runs":
+        tiiny.running = [r for r in tiiny.running if r["type"] != "main"]
+    elif why == "locked":
+        tiiny.locked = True
+    elif why == "unplugged":
+        box_on(url="http://172.16.9.9")
+    elif why == "no key":
+        (tmp_path / "credentials" / "box-tiiny").unlink()
+    else:
+        boxes_file.unlink()
+    async with talk(owner) as c:
+        response = await within(c.post(CHAT, json=chat(model=boxes.ANY_LOCAL), headers=OWNER))
+    assert response.status_code == 200
+    assert len(llama.chats) == 1
+    assert [r for r in tiiny.seen if r.url.path == CHAT] == []
