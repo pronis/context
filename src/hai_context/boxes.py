@@ -190,7 +190,8 @@ class BoxLane:
 
     async def refusal(self, box: Box, response: httpx.Response, raw: bytes) -> JSONResponse:
         """A box's non-answer as the owner reads it. tiiny: after a reboot every route answers
-        502 until the TiinyOS app has unlocked it, so a 502 the catalogue repeats is that."""
+        502 until `tiiny login` has unlocked its encrypted data (seen 2026-11-08), so a 502 the
+        catalogue repeats is that."""
         if response.status_code == 401:
             return _error(503, f"{box.name}: its key was refused; paste it again in Setup",
                           "box_key")  # fmt: skip
@@ -200,8 +201,8 @@ class BoxLane:
             except httpx.HTTPError:
                 locked = False
             if locked:
-                return _error(503, f"{box.name} is locked; open the TiinyOS app once to unlock "
-                              "it", "box_locked")  # fmt: skip
+                return _error(503, f"{box.name} is locked; run `tiiny login` in a terminal to "
+                              "unlock it", "box_locked")  # fmt: skip
         try:
             error = json.loads(raw)["error"]
             message = str(error["message"])
@@ -322,7 +323,7 @@ class BoxLane:
         try:
             catalogue = await self._get(box, "/api/v1/models/?including_downloading=false")
             if catalogue.status_code == 502:
-                return gone("locked; open the TiinyOS app once to unlock it")
+                return gone("locked; run `tiiny login` in a terminal to unlock it")
             if catalogue.status_code == 401:
                 return gone("its key was refused; paste it again in Setup")
             catalogue.raise_for_status()
