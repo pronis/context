@@ -1513,11 +1513,17 @@ def create_app(
         which on a box that loads its model when needed would load it: the cockpit's menu
         asks this. The plain list is the local server's own answer and never waits on a
         friend: the engine's health probe gives it 2 seconds, and a remote that is offline
-        takes `LIST_SECONDS` to give up on, so mixing them kept the engine from starting."""
-        if request.query_params.get("shared") != "only":
+        takes `LIST_SECONDS` to give up on, so mixing them kept the engine from starting.
+        `?shared=boxes` is the boxes plugged in here alone, which the cockpit polls for its GPU
+        dot: a friend's box or another own box is asked only when a menu opens."""
+        shared = request.query_params.get("shared")
+        if shared not in ("only", "boxes"):
             return await proxy(request)
         if principal(request.headers, config.tokens) is None:
             return _error(401, "local token missing or wrong", "invalid_api_key")
+        if shared == "boxes":
+            boxed = await box_lane.models() if read_boxes() else []
+            return JSONResponse({"object": "list", "data": boxed})
         listed = await own_lane.models()
         # An own box shadows a remotes.json entry of the same name: its chats go the own way.
         mine = {m["owned_by"] for m in listed}

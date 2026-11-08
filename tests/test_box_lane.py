@@ -328,6 +328,18 @@ async def test_the_menu_lists_installed_chat_models_and_marks_the_running_one(
     }
 
 
+async def test_the_boxes_list_asks_the_boxes_alone(owner, tiiny, box_on, remotes_file):
+    # The cockpit's GPU dot polls this every 30 s; a friend's box is asked only when a menu opens.
+    remotes_file.write_text(json.dumps({"remotes": {"friend": {"url": "https://friend.tail0.ts.net:18710"}}}))
+    async with talk(owner) as c:
+        menu = (await within(c.get("/v1/models", params={"shared": "only"},
+                                   headers=OWNER))).json()["data"]  # fmt: skip
+        boxes = (await within(c.get("/v1/models", params={"shared": "boxes"},
+                                    headers=OWNER))).json()["data"]  # fmt: skip
+    assert any(m["id"].startswith("shared/friend") for m in menu), "the friend was never listed"
+    assert {m["id"] for m in boxes} == {f"box/tiiny/{QWEN}", "box/tiiny/Ornith-1.0-35B"}
+
+
 @pytest.mark.parametrize(
     ("setup", "reason"),
     [("locked", "locked"), ("no_key", "no key"), ("unplugged", "plugged in")],
