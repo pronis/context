@@ -1,0 +1,211 @@
+"""Speech through the box lane: the owner's box speaks and transcribes for the owner's own
+services and for the guests he lends the box to (`POST /v1/audio/speech`,
+`POST /v1/audio/transcriptions`, OpenAI-shaped, the model and voice the owner's config).
+"""
+
+from __future__ import annotations
+
+import json
+
+import httpx
+import pytest
+
+import tests.test_box_lane as lane
+from hai_context.boxes import unglued
+from tests.test_box_lane import BOX_IP, KEY, OWNER, Tiiny
+from tests.test_guest_door import LOGIN, SHARING, talk, within
+
+SPEECH = "/v1/audio/speech"
+TRANSCRIBE = "/v1/audio/transcriptions"
+TTS = "hexgrad/Kokoro-82M"
+ASR = "Qwen/Qwen3-ASR-1.7B"
+WAV = b"RIFF\x00\x00\x00\x00WAVEfmt fake audio"
+
+
+class SpeakingTiiny(Tiiny):
+    """The fake Tiiny with its speech routes: a model not running answers 404 until started."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.running += [{"model_id": ASR, "type": "ASR", "port": 9004}]
+        self.heard = "Bonjour, ceci est un essai."
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path not in (SPEECH, TRANSCRIBE):
+            return await super().handle_async_request(request)
+        request.read()
+        self.seen.append(request)
+        if request.headers.get("authorization") != f"Bearer {KEY}":
+            return httpx.Response(401, json={"code": 401, "msg": "Unauthorized"})
+        loaded = [r["model_id"] for r in self.running]
+        if path == SPEECH:
+            model = json.loads(request.content)["model"]
+        else:
+            model = ASR if f'name="model"\r\n\r\n{ASR}'.encode() in request.content else "?"
+        if model not in loaded:
+            return httpx.Response(404, json={"error": {"message": f'"{model}" is not loaded.',
+                                                       "type": "model_not_found", "code": 404}})
+        if path == SPEECH:
+            return httpx.Response(200, headers={"content-type": "audio/mpeg"}, content=b"ID3mp3")
+        return httpx.Response(200, json={"text": self.heard})
+
+
+@pytest.fixture
+def tiiny() -> SpeakingTiiny:
+    return SpeakingTiiny()
+
+
+# The box lane's own fixtures, built on this module's speaking `tiiny`.
+box_on, door, lent, llama, owner = lane.box_on, lane.door, lane.lent, lane.llama, lane.owner
+
+
+def spoken(sent: httpx.Request) -> dict:
+    return json.loads(sent.content)
+
+
+# -- the owner's services ------------------------------------------------------
+
+
+async def test_the_owner_hears_the_box_speak_with_the_configured_model_and_voice(
+    owner, tiiny, box_on
+):
+    tiiny.run(TTS)
+    async with talk(owner) as c:
+        response = await within(c.post(SPEECH, headers=OWNER, json={
+            "model": "tts-1", "input": "Bonjour", "voice": "nova", "response_format": "mp3"}))
+    assert response.status_code == 200
+    assert response.content == b"ID3mp3"
+    assert response.headers["content-type"] == "audio/mpeg"
+    (sent,) = [r for r in tiiny.seen if r.url.path == SPEECH]
+    assert spoken(sent) == {"model": TTS, "input": "Bonjour", "voice": "ff_siwis",
+                            "response_format": "mp3"}  # fmt: skip
+    assert sent.headers["authorization"] == f"Bearer {KEY}"
+
+
+async def test_a_voice_model_not_running_is_started_then_speaks(owner, tiiny, box_on):
+    async with talk(owner) as c:
+        response = await within(c.post(SPEECH, headers=OWNER, json={"input": "Salut"}))
+    assert response.status_code == 200 and response.content == b"ID3mp3"
+    assert any(r.url.path.endswith("/launch") and "Kokoro" in r.url.path for r in tiiny.seen)
+    # A voice model starts beside the chat model; nothing running is stopped for it.
+    assert not any(r.url.path.endswith("/stop") for r in tiiny.seen)
+
+
+async def test_the_owner_gets_a_transcript_and_the_box_gets_the_configured_model(
+    owner, tiiny, box_on
+):
+    async with talk(owner) as c:
+        response = await within(c.post(TRANSCRIBE, headers=OWNER, data={"model": "whisper-1"},
+                                       files={"file": ("clip.wav", WAV, "audio/wav")}))
+    assert response.status_code == 200
+    assert response.json() == {"text": "Bonjour, ceci est un essai."}
+    (sent,) = [r for r in tiiny.seen if r.url.path == TRANSCRIBE]
+    assert WAV in sent.content
+    assert f'name="model"\r\n\r\n{ASR}'.encode() in sent.content
+    assert b'name="response_format"\r\n\r\njson' in sent.content
+
+
+async def test_the_box_glued_partials_are_dropped_from_a_transcript(owner, tiiny, box_on):
+    tiiny.heard = ("Reminds me to call Nicholas tomorrow morning.Remind me to call Nicholas "
+                   "tomorrow morning about the pocket lab.")  # fmt: skip
+    async with talk(owner) as c:
+        response = await within(c.post(TRANSCRIBE, headers=OWNER,
+                                       files={"file": ("clip.wav", WAV, "audio/wav")}))
+    assert response.json() == {
+        "text": "Remind me to call Nicholas tomorrow morning about the pocket lab."
+    }
+
+
+@pytest.mark.parametrize(
+    ("heard", "kept"),
+    [
+        # Seen on the real box 2026-11-08 (English clips; French came back clean).
+        ("Reminds me to call Nicholas tomorrow morning.Remind me to call Nicholas tomorrow "
+         "morning about the pocket lab.",
+         "Remind me to call Nicholas tomorrow morning about the pocket lab."),
+        ("Remind me to call Nicholas tomorrow morning.About the pocket lab.Remind me to call "
+         "Nicholas tomorrow morning about the pocket lab.",
+         "Remind me to call Nicholas tomorrow morning about the pocket lab."),
+        ("Bonjour, ceci est un essai. Une deuxième phrase.",
+         "Bonjour, ceci est un essai. Une deuxième phrase."),
+        # Glued but unrelated: nothing is dropped.
+        ("I went home.Then the cat slept.", "I went home.Then the cat slept."),
+        ("  Version 2.0 is out.  ", "Version 2.0 is out."),
+        ("", ""),
+    ],
+)  # fmt: skip
+def test_unglued_keeps_the_final_only_when_the_earlier_pieces_were_its_partials(heard, kept):
+    assert unglued(heard) == kept
+
+
+@pytest.mark.parametrize(
+    ("path", "kwargs", "status"),
+    [
+        (SPEECH, {"json": {"input": ""}}, 400),
+        (SPEECH, {"json": {"input": "x" * 4001}}, 413),
+        (SPEECH, {"json": {"input": "x", "response_format": "exe"}}, 400),
+        (SPEECH, {"content": b"not json"}, 400),
+        (TRANSCRIBE, {"data": {"model": "x"}}, 400),
+        (TRANSCRIBE, {"content": b"plain", "headers": {"content-type": "text/plain"}}, 400),
+    ],
+)
+async def test_a_bad_speech_request_is_refused_before_the_box(
+    owner, tiiny, box_on, path, kwargs, status
+):
+    headers = {**OWNER, **kwargs.pop("headers", {})}
+    async with talk(owner) as c:
+        response = await within(c.post(path, headers=headers, **kwargs))
+    assert response.status_code == status
+    assert not [r for r in tiiny.seen if r.url.path in (SPEECH, TRANSCRIBE)]
+
+
+async def test_speech_needs_a_local_token(owner, tiiny, box_on):
+    async with talk(owner) as c:
+        for path in (SPEECH, TRANSCRIBE):
+            response = await within(c.post(path, json={"input": "x"}))
+            assert response.status_code == 401
+    assert not [r for r in tiiny.seen if r.url.path in (SPEECH, TRANSCRIBE)]
+
+
+async def test_an_unplugged_box_says_so(owner, box_on, tiiny):
+    box_on(url="http://172.16.9.9")
+    async with talk(owner) as c:
+        response = await within(c.post(SPEECH, headers=OWNER, json={"input": "x"}))
+    assert response.status_code == 502
+    assert "plugged in" in response.json()["error"]["message"]
+
+
+# -- guests ------------------------------------------------------------------
+
+
+async def test_a_guest_the_box_is_lent_to_hears_it_and_is_transcribed(door, lent, tiiny):
+    tiiny.run(TTS)
+    async with talk(door) as g:
+        heard = await within(g.post(SPEECH, headers=LOGIN, json={"input": "Bonjour"}))
+        said = await within(g.post(TRANSCRIBE, headers=LOGIN,
+                                   files={"file": ("clip.wav", WAV, "audio/wav")}))
+    assert heard.status_code == 200 and heard.content == b"ID3mp3"
+    assert said.json() == {"text": "Bonjour, ceci est un essai."}
+    assert all("tailscale-user-login" not in r.headers for r in tiiny.seen)
+
+
+async def test_a_guest_gets_no_speech_when_the_box_is_not_lent(door, box_on, tiiny, sharing_file):
+    sharing_file.write_text(json.dumps(SHARING))
+    async with talk(door) as g:
+        response = await within(g.post(SPEECH, headers=LOGIN, json={"input": "x"}))
+    assert response.status_code == 403
+    assert not [r for r in tiiny.seen if r.url.path == SPEECH]
+
+
+async def test_a_stranger_gets_no_speech(door, lent, tiiny):
+    async with talk(door) as g:
+        nobody = await within(g.post(SPEECH, json={"input": "x"}))
+        stranger = await within(g.post(SPEECH, json={"input": "x"},
+                                       headers={"tailscale-user-login": "who@github"}))
+    assert (nobody.status_code, stranger.status_code) == (401, 403)
+    assert not [r for r in tiiny.seen if r.url.path == SPEECH]
+
+
+def test_the_fake_box_is_on_the_usb_range():
+    assert BOX_IP.startswith("172.")

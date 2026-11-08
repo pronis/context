@@ -1542,6 +1542,16 @@ def create_app(
             return _error(400, "expected a JSON body naming the model to load", "invalid_request")
         return await box_lane.load(request.path_params["name"], model)
 
+    async def speech(request: Request) -> Response:
+        """The owner's box speaks or transcribes for a local service (`speech_box`)."""
+        if principal(request.headers, config.tokens) is None:
+            return _error(401, "local token missing or wrong", "invalid_api_key")
+        if request.url.path.endswith("/speech"):
+            return await box_lane.speak(request, name=config.speech_box,
+                                        model=config.speech_model, voice=config.speech_voice)
+        return await box_lane.transcribe(request, name=config.speech_box,
+                                         model=config.transcribe_model)  # fmt: skip
+
     async def remote_load(request: Request) -> Response:
         """Make a model on one of the owner's other boxes the one running there. The cockpit's
         backend alone, as for a box plugged in here."""
@@ -1590,6 +1600,8 @@ def create_app(
             Route("/v1/guests/usage", guests_usage),
             Route("/v1/models", models_route, methods=["GET"]),
             Route("/v1/boxes/{name}/load", box_load, methods=["POST"]),
+            Route("/v1/audio/speech", speech, methods=["POST"]),
+            Route("/v1/audio/transcriptions", speech, methods=["POST"]),
             Route("/v1/remotes/{name}/load", remote_load, methods=["POST"]),
             Route("/v1/{rest:path}", proxy, methods=["GET", "POST", "DELETE"]),
         ],

@@ -619,6 +619,20 @@ def create_guest_app(
         model_path = props.json().get("model_path") if props.status_code == 200 else None
         return _shared_loaded(ids, model_path if isinstance(model_path, str) else "", shared)
 
+    async def speech(request: Request, settings: Sharing, login: str) -> Response:
+        """The owner's box speaks and transcribes for a guest he lends that box to.
+        shortcut: not counted against the daily token cap beyond refusing a spent one; a
+        per-guest speech count joins `guest_usage` if someone leans on it."""
+        if boxes is None or config.speech_box not in settings.boxes:
+            return _error(403, "the owner does not lend speech", "speech_not_shared")
+        if settings.guests[login] - usage.spent_today(login) <= 0:
+            return _error(429, "daily token cap reached", "daily_cap")
+        if request.url.path == "/v1/audio/speech":
+            return await boxes.speak(request, name=config.speech_box, model=config.speech_model,
+                                     voice=config.speech_voice)  # fmt: skip
+        return await boxes.transcribe(request, name=config.speech_box,
+                                      model=config.transcribe_model)  # fmt: skip
+
     async def door(request: Request) -> Response:
         # Tailscale Serve sets this header and strips a client's copy; the listener is loopback
         # only, so nothing else can. The guest's Authorization header is never read.
@@ -628,7 +642,7 @@ def create_guest_app(
         route = (request.method, request.url.path)
         if route not in (
             ("GET", "/v1/models"), ("POST", "/v1/chat/completions"), ("GET", "/v1/search"),
-            ("POST", "/mcp"),
+            ("POST", "/mcp"), ("POST", "/v1/audio/speech"), ("POST", "/v1/audio/transcriptions"),
         ):
             return _error(404, "not found", "not_found")
         settings = read_sharing()
@@ -642,6 +656,8 @@ def create_guest_app(
             return await search(request, settings, login)
         if request.url.path == "/mcp":
             return await pages(request, settings, login)
+        if request.url.path.startswith("/v1/audio/"):
+            return await speech(request, settings, login)
         # A box the owner lends answers for itself; one unplugged or locked lends nothing.
         offers = await boxes.offered(settings.boxes) if boxes is not None and settings.boxes \
             else {}  # fmt: skip

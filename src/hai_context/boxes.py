@@ -20,6 +20,8 @@ code (it queued a second request instead) and a start that does not fit the NPU.
 from __future__ import annotations
 
 import asyncio
+import email.parser
+import email.policy
 import ipaddress
 import json
 import os
@@ -31,6 +33,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 import httpx
+from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from hai_context.guests import Gate, ReleasingStream
@@ -52,6 +55,17 @@ LOAD_POLL_S = 2.0
 # tiiny: the catalogue marks the model types that chat; anything else (images, OCR, speech)
 # is left off the menu.
 CHAT_TYPES = frozenset({"main", "chat", "llm", "text"})
+# Speech: the OpenAI routes the box serves (dev.tiiny.ai), a line of text and a clip at most.
+SPEECH_PATH = "/v1/audio/speech"
+TRANSCRIBE_PATH = "/v1/audio/transcriptions"
+SPEECH_TIMEOUT = httpx.Timeout(120.0, connect=5.0)
+MAX_SPEECH_CHARS = 4000
+MAX_AUDIO_BYTES = 25 * 1024 * 1024  # OpenAI's own limit for a transcription upload
+SPEECH_FORMATS = frozenset({"mp3", "wav", "opus", "aac", "flac", "pcm"})
+VOICE_START_S = 60.0
+_GLUED = re.compile(r"(?<=[.!?])(?=[A-ZÀ-ÖØ-Þ])")
+# Share of the earlier pieces' words the final transcript must hold for them to be partials.
+PARTIAL_OVERLAP = 0.6
 
 
 @dataclass(frozen=True)
@@ -153,6 +167,41 @@ def _error(status: int, message: str, code: str) -> JSONResponse:
 def _ids(listed: object, key: str = "id") -> list[str]:
     rows = listed if isinstance(listed, list) else []
     return [r[key] for r in rows if isinstance(r, dict) and isinstance(r.get(key), str)]
+
+
+def unglued(text: str) -> str:
+    """tiiny: Qwen3-ASR's `text` can carry the server's streaming partials glued, with no space,
+    before the final transcript ("...morning.Remind me ... lab.", seen on English clips
+    2026-11-08; French came back clean). The pieces before the last are dropped only when most
+    of their words are in the last, so a real "A.B" in a transcript stays."""
+    text = text.strip()
+    pieces = _GLUED.split(text)
+    if len(pieces) < 2:
+        return text
+    final = set(re.findall(r"\w+", pieces[-1].lower()))
+    earlier = re.findall(r"\w+", " ".join(pieces[:-1]).lower())
+    if earlier and sum(w in final for w in earlier) >= PARTIAL_OVERLAP * len(earlier):
+        return pieces[-1].strip()
+    return text
+
+
+def _upload(content_type: str, raw: bytes) -> tuple[str, bytes, str] | None:
+    """(filename, bytes, type) of the `file` part of a multipart form, by the stdlib's parser:
+    the one form this lane reads does not earn python-multipart."""
+    if not content_type.startswith("multipart/form-data"):
+        return None
+    message = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(
+        b"content-type: " + content_type.encode("latin-1") + b"\r\n\r\n" + raw
+    )
+    if not message.is_multipart():
+        return None
+    for part in message.iter_parts():
+        if part.get_param("name", header="content-disposition") == "file":
+            data = part.get_payload(decode=True)
+            if isinstance(data, bytes) and data:
+                name = part.get_filename() or "audio.wav"
+                return name, data, part.get_content_type()
+    return None
 
 
 class BoxLane:
@@ -367,7 +416,6 @@ class BoxLane:
             return _error(404, f"no box named {name!r} in boxes.json", "box_unknown")
         if not box_key(name):
             return _error(503, f"{name} has no key yet; paste it in Setup", "box_key")
-        quoted = quote(model, safe="")
         try:
             running = await self._get(box, "/api/v1/models/running")
             running.raise_for_status()
@@ -377,11 +425,7 @@ class BoxLane:
                 if isinstance(other, str) and other != model and _chats(row):
                     await self._post(box, f"/api/v1/models/{quote(other, safe='')}/stop", {})
             if model not in await self.loaded(box):
-                # tiiny: the clients disagree on the verb; the one the box does not know is 404.
-                started = await self._post(box, f"/api/v1/models/{quoted}/launch",
-                                           {"model_id": model})  # fmt: skip
-                if started.status_code in (404, 405):
-                    started = await self._post(box, f"/api/v1/models/{quoted}/start", {})
+                started = await self._start(box, model)
                 if started.status_code >= 400:
                     return await self.refusal(box, started, started.content)
         except httpx.HTTPError:
@@ -403,6 +447,97 @@ class BoxLane:
         return _error(504, f"{model} did not start on {name}; it may not fit beside what runs "
                       "there", "box_load_timeout")  # fmt: skip
 
+    async def _start(self, box: Box, model: str) -> httpx.Response:
+        """Ask the box to run `model` beside what runs there. tiiny: the clients disagree on the
+        verb; the one the box does not know is 404."""
+        quoted = quote(model, safe="")
+        started = await self._post(box, f"/api/v1/models/{quoted}/launch", {"model_id": model})
+        if started.status_code in (404, 405):
+            started = await self._post(box, f"/api/v1/models/{quoted}/start", {})
+        return started
+
+    async def speak(self, request: Request, *, name: str, model: str, voice: str) -> Response:
+        """`POST /v1/audio/speech` on the box: the caller's text, the owner's model and voice
+        (a client's own voice names a voice of another engine)."""
+        try:
+            asked = json.loads(await request.body())
+            text = asked["input"]
+            fmt = asked.get("response_format") or "mp3"
+        except (ValueError, KeyError, TypeError):
+            return _error(400, "expected a JSON body with the text as `input`", "invalid_request")
+        if not isinstance(text, str) or not text.strip():
+            return _error(400, "`input` is empty", "invalid_request")
+        if len(text) > MAX_SPEECH_CHARS:
+            return _error(413, f"`input` is over {MAX_SPEECH_CHARS} characters", "too_large")
+        if fmt not in SPEECH_FORMATS:
+            kinds = ", ".join(sorted(SPEECH_FORMATS))
+            return _error(400, f"response_format must be one of {kinds}", "invalid_request")
+        body = {"model": model, "input": text, "voice": voice, "response_format": fmt}
+        return await self._voice(name, model, lambda box: self._client.post(
+            box.url + SPEECH_PATH, json=body, headers=self.headers(box), timeout=SPEECH_TIMEOUT,
+            auth=None))  # fmt: skip
+
+    async def transcribe(self, request: Request, *, name: str, model: str) -> Response:
+        """`POST /v1/audio/transcriptions` on the box: the caller's clip, the owner's model, plain
+        JSON back with the box's glued partials taken out (`unglued`)."""
+        if int(request.headers.get("content-length") or 0) > MAX_AUDIO_BYTES:
+            return _error(413, f"the clip is over {MAX_AUDIO_BYTES} bytes", "too_large")
+        raw = await request.body()
+        if len(raw) > MAX_AUDIO_BYTES:
+            return _error(413, f"the clip is over {MAX_AUDIO_BYTES} bytes", "too_large")
+        upload = _upload(request.headers.get("content-type", ""), raw)
+        if upload is None:
+            return _error(400, "expected a multipart form with the clip as `file`",
+                          "invalid_request")  # fmt: skip
+        # tiiny: `verbose_json` is a 400; `json` is the only shape with the text alone.
+        form = {"model": model, "response_format": "json"}
+
+        def send(box: Box):
+            headers = {k: v for k, v in self.headers(box).items() if k != "content-type"}
+            return self._client.post(box.url + TRANSCRIBE_PATH, data=form,
+                                     files={"file": upload}, headers=headers,
+                                     timeout=SPEECH_TIMEOUT, auth=None)  # fmt: skip
+
+        answer = await self._voice(name, model, send)
+        if answer.status_code != 200:
+            return answer
+        try:
+            text = json.loads(answer.body)["text"]
+        except (ValueError, KeyError, TypeError):
+            return _error(502, f"{name} answered with something that is not a transcript",
+                          "box_error")  # fmt: skip
+        return JSONResponse({"text": unglued(text if isinstance(text, str) else "")})
+
+    async def _voice(self, name: str, model: str, send: Callable) -> Response:
+        """One speech call to the box, starting its model first when the box says it is not
+        running. Not behind the box's gate: a clip takes a second or two, and the box queues
+        a request beside a running chat instead of refusing it (seen 2026-11-08)."""
+        box = read_boxes().get(name)
+        if box is None:
+            return _error(404, f"no box named {name!r} in boxes.json", "box_unknown")
+        if not box_key(name):
+            return _error(503, f"{name} has no key yet; paste it in Setup", "box_key")
+        deadline: float | None = None
+        try:
+            while True:
+                response = await send(box)
+                if response.status_code != 404 or "not loaded" not in response.text:
+                    break
+                if deadline is None:
+                    deadline = time.monotonic() + VOICE_START_S
+                    started = await self._start(box, model)
+                    if started.status_code >= 400:
+                        return await self.refusal(box, started, started.content)
+                elif time.monotonic() > deadline:
+                    return _error(504, f"{model} did not start on {name}", "box_load_timeout")
+                await asyncio.sleep(LOAD_POLL_S)
+        except httpx.HTTPError:
+            return _error(502, f"{name} did not answer; is it plugged in?", "box_unreachable")
+        if response.status_code != 200:
+            return await self.refusal(box, response, response.content)
+        return Response(response.content, status_code=200,
+                        media_type=response.headers.get("content-type"))  # fmt: skip
+
     async def _post(self, box: Box, path: str, body: dict) -> httpx.Response:
         return await self._client.post(box.url + path, json=body, headers=self.headers(box),
                                        timeout=LIST_TIMEOUT, auth=None)  # fmt: skip
@@ -415,4 +550,7 @@ def _chats(row: dict) -> bool:
     return any(isinstance(k, str) and k.lower() in CHAT_TYPES for k in kinds)
 
 
-__all__ = ["PREFIX", "Box", "BoxLane", "box_target", "guest_name", "read_boxes", "usb_url"]
+__all__ = [
+    "PREFIX", "SPEECH_PATH", "TRANSCRIBE_PATH", "Box", "BoxLane", "box_target", "guest_name",
+    "read_boxes", "unglued", "usb_url",
+]  # fmt: skip

@@ -71,6 +71,12 @@ class Config:
     # Pages a lent research reads per pass (an extended run makes up to 4 passes); each page is
     # one model call, so this trades depth for wall clock. 3 read too little for the owner.
     research_sources: int = 6
+    # Speech the box lane lends (boxes.py): which box, its voice model and voice, and the model
+    # that transcribes. tiiny: Kokoro-82M runs off the NPU and has French; Qwen3-ASR came with it.
+    speech_box: str = "tiiny"
+    speech_model: str = "hexgrad/Kokoro-82M"
+    speech_voice: str = "ff_siwis"
+    transcribe_model: str = "Qwen/Qwen3-ASR-1.7B"
     window_tokens: int = DEFAULT_WINDOW_TOKENS
     # llama-server slots serving this session; correct only at -np 1 (slots.py).
     slot_parallel: int = 1
@@ -132,6 +138,10 @@ class Config:
             llama_backend=env.get("HAI_LLAMA_BACKEND", "127.0.0.1:18713"),
             searxng=env.get("HAI_SEARXNG_URL", "http://127.0.0.1:18711").rstrip("/"),
             research_sources=int(env.get("HAI_GUEST_RESEARCH_SOURCES", "6")),
+            speech_box=env.get("HAI_SPEECH_BOX", "tiiny"),
+            speech_model=env.get("HAI_SPEECH_MODEL", "hexgrad/Kokoro-82M"),
+            speech_voice=env.get("HAI_SPEECH_VOICE", "ff_siwis"),
+            transcribe_model=env.get("HAI_TRANSCRIBE_MODEL", "Qwen/Qwen3-ASR-1.7B"),
             window_tokens=int(env.get("HAI_CONTEXT_WINDOW", DEFAULT_WINDOW_TOKENS)),
             slot_parallel=int(env.get("HAI_CONTEXT_SLOT_PARALLEL", "1")),
             artifact_floor_bytes=int(env.get("HAI_CONTEXT_ARTIFACT_FLOOR", str(FLOOR_BYTES))),
