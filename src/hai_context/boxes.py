@@ -28,6 +28,7 @@ import ipaddress
 import json
 import os
 import re
+import struct
 import tempfile
 import time
 from collections.abc import Callable
@@ -227,10 +228,27 @@ class AudioError(Exception):
         self.status = status
 
 
+def _heard_as_is(data: bytes) -> bool:
+    """Whether the clip is already a 16 kHz mono 16-bit PCM wav. tiiny: a wav at another rate is
+    not resampled — a 48 kHz clip came back as Chinese (seen 2026-11-09)."""
+    if data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+        return False
+    at = 12
+    while at + 8 <= len(data):
+        size = int.from_bytes(data[at + 4:at + 8], "little")
+        if data[at:at + 4] == b"fmt ":
+            if size < 16 or at + 24 > len(data):
+                return False
+            kind, channels, rate, _, _, bits = struct.unpack("<HHIIHH", data[at + 8:at + 24])
+            return (kind, channels, rate, bits) == (1, 1, 16000, 16)
+        at += 8 + size + (size & 1)  # chunks are word-aligned
+    return False
+
+
 async def as_wav(data: bytes) -> bytes:
     """The clip as 16 kHz mono wav. tiiny: its ASR hears only wav; webm (what a browser's
     MediaRecorder makes) and mp3 come back as an empty transcript (seen 2026-11-08)."""
-    if data[:4] == b"RIFF" and data[8:12] == b"WAVE":
+    if _heard_as_is(data):
         return data
     # A file, not stdin: an mp4 or m4a recording keeps its index at the end, past a pipe's reach.
     with tempfile.NamedTemporaryFile(prefix="hai-clip-") as clip:
@@ -242,8 +260,8 @@ async def as_wav(data: bytes) -> bytes:
                 "-f", "wav", "pipe:1", stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)  # fmt: skip
         except FileNotFoundError:
-            raise AudioError(503, "only a wav clip can be heard until ffmpeg is installed on "
-                             "the owner's machine (apt or pacman install ffmpeg)") from None
+            raise AudioError(503, "only a 16 kHz mono wav can be heard until ffmpeg is installed "
+                             "on the owner's machine (apt or pacman install ffmpeg)") from None
         try:
             out, _ = await asyncio.wait_for(proc.communicate(), CONVERT_TIMEOUT_S)
         except TimeoutError:

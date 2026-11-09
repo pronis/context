@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import json
 import shutil
+import struct
 import subprocess
 
 import httpx
@@ -26,7 +27,17 @@ SYNTHESIZE = "/v1/synthesize"  # the box's native route; its OpenAI one fails fo
 TRANSCRIBE = "/v1/audio/transcriptions"
 TTS = "hexgrad/Kokoro-82M"
 ASR = "Qwen/Qwen3-ASR-1.7B"
-WAV = b"RIFF\x00\x00\x00\x00WAVEfmt fake audio"
+
+
+def pcm(rate: int = 16000, channels: int = 1, frames: int = 160) -> bytes:
+    """A silent PCM wav with a real header, 16-bit."""
+    data = b"\x00\x00" * channels * frames
+    fmt = struct.pack("<HHIIHH", 1, channels, rate, rate * channels * 2, channels * 2, 16)
+    return (b"RIFF" + struct.pack("<I", 36 + len(data)) + b"WAVEfmt " + struct.pack("<I", 16)
+            + fmt + b"data" + struct.pack("<I", len(data)) + data)
+
+
+WAV = pcm()  # what the box hears as is: 16 kHz mono
 
 
 class SpeakingTiiny(Tiiny):
@@ -153,6 +164,18 @@ async def test_a_browser_recording_reaches_the_box_as_wav(owner, tiiny, box_on):
     (sent,) = [r for r in tiiny.seen if r.url.path == TRANSCRIBE]
     assert b'filename="recording.wav"' in sent.content
     assert b"Content-Type: audio/wav" in sent.content or b"content-type: audio/wav" in sent.content
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg is not installed")
+async def test_a_wav_at_another_rate_reaches_the_box_at_16_khz_mono(owner, tiiny, box_on):
+    # tiiny: a 48 kHz wav passed through untouched came back as Chinese (seen 2026-11-09).
+    async with talk(owner) as c:
+        response = await within(c.post(TRANSCRIBE, headers=OWNER,
+                                       files={"file": ("clip.wav", pcm(48000, 2), "audio/wav")}))
+    assert response.status_code == 200
+    (sent,) = [r for r in tiiny.seen if r.url.path == TRANSCRIBE]
+    at = sent.content.index(b"WAVEfmt ") + 12
+    assert struct.unpack("<HHI", sent.content[at:at + 8]) == (1, 1, 16000)
 
 
 async def test_a_clip_that_is_not_audio_is_refused_before_the_box(owner, tiiny, box_on):
