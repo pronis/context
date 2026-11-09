@@ -47,6 +47,7 @@ class Tiiny(httpx.AsyncBaseTransport):
         ]
         self.running: list[dict] = [{"model_id": "Ornith-1.0-35B", "type": "main", "port": 9001},
                                     {"model_id": "Qwen-Image", "type": "image", "port": 9002}]
+        self.windows = {"Ornith-1.0-35B": 131072}  # `/v1/models` `context_window`, as TiinyOS has
         self.locked = False
         self.busy = False
         self.launch_verb = "launch"
@@ -68,7 +69,9 @@ class Tiiny(httpx.AsyncBaseTransport):
         loaded = [r["model_id"] for r in self.running]
         if path == "/v1/models":
             return httpx.Response(200, json={"data": [
-                {"id": r["model_id"], "supports_chat": r["type"] == "main"} for r in self.running
+                {"id": r["model_id"], "supports_chat": r["type"] == "main",
+                 **({"context_window": self.windows[r["model_id"]]}
+                    if r["model_id"] in self.windows else {})} for r in self.running
             ]})  # fmt: skip
         if path == "/api/v1/models/":
             return httpx.Response(200, json={"data": self.installed})
@@ -466,6 +469,16 @@ async def test_the_door_lists_the_box_models_beside_this_cards(door, lent):
     async with talk(door) as g:
         listed = (await within(g.get("/v1/models", headers=LOGIN))).json()["data"]
     assert [m["id"] for m in listed] == ["model-a", "Ornith-1.0-35B", "Qwen3-8B"]
+
+
+async def test_each_listed_model_says_how_much_it_can_read_when_its_server_says(door, lent, llama):
+    # The guest app sizes its reading of long documents by this (W5-7): the box's own
+    # `context_window`, the card's window from llama-server's /props, nothing when unknown.
+    llama.n_ctx = 32768
+    async with talk(door) as g:
+        listed = (await within(g.get("/v1/models", headers=LOGIN))).json()["data"]
+    windows = {m["id"]: m.get("context_length") for m in listed}
+    assert windows == {"model-a": 32768, "Ornith-1.0-35B": 131072, "Qwen3-8B": None}
 
 
 async def test_a_box_the_owner_does_not_lend_is_not_listed(door, box_on, tiiny, sharing_file):

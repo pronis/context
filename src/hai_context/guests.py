@@ -18,7 +18,7 @@ import re
 import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -525,6 +525,7 @@ class Loaded:
 
     name: str
     upstream_id: str
+    window: int | None = None  # tokens the server holds (llama-server's `n_ctx`), when it says
 
 
 def _shared_loaded(
@@ -643,8 +644,14 @@ def create_guest_app(
         response.raise_for_status()
         ids = [m["id"] for m in response.json().get("data", []) if isinstance(m.get("id"), str)]
         props = await client.get(config.upstream + "/props")
-        model_path = props.json().get("model_path") if props.status_code == 200 else None
-        return _shared_loaded(ids, model_path if isinstance(model_path, str) else "", shared)
+        said = props.json() if props.status_code == 200 else {}
+        model_path = said.get("model_path")
+        found = _shared_loaded(ids, model_path if isinstance(model_path, str) else "", shared)
+        settings = said.get("default_generation_settings")
+        n_ctx = settings.get("n_ctx") if isinstance(settings, dict) else None
+        if found and isinstance(n_ctx, int) and n_ctx > 0:
+            found = replace(found, window=n_ctx)
+        return found
 
     async def speech(request: Request, settings: Sharing, login: str) -> Response:
         """The owner's box speaks and transcribes for a guest he lends that box to.
@@ -725,6 +732,7 @@ def create_guest_app(
                 # Unloaded until needed: the owner's list names what the next request loads,
                 # and the chat that follows checks the loaded weights as always.
                 names = [_stem(m) for m in settings.models]
+                shared = None
             else:
                 try:
                     shared = await loaded(settings.models)
@@ -734,10 +742,18 @@ def create_guest_app(
                                       "upstream")  # fmt: skip
                     shared = None
                 names = [shared.name] if shared else []
+            # `context_length` (OpenRouter's field) when the server says it: the guest app
+            # sizes its reading of long documents by it.
+            windows = {shared.name: shared.window} if shared else {}
             taken = {n.lower() for n in names}
-            names += [boxes.guest_name(m) for key, (_, m) in offers.items() if key not in taken]
-            return JSONResponse({"object": "list", "data": [{"id": n, "object": "model"}
-                                                             for n in names]})  # fmt: skip
+            for key, (box, m) in offers.items():
+                if key not in taken:
+                    names.append(boxes.guest_name(m))
+                    windows[names[-1]] = boxes.window(box.name, m)
+            return JSONResponse({"object": "list", "data": [
+                {"id": n, "object": "model", **({"context_length": windows[n]}
+                                                if windows.get(n) else {})}
+                for n in names]})  # fmt: skip
         left_today = settings.guests[login] - usage.spent_today(login)
         if left_today <= 0:
             return _error(429, "daily token cap reached", "daily_cap")

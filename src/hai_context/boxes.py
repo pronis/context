@@ -324,6 +324,9 @@ class BoxLane:
         self._gates: dict[str, Gate] = {}
         # Image descriptions by image and request: a conversation resends its images each turn.
         self._described: OrderedDict[str, str] = OrderedDict()
+        # (box, model) -> the tokens the box says the model holds: its `/v1/models` row's
+        # `context_window`, kept from the last listing so the door can say it without asking again.
+        self._windows: dict[tuple[str, str], int] = {}
 
     # For the guest door, which cannot import this module (it imports the door's Gate).
     guest_name = staticmethod(guest_name)
@@ -526,8 +529,17 @@ class BoxLane:
         response = await self._get(box, "/v1/models")
         response.raise_for_status()
         rows = response.json().get("data")
-        return _ids([r for r in rows if isinstance(r, dict) and r.get("supports_chat") is not False]
-                    if isinstance(rows, list) else [])  # fmt: skip
+        chat = [r for r in rows if isinstance(r, dict) and r.get("supports_chat") is not False] \
+            if isinstance(rows, list) else []  # fmt: skip
+        for r in chat:
+            size = r.get("context_window")
+            if isinstance(r.get("id"), str) and isinstance(size, int) and size > 0:
+                self._windows[box.name, r["id"]] = size
+        return _ids(chat)
+
+    def window(self, box: str, model: str) -> int | None:
+        """The tokens `model` on `box` holds, as the box last listed it; None when it never said."""
+        return self._windows.get((box, model))
 
     async def running(self) -> tuple[str, str] | None:
         """(box name, model) of the first keyed box with a chat model running now, else None:

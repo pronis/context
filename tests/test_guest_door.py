@@ -50,6 +50,7 @@ class ModelServer(httpx.AsyncBaseTransport):
         self.answer = "hi"
         self.finish = False  # a real server ends its content with a finish_reason chunk
         self.file: str | None = "model-a.gguf"
+        self.n_ctx: int | None = None  # llama-server's window, under `default_generation_settings`
         self.chats: list[httpx.Request] = []
         self.listed = 0
         self.probed: list[str] = []
@@ -62,7 +63,10 @@ class ModelServer(httpx.AsyncBaseTransport):
             self.listed += 1
             return httpx.Response(200, json={"data": [{"id": self.alias}]})
         if request.url.path == "/props" and self.file:
-            return httpx.Response(200, json={"model_path": f"/models/{self.file}"})
+            props: dict = {"model_path": f"/models/{self.file}"}
+            if self.n_ctx:
+                props["default_generation_settings"] = {"n_ctx": self.n_ctx}
+            return httpx.Response(200, json=props)
         if request.url.path != CHAT:
             # /tokenize, /slots: the owner's app probes them, the door never does.
             self.probed.append(request.url.path)
