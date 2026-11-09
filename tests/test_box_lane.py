@@ -98,8 +98,14 @@ class Tiiny(httpx.AsyncBaseTransport):
         if sent["model"] not in loaded:
             return httpx.Response(404, json={"error": {"message": f'"{sent["model"]}" is not '
                                                        "loaded.", "type": "model_not_found"}})
+        images = [p["image_url"]["url"] for m in sent["messages"]
+                  if isinstance(m["content"], list) for p in m["content"]
+                  if p["type"] == "image_url"]  # fmt: skip
+        if len(images) > 1:  # what the real 35B did with two images: it fell over
+            return httpx.Response(500, json={"error": {"message": "the model crashed"}})
         if not sent.get("stream"):
-            return httpx.Response(200, json={"choices": [{"message": {"content": "hi"}}],
+            said = f"a photo of {images[0]}" if images else "hi"
+            return httpx.Response(200, json={"choices": [{"message": {"content": said}}],
                                              "usage": {"prompt_tokens": 5, "completion_tokens": 1}})
 
         async def body():
@@ -550,3 +556,79 @@ async def test_any_local_falls_back_to_this_cards_model(
     assert response.status_code == 200
     assert len(llama.chats) == 1
     assert [r for r in tiiny.seen if r.url.path == CHAT] == []
+
+
+# -- several images ------------------------------------------------------------------
+
+
+def photo(url: str) -> dict:
+    return {"type": "image_url", "image_url": {"url": url}}
+
+
+def photos_chat(*urls: str, text: str = "Which receipt is higher?", **extra) -> list[dict]:
+    return [{"role": "user", "content": [{"type": "text", "text": text}, *map(photo, urls)]}]
+
+
+def chats_sent(tiiny: Tiiny) -> list[dict]:
+    return [json.loads(r.content) for r in tiiny.seen if r.url.path == CHAT]
+
+
+def images_in(body: dict) -> int:
+    return boxes.image_count(body)
+
+
+async def test_the_owners_two_photos_go_to_the_box_one_per_request(owner, tiiny, box_on):
+    tiiny.run(QWEN)
+    body = box_chat(stream=False)
+    body["messages"] = photos_chat("data:a", "data:b")
+    async with talk(owner) as c:
+        response = await within(c.post(CHAT, json=body, headers=OWNER))
+    assert response.status_code == 200, response.text
+    *described, final = chats_sent(tiiny)
+    assert [images_in(b) for b in described] == [1, 1]
+    assert all("Which receipt is higher?" in b["messages"][0]["content"][0]["text"]
+               for b in described)  # fmt: skip
+    assert images_in(final) == 0
+    texts = [p["text"] for p in final["messages"][0]["content"]]
+    assert texts == ["Which receipt is higher?", "[Image 1, described: a photo of data:a]",
+                     "[Image 2, described: a photo of data:b]"]  # fmt: skip
+
+
+async def test_a_guests_two_photos_go_to_the_box_one_per_request(door, lent, tiiny):
+    body = chat(model="Qwen3-8B", stream=False)
+    body["messages"] = photos_chat("data:a", "data:b")
+    async with talk(door) as g:
+        response = await within(g.post(CHAT, json=body, headers=LOGIN))
+    assert response.status_code == 200, response.text
+    assert [images_in(b) for b in chats_sent(tiiny)] == [1, 1, 0]
+
+
+async def test_one_photo_goes_as_it_is_and_earlier_ones_are_not_read_twice(owner, tiiny, box_on):
+    tiiny.run(QWEN)
+    one = box_chat(stream=False)
+    one["messages"] = photos_chat("data:a")
+    async with talk(owner) as c:
+        assert (await within(c.post(CHAT, json=one, headers=OWNER))).status_code == 200
+        assert [images_in(b) for b in chats_sent(tiiny)] == [1]
+        # The next turn resends photo a beside a new one: only the new one is read.
+        two = box_chat(stream=False)
+        two["messages"] = [*photos_chat("data:a"), {"role": "assistant", "content": "ok"},
+                           *photos_chat("data:b", text="And this one?")]  # fmt: skip
+        assert (await within(c.post(CHAT, json=two, headers=OWNER))).status_code == 200
+        two_again = await within(c.post(CHAT, json=two, headers=OWNER))
+    assert two_again.status_code == 200
+    assert [images_in(b) for b in chats_sent(tiiny)] == [1, 1, 1, 0, 0]
+
+
+async def test_a_photo_the_box_cannot_read_ends_the_request_and_frees_the_box(
+    owner, tiiny, box_on
+):
+    tiiny.run(QWEN)
+    tiiny.busy = True
+    body = box_chat(stream=False)
+    body["messages"] = photos_chat("data:a", "data:b")
+    async with talk(owner) as c:
+        response = await within(c.post(CHAT, json=body, headers=OWNER))
+    assert response.status_code == 503 and response.json()["error"]["code"] == "box_busy"
+    assert len(chats_sent(tiiny)) == 1
+    assert owner.state.boxes.gate("tiiny")._owners == 0

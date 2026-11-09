@@ -24,6 +24,7 @@ import base64
 import binascii
 import email.parser
 import email.policy
+import hashlib
 import ipaddress
 import json
 import os
@@ -31,6 +32,7 @@ import re
 import struct
 import tempfile
 import time
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -84,6 +86,10 @@ CONVERT_TIMEOUT_S = 60.0
 _GLUED = re.compile(r"(?<=[.!?])(?=[A-ZÀ-ÖØ-Þ])|(?<=[a-zß-öø-ÿ])(?=[A-ZÀ-ÖØ-Þ][a-zß-öø-ÿ])")
 # Share of the earlier pieces' words the final transcript must hold for them to be partials.
 PARTIAL_OVERLAP = 0.6
+# The Tiiny's Qwen3.6-35B-A3B crashed on a chat holding two images, twice on 2026-11-09, and
+# took the model down for everyone; a chat with more is read one image per request first.
+IMAGE_NOTE_TOKENS = 400
+DESCRIBED_MAX = 64
 
 
 @dataclass(frozen=True)
@@ -282,15 +288,47 @@ async def as_wav(data: bytes) -> bytes:
     return b"RIFF" + size(len(out) - 8) + out[8:at + 4] + size(len(out) - at - 8) + out[at + 8:]
 
 
+class ImageError(Exception):
+    """An image the box could not describe; `response` is what the caller returns."""
+
+    def __init__(self, response: Response) -> None:
+        super().__init__("image not described")
+        self.response = response
+
+
+def _is_image(part: object) -> bool:
+    return isinstance(part, dict) and part.get("type") in ("image_url", "input_image")
+
+
+def image_count(payload: dict) -> int:
+    messages = payload.get("messages")
+    return sum(
+        _is_image(part)
+        for m in (messages if isinstance(messages, list) else [])
+        if isinstance(m, dict) and isinstance(m.get("content"), list)
+        for part in m["content"]
+    )
+
+
+def _describe_prompt(asked: str) -> str:
+    request = f" The request about it: «{asked}»." if asked else ""
+    return ("Describe this image for someone who cannot see it: what it shows, every text, "
+            "number and name in it word for word, and anything that bears on the request."
+            + request)
+
+
 class BoxLane:
     def __init__(self, client: httpx.AsyncClient, store) -> None:
         self._client = client
         self._store = store
         self._gates: dict[str, Gate] = {}
+        # Image descriptions by image and request: a conversation resends its images each turn.
+        self._described: OrderedDict[str, str] = OrderedDict()
 
     # For the guest door, which cannot import this module (it imports the door's Gate).
     guest_name = staticmethod(guest_name)
     busy = staticmethod(busy)
+    ImageError = ImageError
 
     def gate(self, name: str) -> Gate:
         """The box's own gate, shared with the guest door."""
@@ -354,6 +392,15 @@ class BoxLane:
             return _error(404, f"no box named {name!r} in boxes.json", "box_unknown")
         if not box_key(name):
             return _error(503, f"{name} has no key yet; paste it in Setup", "box_key")
+        release_owner = self.gate(name).owner_start()
+        try:
+            payload = await self.one_image_each(box, model, payload)
+        except ImageError as exc:
+            release_owner()
+            return exc.response
+        except BaseException:
+            release_owner()
+            raise
         wire = self.wire({**payload, "model": model})
         exchange_id = self._store.begin(
             method="POST",
@@ -363,7 +410,6 @@ class BoxLane:
             body=wire,
             principal=who,
         )
-        release_owner = self.gate(name).owner_start()
         handed_off = False
         try:
             try:
@@ -417,6 +463,62 @@ class BoxLane:
         finally:
             if not handed_off:
                 release_owner()
+
+    async def one_image_each(self, box: Box, model: str, payload: dict) -> dict:
+        """The payload as the box can take it: with more than one image, each image is first
+        described alone (with its message's text), and the descriptions replace the images.
+        Raises ImageError with the response to return when a description fails."""
+        if image_count(payload) <= 1:
+            return payload
+        seen = 0
+        messages = []
+        for m in payload["messages"]:
+            content = m.get("content") if isinstance(m, dict) else None
+            if not isinstance(content, list) or not any(map(_is_image, content)):
+                messages.append(m)
+                continue
+            asked = " ".join(str(p.get("text") or "") for p in content
+                             if isinstance(p, dict) and p.get("type") == "text").strip()
+            parts = []
+            for part in content:
+                if not _is_image(part):
+                    parts.append(part)
+                    continue
+                seen += 1
+                said = await self._describe(box, model, part, asked, seen)
+                parts.append({"type": "text", "text": f"[Image {seen}, described: {said}]"})
+            messages.append({**m, "content": parts})
+        return {**payload, "messages": messages}
+
+    async def _describe(self, box: Box, model: str, image: dict, asked: str, n: int) -> str:
+        key = hashlib.sha256(json.dumps([model, image, asked], sort_keys=True).encode()).hexdigest()
+        if (hit := self._described.get(key)) is not None:
+            self._described.move_to_end(key)
+            return hit
+        body = self.wire({"model": model, "stream": False, "max_tokens": IMAGE_NOTE_TOKENS,
+                          "messages": [{"role": "user", "content": [
+                              {"type": "text", "text": _describe_prompt(asked)}, image]}]})
+        try:
+            response = await self._client.send(self.request(box, body), auth=None)
+        except httpx.HTTPError as exc:
+            raise ImageError(_error(502, f"{box.name} did not answer while reading image {n}",
+                                    "box_unreachable")) from exc
+        raw = response.content
+        if response.status_code != 200 or busy(raw):
+            refused = (_error(503, f"{box.name} is busy with another request; retry shortly",
+                              "box_busy") if response.status_code == 200
+                       else await self.refusal(box, response, raw))
+            raise ImageError(refused)
+        try:
+            said = str(json.loads(raw)["choices"][0]["message"]["content"] or "").strip()
+        except (ValueError, KeyError, IndexError, TypeError):
+            said = ""
+        if not said:
+            raise ImageError(_error(502, f"{box.name} said nothing about image {n}", "box_error"))
+        self._described[key] = said
+        while len(self._described) > DESCRIBED_MAX:
+            self._described.popitem(last=False)
+        return said
 
     async def loaded(self, box: Box) -> list[str]:
         """The chat models running on the box now. tiiny: `/v1/models` lists loaded ones only,

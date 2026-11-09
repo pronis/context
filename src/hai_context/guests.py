@@ -809,7 +809,11 @@ def create_guest_app(
             """The model's answer once the guest holds it. A `ReleasingStream` takes over
             the hold and the login's mark; any other response leaves both to the caller."""
             if on_box is not None and boxes is not None:
-                upstream_request = boxes.request(on_box[0], boxes.wire(body))
+                try:
+                    sent = await boxes.one_image_each(on_box[0], body["model"], body)
+                except boxes.ImageError as exc:
+                    return exc.response
+                upstream_request = boxes.request(on_box[0], boxes.wire(sent))
             else:
                 upstream_request = client.build_request(
                     "POST",
