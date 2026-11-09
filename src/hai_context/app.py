@@ -1063,6 +1063,20 @@ def create_app(
             raise
 
     async def proxy(request: Request) -> StreamingResponse | JSONResponse:
+        """`forward`, holding guests off a box from the moment an owner's request names its
+        model: the work before the box lane (recording, rewrites) took over a second live, and
+        a guest asking meanwhile went first. The box lane holds its own mark to the stream's end."""
+        target = None
+        if principal(request.headers, config.tokens) is not None:
+            target = box_target(request_model(await request.body()))
+        release = box_lane.gate(target[0]).owner_start() if target else None
+        try:
+            return await forward(request)
+        finally:
+            if release is not None:
+                release()
+
+    async def forward(request: Request) -> StreamingResponse | JSONResponse:
         body = await request.body()
         path = request.url.path
         recorded_headers = redact(request.headers)

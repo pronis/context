@@ -312,6 +312,36 @@ async def test_an_owner_request_on_the_box_holds_a_guest_on_the_box(
     assert owner.state.gate._owners == 0 and owner.state.boxes.gate("tiiny")._owners == 0
 
 
+
+async def test_an_owner_request_holds_the_box_before_its_own_work_ends(
+    owner, door, tiiny, box_on, sharing_file, monkeypatch
+):
+    """The owner's request holds a guest back from the moment it names a box model, not only
+    once it reaches the box: its memory and prompt work took over a second live, and a guest
+    asking meanwhile went first (2026-11-09)."""
+    sharing_file.write_text(json.dumps({**SHARING, "boxes": ["tiiny"]}))
+    tiiny.run(QWEN)
+    working = asyncio.Event()
+    lane_chat = boxes.BoxLane.chat
+
+    async def slow_work(self, **kw):
+        await working.wait()  # the owner's request, still before the box lane
+        return await lane_chat(self, **kw)
+
+    monkeypatch.setattr(boxes.BoxLane, "chat", slow_work)
+    tiiny.go.set()
+    async with talk(owner) as o, talk(door) as g:
+        first = asyncio.ensure_future(o.post(CHAT, json=box_chat(), headers=OWNER))
+        await asyncio.sleep(0.05)
+        guest = asyncio.ensure_future(g.post(CHAT, json=chat(model="Qwen3-8B"), headers=LOGIN))
+        await asyncio.sleep(0.1)
+        assert not guest.done()
+        working.set()
+        assert (await within(first)).status_code == 200
+        assert (await within(guest)).status_code == 200
+    assert owner.state.boxes.gate("tiiny")._owners == 0
+
+
 # -- the menu's list and loading ---------------------------------------------
 
 
