@@ -29,6 +29,7 @@ DEFAULT_TOKEN_DIR = "~/.config/hai/tokens"
 # mints it). Never under tokens/: every file there names a principal of this proxy.
 DEFAULT_BACKEND_KEY_FILE = "~/.config/hai/credentials/llama"
 DEFAULT_DB = "~/.local/share/hai/context/transcripts.sqlite3"
+DEFAULT_GUEST_UPDATES = "~/.local/share/hai/context/guest-updates"
 # The context the upstream model serves; eviction starts at 80% of it (scroll.EVICT_AT).
 DEFAULT_WINDOW_TOKENS = 8192
 # refine.py's seam applied to the OUTGOING prompt instead of an evicted span's headline —
@@ -71,6 +72,9 @@ class Config:
     # Pages a lent research reads per pass (an extended run makes up to 4 passes); each page is
     # one model call, so this trades depth for wall clock. 3 read too little for the owner.
     research_sources: int = 6
+    # The folder the door serves the guest app's updates from (`GET /updates/<file>`): the
+    # owner's signed installer and its `latest.json`. "" serves none.
+    guest_updates: str = ""
     # Speech the box lane lends (boxes.py): which box, its voice model and voice, and the model
     # that transcribes. tiiny: Kokoro-82M runs off the NPU and has French; Qwen3-ASR came with it.
     speech_box: str = "tiiny"
@@ -138,6 +142,9 @@ class Config:
             llama_backend=env.get("HAI_LLAMA_BACKEND", "127.0.0.1:18713"),
             searxng=env.get("HAI_SEARXNG_URL", "http://127.0.0.1:18711").rstrip("/"),
             research_sources=int(env.get("HAI_GUEST_RESEARCH_SOURCES", "6")),
+            guest_updates=str(
+                Path(env.get("HAI_GUEST_UPDATES", DEFAULT_GUEST_UPDATES)).expanduser()
+            ),
             speech_box=env.get("HAI_SPEECH_BOX", "tiiny"),
             speech_model=env.get("HAI_SPEECH_MODEL", "hexgrad/Kokoro-82M"),
             speech_voice=env.get("HAI_SPEECH_VOICE", "ff_siwis"),

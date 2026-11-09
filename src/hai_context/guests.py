@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING
 import httpx
 from starlette.applications import Starlette
 from starlette.requests import ClientDisconnect, Request
-from starlette.responses import JSONResponse, Response, StreamingResponse
+from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
@@ -660,6 +660,19 @@ def create_guest_app(
         return await boxes.transcribe(request, name=config.speech_box,
                                       model=config.transcribe_model)  # fmt: skip
 
+    def update_file(request: Request, login: str) -> Response:
+        """The guest app's updater: `latest.json` and the signed installer it names, read from
+        the owner's updates folder. Only a file directly in that folder is served."""
+        folder = Path(config.guest_updates).resolve() if config.guest_updates else None
+        path = folder / request.url.path.removeprefix("/updates/") if folder else None
+        if path is None or path.resolve().parent != folder or not path.is_file():
+            return _error(404, "no such update", "not_found")
+        if path.name == "latest.json":
+            # The app sends its own version, so this line is how the owner sees an update land.
+            logger.info("guest app check: %s runs %s", login,
+                        request.query_params.get("current", "unknown")[:32])  # fmt: skip
+        return FileResponse(path)
+
     async def door(request: Request) -> Response:
         # Tailscale Serve sets this header and strips a client's copy; the listener is loopback
         # only, so nothing else can. The guest's Authorization header is never read.
@@ -683,7 +696,8 @@ def create_guest_app(
                 response.headers["vary"] = "Origin"
             return response
         route = (request.method, request.url.path)
-        if route not in (
+        update = request.method == "GET" and request.url.path.startswith("/updates/")
+        if not update and route not in (
             ("GET", "/v1/models"), ("POST", "/v1/chat/completions"), ("GET", "/v1/search"),
             ("POST", "/mcp"), ("POST", "/v1/audio/speech"), ("POST", "/v1/audio/transcriptions"),
         ):
@@ -695,6 +709,8 @@ def create_guest_app(
             return _error(401, "no Tailscale identity on the request", "unauthenticated")
         if login not in settings.guests:
             return _error(403, "this login is not on the owner's guest list", "not_a_guest")
+        if update:
+            return update_file(request, login)
         if request.url.path == "/v1/search":
             return await search(request, settings, login)
         if request.url.path == "/mcp":

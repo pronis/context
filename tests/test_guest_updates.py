@@ -1,0 +1,82 @@
+"""The guest door's app updates: the owner's signed installer and its `latest.json`, served to
+the guest list from one folder, and each check logged with the version the app reports."""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import replace
+
+import httpx
+import pytest
+
+from hai_context.guests import Gate, create_guest_app
+
+LOGIN = {"tailscale-user-login": "friend@github"}
+SHARING = {"on": True, "models": ["model-a"], "guests": {"friend@github": {"daily_tokens": 100}}}
+LATEST = {"version": "1.0.6", "platforms": {"windows-x86_64": {"signature": "s", "url": "u"}}}
+
+
+@pytest.fixture
+def folder(tmp_path):
+    updates = tmp_path / "guest-updates"
+    updates.mkdir()
+    (updates / "latest.json").write_text(json.dumps(LATEST))
+    (updates / "OpenJarvis_1.0.6_x64-setup.exe").write_bytes(b"MZ installer")
+    (tmp_path / "secret.txt").write_text("outside the folder")
+    return updates
+
+
+@pytest.fixture
+def door(config, sharing_file, folder):
+    sharing_file.write_text(json.dumps(SHARING))
+    model = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: pytest.fail("model hit")))
+    return create_guest_app(replace(config, guest_updates=str(folder)), Gate(), model)
+
+
+def talk(app) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://ctx")
+
+
+async def test_a_guest_gets_the_manifest_and_the_installer_and_the_check_is_logged(door, caplog):
+    caplog.set_level(logging.INFO, logger="hai_context.guests")
+    async with talk(door) as guest:
+        manifest = await guest.get("/updates/latest.json", headers=LOGIN,
+                                   params={"current": "1.0.5"})  # fmt: skip
+        installer = await guest.get("/updates/OpenJarvis_1.0.6_x64-setup.exe", headers=LOGIN)
+
+    assert manifest.status_code == 200
+    assert manifest.json() == LATEST
+    assert installer.status_code == 200
+    assert installer.content == b"MZ installer"
+    assert "guest app check: friend@github runs 1.0.5" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/updates/", "/updates/missing.exe", "/updates/../secret.txt", "/updates/%2E%2E/secret.txt",
+     "/updates/..%2Fsecret.txt", "/updates/sub/latest.json"],
+)  # fmt: skip
+async def test_nothing_outside_the_folder_is_served(door, path):
+    async with talk(door) as guest:
+        answer = await guest.get(path, headers=LOGIN)
+
+    assert answer.status_code == 404
+    assert b"outside the folder" not in answer.content
+
+
+async def test_a_non_guest_and_no_identity_get_no_update(door):
+    async with talk(door) as stranger:
+        no_login = await stranger.get("/updates/latest.json")
+        other = await stranger.get("/updates/latest.json", headers={"tailscale-user-login": "x@y"})
+
+    assert (no_login.status_code, other.status_code) == (401, 403)
+
+
+async def test_no_folder_configured_serves_nothing(config, sharing_file):
+    sharing_file.write_text(json.dumps(SHARING))
+    app = create_guest_app(config, Gate(), httpx.AsyncClient())
+    async with talk(app) as guest:
+        answer = await guest.get("/updates/latest.json", headers=LOGIN)
+
+    assert answer.status_code == 404
