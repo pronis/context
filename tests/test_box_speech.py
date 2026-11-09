@@ -146,6 +146,25 @@ async def test_the_owner_gets_a_transcript_and_the_box_gets_the_configured_model
     assert WAV in sent.content
     assert f'name="model"\r\n\r\n{ASR}'.encode() in sent.content
     assert b'name="response_format"\r\n\r\njson' in sent.content
+    assert b'name="language"' not in sent.content  # left to the box to guess
+
+
+async def test_the_language_asked_for_reaches_the_box(owner, tiiny, box_on):
+    async with talk(owner) as c:
+        response = await within(c.post(TRANSCRIBE, headers=OWNER, data={"language": "nl"},
+                                       files={"file": ("clip.wav", WAV, "audio/wav")}))
+    assert response.status_code == 200
+    (sent,) = [r for r in tiiny.seen if r.url.path == TRANSCRIBE]
+    assert b'name="language"\r\n\r\nnl' in sent.content
+
+
+async def test_a_language_that_is_not_a_code_is_refused_before_the_box(owner, tiiny, box_on):
+    async with talk(owner) as c:
+        response = await within(c.post(TRANSCRIBE, headers=OWNER,
+                                       data={"language": 'nl"\r\nname="model"'},
+                                       files={"file": ("clip.wav", WAV, "audio/wav")}))
+    assert response.status_code == 400
+    assert not [r for r in tiiny.seen if r.url.path == TRANSCRIBE]
 
 
 def webm() -> bytes:

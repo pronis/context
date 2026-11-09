@@ -128,6 +128,8 @@ def usb_url(raw: object) -> str | None:
     return f"http://{address}" + (f":{port}" if port else "")
 
 
+# OpenAI's `language` (ISO 639-1, "nl") or a language name: only letters reach the box.
+_LANGUAGE = re.compile(r"[A-Za-z]{2,20}(-[A-Za-z]{2,4})?")
 _HOST = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)*$")
 
 
@@ -203,9 +205,9 @@ def unglued(text: str) -> str:
     return text
 
 
-def _upload(content_type: str, raw: bytes) -> tuple[str, bytes, str] | None:
-    """(filename, bytes, type) of the `file` part of a multipart form, by the stdlib's parser:
-    the one form this lane reads does not earn python-multipart."""
+def _upload(content_type: str, raw: bytes) -> tuple[str, bytes, str, str] | None:
+    """(filename, bytes, type, language) of the `file` and `language` parts of a multipart form,
+    by the stdlib's parser: the one form this lane reads does not earn python-multipart."""
     if not content_type.startswith("multipart/form-data"):
         return None
     message = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(
@@ -213,13 +215,17 @@ def _upload(content_type: str, raw: bytes) -> tuple[str, bytes, str] | None:
     )
     if not message.is_multipart():
         return None
+    upload, language = None, ""
     for part in message.iter_parts():
-        if part.get_param("name", header="content-disposition") == "file":
+        field = part.get_param("name", header="content-disposition")
+        if field == "file" and upload is None:
             data = part.get_payload(decode=True)
             if isinstance(data, bytes) and data:
-                name = part.get_filename() or "audio.wav"
-                return name, data, part.get_content_type()
-    return None
+                upload = part.get_filename() or "audio.wav", data, part.get_content_type()
+        elif field == "language":
+            value = part.get_payload(decode=True)
+            language = value.decode("latin-1").strip() if isinstance(value, bytes) else ""
+    return None if upload is None else (*upload, language)
 
 
 class AudioError(Exception):
@@ -589,9 +595,14 @@ class BoxLane:
             wav = await as_wav(upload[1])
         except AudioError as exc:
             return _error(exc.status, str(exc), "unsupported_audio")
+        language = upload[3]
+        if language and not _LANGUAGE.fullmatch(language):
+            return _error(400, "`language` is a language code such as nl", "invalid_request")
         upload = (Path(upload[0]).stem + ".wav", wav, "audio/wav")
         # tiiny: `verbose_json` is a 400; `json` is the only shape with the text alone.
         form = {"model": model, "response_format": "json"}
+        if language:  # left out, the box guesses the language from the clip
+            form["language"] = language
 
         def send(box: Box):
             headers = {k: v for k, v in self.headers(box).items() if k != "content-type"}
