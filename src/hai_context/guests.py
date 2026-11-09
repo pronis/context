@@ -74,6 +74,17 @@ ALLOWED_FIELDS = (
     "max_tokens", "max_completion_tokens", "stream", "stream_options", "response_format",
     "chat_template_kwargs", "reasoning_effort",
 )  # fmt: skip
+# Added to the system message of a chat that offers `web_search`: a guest build's own prompt says
+# the model runs locally, and the model then denies having internet or blames a failed search on
+# its connection. shortcut: a constant, not a `sharing.json` key; make it one if an owner wants
+# other words.
+WEB_SEARCH_NOTE = (
+    "You reach the internet through your web_search tool (and research, when offered). "
+    "For anything current (news, prices, weather, today's facts) call web_search before "
+    "answering. Asked whether you have internet access, say yes, through web search. If a "
+    "search fails or finds nothing, say that the search failed or found nothing and try other "
+    "words; never say you have no internet access. Cite the source URLs you used."
+)
 # How often a running guest answer looks for another program on the card, under `stop`.
 GPU_POLL_S = 5.0
 # The NVIDIA device itself: a program drawing or computing on the card holds it. A Chromium or
@@ -438,7 +449,27 @@ def guest_body(raw: bytes, max_tokens: int = DEFAULT_MAX_TOKENS) -> dict | None:
     body["stream"] = parsed.get("stream") is True
     if body["stream"]:
         body["stream_options"] = {"include_usage": True}
+    _note_web_search(body)
     return body
+
+
+def _note_web_search(body: dict) -> None:
+    """Adds `WEB_SEARCH_NOTE` to the first system message, or a new one, if web_search is on."""
+    tools = body.get("tools")
+    if not isinstance(tools, list) or not any(
+        isinstance(t, dict) and isinstance(t.get("function"), dict)
+        and t["function"].get("name") == "web_search"
+        for t in tools
+    ):
+        return
+    messages = body["messages"]
+    first = next((m for m in messages if isinstance(m, dict) and m.get("role") == "system"), None)
+    if first is None:
+        messages.insert(0, {"role": "system", "content": WEB_SEARCH_NOTE})
+    elif isinstance(first.get("content"), str):
+        first["content"] += "\n\n" + WEB_SEARCH_NOTE
+    elif isinstance(first.get("content"), list):
+        first["content"] = [*first["content"], {"type": "text", "text": WEB_SEARCH_NOTE}]
 
 
 def asked_usage(raw: bytes) -> bool:
@@ -996,6 +1027,7 @@ __all__ = [
     "ReleasingStream",
     "Sharing",
     "create_guest_app",
+    "WEB_SEARCH_NOTE",
     "guest_body",
     "read_sharing",
     "search_params",

@@ -15,11 +15,13 @@ from starlette.requests import ClientDisconnect
 from hai_context.app import create_app
 from hai_context.guests import (
     ALLOWED_FIELDS,
+    WEB_SEARCH_NOTE,
     Gate,
     GuestUsage,
     create_guest_app,
     drop_usage_frames,
     gpu_users,
+    guest_body,
     read_sharing,
 )
 from tests.conftest import TOKEN
@@ -866,3 +868,38 @@ async def test_the_door_watches_the_card_for_as_long_as_it_runs(door, monkeypatc
     async with door.router.lifespan_context(door):
         await settle()
         assert started == ["watching"]
+
+
+def _chat(messages, tools=None):
+    body = {"messages": messages}
+    if tools is not None:
+        body["tools"] = tools
+    return guest_body(json.dumps(body).encode())
+
+
+WEB = [{"type": "function", "function": {"name": "web_search"}}]
+OTHER = [{"type": "function", "function": {"name": "calculator"}}]
+
+
+def test_web_search_offer_adds_the_internet_note_to_the_system_message():
+    user = {"role": "user", "content": "x"}
+    text = _chat([{"role": "system", "content": "Be brief."}, user], WEB)
+    system = text["messages"][0]["content"]
+    assert system.startswith("Be brief.\n\n") and system.endswith(WEB_SEARCH_NOTE)
+    assert text["messages"][1] == user
+    parts = _chat([{"role": "system", "content": [{"type": "text", "text": "Be brief."}]}], WEB)
+    assert parts["messages"][0]["content"] == [
+        {"type": "text", "text": "Be brief."},
+        {"type": "text", "text": WEB_SEARCH_NOTE},
+    ]
+    bare = _chat([{"role": "user", "content": "x"}], WEB)
+    assert bare["messages"] == [
+        {"role": "system", "content": WEB_SEARCH_NOTE},
+        {"role": "user", "content": "x"},
+    ]
+
+
+@pytest.mark.parametrize("tools", [None, [], OTHER])
+def test_no_web_search_offer_leaves_the_messages_alone(tools):
+    messages = [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "x"}]
+    assert _chat(messages, tools)["messages"] == messages
