@@ -30,7 +30,7 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
-from hai_context import guest_pages, guest_research
+from hai_context import guest_engines, guest_pages, guest_research
 from hai_context.cloud import usage_of, usage_of_answer
 from hai_context.config import Config
 from hai_context.gate import PRIORITY_STRICT, PRIORITY_TURNS, Gate, Ticket
@@ -629,6 +629,7 @@ def create_guest_app(
     the owner app's box lane: its gates and keys, for a box model the owner lends. `owner`
     answers the owner himself, coming from another of his boxes (own.py)."""
     usage = GuestUsage(config.db_path)
+    engines = guest_engines.GuestEngines(config)
     opened: list[MemoryField | None] = []
     searcher = search_client or httpx.AsyncClient(timeout=httpx.Timeout(15.0))
     busy: dict[str, set[object]] = {}  # login -> the marks of its requests running or queued
@@ -680,7 +681,42 @@ def create_guest_app(
                         request.query_params.get("current", "unknown")[:32])  # fmt: skip
         return FileResponse(path)
 
+    def refused(login: str) -> tuple[Sharing, Response | None]:
+        """The checks every guest request passes: sharing on, an identity, a listed login."""
+        settings = read_sharing()
+        if not settings.on:
+            return settings, _error(503, "the owner is not sharing the model right now",
+                                    "sharing_off")  # fmt: skip
+        if not login:
+            return settings, _error(401, "no Tailscale identity on the request", "unauthenticated")
+        if login not in settings.guests:
+            return settings, _error(403, "this login is not on the owner's guest list",
+                                    "not_a_guest")  # fmt: skip
+        return settings, None
+
     async def door(request: Request) -> Response:
+        path = request.url.path
+        if path.startswith("/as/"):
+            # An engine's call back to the door: the key stands for its login, which wins over
+            # any header the call carries. It may not name another key or reach `/agent`.
+            key, _, rest = path[4:].partition("/")
+            who = engines.login_for(key)
+            if who is None or rest.split("/")[0] in ("as", "agent"):
+                return _error(404, "not found", "not_found")
+            scope = dict(request.scope, path="/" + rest, raw_path=("/" + rest).encode(),
+                         headers=[(k, v) for k, v in request.scope["headers"]
+                                  if k != LOGIN_HEADER.encode()] + [(LOGIN_HEADER.encode(),
+                                                                     who.encode())])  # fmt: skip
+            return await door(Request(scope, request.receive))
+        if path == "/agent" or path.startswith("/agent/"):
+            if request.method == "OPTIONS":
+                return engines.preflight(request)
+            who = request.headers.get(LOGIN_HEADER, "").strip().lower()
+            if not (owner is not None and who and await owner.is_owner(who)):
+                _, refusal = refused(who)
+                if refusal is not None:
+                    return refusal
+            return await engines.proxy(request, who)
         # Tailscale Serve sets this header and strips a client's copy; the listener is loopback
         # only, so nothing else can. The guest's Authorization header is never read.
         login = request.headers.get(LOGIN_HEADER, "").strip().lower()
@@ -709,13 +745,9 @@ def create_guest_app(
             ("POST", "/mcp"), ("POST", "/v1/audio/speech"), ("POST", "/v1/audio/transcriptions"),
         ):
             return _error(404, "not found", "not_found")
-        settings = read_sharing()
-        if not settings.on:
-            return _error(503, "the owner is not sharing the model right now", "sharing_off")
-        if not login:
-            return _error(401, "no Tailscale identity on the request", "unauthenticated")
-        if login not in settings.guests:
-            return _error(403, "this login is not on the owner's guest list", "not_a_guest")
+        settings, refusal = refused(login)
+        if refusal is not None:
+            return refusal
         if update:
             return update_file(request, login)
         if request.url.path == "/v1/search":
@@ -1133,6 +1165,7 @@ def create_guest_app(
             yield
         finally:
             watch.cancel()
+            await engines.close()
             usage.close()
             if search_client is None:
                 await searcher.aclose()
@@ -1149,6 +1182,7 @@ def create_guest_app(
         lifespan=lifespan,
     )
     app.state.usage = usage
+    app.state.engines = engines
     app.state.gate = gate
     return app
 

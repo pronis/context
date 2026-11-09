@@ -1,0 +1,63 @@
+"""A stand-in for `jarvis serve`: reads its port from argv and its bearer from the config.toml
+under OPENJARVIS_HOME, as the real engine does, and echoes what it is sent."""
+
+import json
+import os
+import sys
+import time
+import tomllib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+argv = sys.argv[1:]
+port = int(argv[argv.index("--port") + 1])
+home = Path(os.environ["OPENJARVIS_HOME"])
+config = tomllib.loads((home / "config.toml").read_text())
+BEARER = "Bearer " + config["server"]["auth"]["api_key"]
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):  # silence
+        pass
+
+    def _send(self, status, ctype, body):
+        self.send_response(status)
+        self.send_header("content-type", ctype)
+        self.send_header("access-control-allow-origin", "*")  # the door must drop this
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def handle_any(self):
+        length = int(self.headers.get("content-length") or 0)
+        body = self.rfile.read(length).decode() if length else ""
+        if self.headers.get("authorization") != BEARER:
+            return self._send(401, "application/json", b'{"detail":"bad key"}')
+        if self.path == "/health":
+            return self._send(200, "application/json", b'{"status":"ok"}')
+        if self.path.startswith("/sse") or self.path.startswith("/slow"):
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.send_header("access-control-allow-origin", "*")
+            self.send_header("transfer-encoding", "chunked")
+            self.end_headers()
+            for i in range(3):
+                data = f"data: {i}\n\n".encode()
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
+                self.wfile.flush()
+                time.sleep(0.5 if self.path.startswith("/slow") else 0)
+            self.wfile.write(b"0\r\n\r\n")
+            return None
+        seen = {
+            "method": self.command, "path": self.path, "body": body,
+            "headers": {k.lower(): v for k, v in self.headers.items()},
+            "pid": os.getpid(),
+            "env": {k: v for k, v in os.environ.items()},
+            "argv": argv,
+        }  # fmt: skip
+        return self._send(200, "application/json", json.dumps(seen).encode())
+
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = handle_any
+
+
+ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()

@@ -75,6 +75,14 @@ class Config:
     # The folder the door serves the guest app's updates from (`GET /updates/<file>`): the
     # owner's signed installer and its `latest.json`. "" serves none.
     guest_updates: str = ""
+    # The phone app's engines, one per guest login (guest_engines.py): the command that serves
+    # one ("" is the composition checkout's `jarvis`), the folder holding each login's home, how
+    # long a start may take, how long an engine idles before it stops, and how many run at once.
+    guest_engine_command: str = ""
+    guest_engine_root: str = ""
+    guest_engine_start_s: float = 120.0
+    guest_engine_idle_s: float = 1800.0
+    guest_engines_max: int = 4
     # Speech the box lane lends (boxes.py): which box, its voice model and voice, and the model
     # that transcribes. tiiny: Kokoro-82M runs off the NPU and has French; Qwen3-ASR came with it.
     speech_box: str = "tiiny"
@@ -145,6 +153,11 @@ class Config:
             guest_updates=str(
                 Path(env.get("HAI_GUEST_UPDATES", DEFAULT_GUEST_UPDATES)).expanduser()
             ),
+            guest_engine_command=env.get("HAI_GUEST_ENGINE_COMMAND", ""),
+            guest_engine_root=env.get("HAI_GUEST_ENGINE_ROOT", ""),
+            guest_engine_start_s=float(env.get("HAI_GUEST_ENGINE_START_S", "120")),
+            guest_engine_idle_s=float(env.get("HAI_GUEST_ENGINE_IDLE_S", "1800")),
+            guest_engines_max=int(env.get("HAI_GUEST_ENGINES", "4")),
             speech_box=env.get("HAI_SPEECH_BOX", "tiiny"),
             speech_model=env.get("HAI_SPEECH_MODEL", "hexgrad/Kokoro-82M"),
             speech_voice=env.get("HAI_SPEECH_VOICE", "ff_siwis"),
