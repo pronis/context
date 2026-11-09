@@ -56,6 +56,11 @@ BUSY_CODE = 150004
 CALL_TIMEOUT = httpx.Timeout(None, connect=5.0)
 # A box on the menu or behind the door must not hold either up when it is unplugged.
 LIST_TIMEOUT = httpx.Timeout(3.0, connect=1.5)
+# tiiny: every route answers 502 for its first minutes after power-on, then serves with no
+# login (seen 2026-11-09), and also until `tiiny login` after a reboot (seen 2026-11-08); the
+# two look the same from here, so the owner is told to wait before unlocking.
+NOT_READY = ("is starting up or locked; give it a few minutes, then run `tiiny login` in a "
+             "terminal if it still says this")
 LOAD_SECONDS = 240.0
 LOAD_POLL_S = 2.0
 # tiiny: the catalogue marks the model types that chat; anything else (images, OCR, speech)
@@ -300,9 +305,8 @@ class BoxLane:
                                       auth=None)  # fmt: skip
 
     async def refusal(self, box: Box, response: httpx.Response, raw: bytes) -> JSONResponse:
-        """A box's non-answer as the owner reads it. tiiny: after a reboot every route answers
-        502 until `tiiny login` has unlocked its encrypted data (seen 2026-11-08), so a 502 the
-        catalogue repeats is that."""
+        """A box's non-answer as the owner reads it. tiiny: a 502 the catalogue repeats is
+        the box starting up or locked (NOT_READY)."""
         if response.status_code == 401:
             return _error(503, f"{box.name}: its key was refused; paste it again in Setup",
                           "box_key")  # fmt: skip
@@ -312,8 +316,7 @@ class BoxLane:
             except httpx.HTTPError:
                 locked = False
             if locked:
-                return _error(503, f"{box.name} is locked; run `tiiny login` in a terminal to "
-                              "unlock it", "box_locked")  # fmt: skip
+                return _error(503, f"{box.name} {NOT_READY}", "box_locked")
         try:
             error = json.loads(raw)["error"]
             message = str(error["message"])
@@ -448,7 +451,7 @@ class BoxLane:
         try:
             catalogue = await self._get(box, "/api/v1/models/?including_downloading=false")
             if catalogue.status_code == 502:
-                return gone("locked; run `tiiny login` in a terminal to unlock it")
+                return gone(NOT_READY)
             if catalogue.status_code == 401:
                 return gone("its key was refused; paste it again in Setup")
             catalogue.raise_for_status()

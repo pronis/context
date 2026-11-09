@@ -358,6 +358,20 @@ async def test_a_box_that_cannot_list_shows_why(owner, tiiny, box_on, tmp_path, 
     assert reason in entry["hai_box"]["reason"]
 
 
+async def test_a_box_answering_502_may_be_starting_up_not_only_locked(owner, tiiny, box_on):
+    """A Tiiny answers 502 on every route for its first minutes after power-on too, and
+    then serves without a login (seen 2026-11-09): "locked" alone sent the owner to
+    `tiiny login` for nothing."""
+    tiiny.run(QWEN)
+    tiiny.locked = True
+    async with talk(owner) as c:
+        refused = await within(c.post(CHAT, json=box_chat(), headers=OWNER))
+        (entry,) = (await within(c.get("/v1/models", params={"shared": "boxes"},
+                                       headers=OWNER))).json()["data"]  # fmt: skip
+    for said in (refused.json()["error"]["message"], entry["hai_box"]["reason"]):
+        assert "starting up" in said and "tiiny login" in said
+
+
 @pytest.fixture
 def quick(monkeypatch):
     monkeypatch.setattr(boxes, "LOAD_POLL_S", 0.0)
