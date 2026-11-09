@@ -961,15 +961,22 @@ def create_guest_app(
         # Counted before it runs, so a failing search still uses one: a guest cannot retry a
         # broken service into a flood of upstream queries.
         usage.add_search(login)
+        failed = ""
         try:
             # A form body rather than a query string: no URL carrying the words reaches a log.
             response = await searcher.post(config.searxng + "/search", data=params)
             response.raise_for_status()
-            payload = response.json()
+            results = search_results(response.json())
         except (httpx.HTTPError, ValueError) as exc:
-            return _error(502, f"the search service did not answer: {type(exc).__name__}",
-                          "upstream")  # fmt: skip
-        return JSONResponse({"query": params["q"], "results": search_results(payload)})
+            failed, results = type(exc).__name__, []
+        # SearXNG down, or every engine it asks refused it: hai-research's chain, which is ddgs.
+        # An empty later page is the end of the results, not a failure.
+        if not results and params.get("pageno", "1") == "1":
+            results = search_results(await lent_research.search(params["q"]))
+            logger.info("guest search fell back to hai-research: %d results", len(results))
+        if not results and failed:
+            return _error(502, f"the search service did not answer: {failed}", "upstream")
+        return JSONResponse({"query": params["q"], "results": results})
 
     async def pages(request: Request, settings: Sharing, login: str) -> Response:
         """The owner's pages, read-only (`guest_pages`), and his research (`guest_research`).

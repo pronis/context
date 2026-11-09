@@ -5,14 +5,17 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 from dataclasses import replace
 from urllib.parse import parse_qs
 
 import httpx
 import pytest
 
+from hai_context import guest_research
 from hai_context.guests import (
     DEFAULT_DAILY_SEARCHES,
+    LOGIN_HEADER,
     MAX_QUERY_CHARS,
     Gate,
     create_guest_app,
@@ -44,8 +47,9 @@ ANSWER = {
 class SearXNG(httpx.AsyncBaseTransport):
     """A SearXNG that records the form bodies it was sent."""
 
-    def __init__(self, status: int = 200) -> None:
+    def __init__(self, status: int = 200, answer: dict | None = None) -> None:
         self.status = status
+        self.answer = ANSWER if answer is None else answer
         self.forms: list[dict[str, list[str]]] = []
         self.urls: list[str] = []
 
@@ -53,7 +57,7 @@ class SearXNG(httpx.AsyncBaseTransport):
         request.read()
         self.urls.append(str(request.url))
         self.forms.append(parse_qs(request.content.decode()))
-        return httpx.Response(self.status, json=ANSWER)
+        return httpx.Response(self.status, json=self.answer)
 
 
 @pytest.fixture
@@ -158,10 +162,80 @@ async def test_a_spent_daily_cap_is_429_and_reaches_nothing(door, sharing, searx
     assert door.state.usage.report()["friend@github"]["today"]["searches"] == 2
 
 
-async def test_a_failing_service_still_counts_against_the_cap(config, sharing):
+# A stand-in for `hai-research search`: records its argv and SearXNG variable, then answers.
+FAKE_SEARCH = """
+import json, os, sys
+record, hits = sys.argv[1], json.loads(sys.argv[2])
+with open(record, "a") as out:
+    out.write(json.dumps({"argv": sys.argv[3:],
+                          "searxng": os.environ.get("HAI_RESEARCH_SEARXNG_URL")}) + "\\n")
+print(json.dumps({"results": hits}))
+"""
+FALLBACK_HITS = [
+    {"title": "RTBF Info", "url": "https://www.rtbf.be/info", "snippet": "actualité"},
+    {"title": "Not a page", "url": "file:///etc/passwd", "snippet": "dropped"},
+]
+
+
+@pytest.fixture
+def fallback(tmp_path, monkeypatch):
+    """The door's ddgs fallback, run as the fake `hai-research search`; `.calls()` its runs."""
+    monkeypatch.setenv("HAI_RESEARCH_SEARXNG_URL", "http://searx.invalid:18711")
+    script, record = tmp_path / "fake_search.py", tmp_path / "searches.jsonl"
+    script.write_text(FAKE_SEARCH)
+
+    def researcher(hits: list[dict] = FALLBACK_HITS) -> guest_research.Researcher:
+        base = [sys.executable, str(script), str(record), json.dumps(hits)]
+        return guest_research.Researcher("http://127.0.0.1:18710", LOGIN_HEADER, base)
+
+    def calls() -> list[dict]:
+        return [json.loads(x) for x in record.read_text().splitlines()] if record.exists() else []
+
+    researcher.calls = calls
+    return researcher
+
+
+def door_with(config, searx: SearXNG, researcher) -> object:
+    return create_guest_app(replace(config, searxng="http://searx.invalid:18711"), Gate(),
+                            httpx.AsyncClient(), httpx.AsyncClient(transport=searx),
+                            researcher=researcher)  # fmt: skip
+
+
+@pytest.mark.parametrize("searx", [SearXNG(status=502), SearXNG(answer={"results": []})],
+                         ids=["searxng-down", "searxng-empty"])  # fmt: skip
+async def test_searxng_down_or_empty_falls_back_to_hai_researchs_search(
+    config, sharing, searx, fallback
+):
+    async with talk(door_with(config, searx, fallback())) as guest:
+        answer = await guest.get(SEARCH, headers=LOGIN, params={"q": "-actualités"})
+
+    assert answer.status_code == 200
+    assert answer.json() == {
+        "query": "-actualités",
+        "results": [
+            {"title": "RTBF Info", "url": "https://www.rtbf.be/info", "content": "actualité"}
+        ],
+    }
+    # SearXNG was just tried, so the fallback must not try it again before ddgs.
+    assert fallback.calls() == [
+        {"argv": ["search", "--max-results", "10", "--", "-actualités"], "searxng": None}
+    ]
+
+
+async def test_an_empty_later_page_is_the_end_of_the_results_not_a_fallback(
+    config, sharing, fallback
+):
+    searx = SearXNG(answer={"results": []})
+    async with talk(door_with(config, searx, fallback())) as guest:
+        answer = await guest.get(SEARCH, headers=LOGIN, params={"q": "x", "pageno": "2"})
+
+    assert (answer.status_code, answer.json()["results"]) == (200, [])
+    assert fallback.calls() == []
+
+
+async def test_a_failing_service_still_counts_against_the_cap(config, sharing, fallback):
     broken = SearXNG(status=500)
-    app = create_guest_app(replace(config, searxng="http://searx.invalid"), Gate(),
-                           httpx.AsyncClient(), httpx.AsyncClient(transport=broken))  # fmt: skip
+    app = door_with(config, broken, fallback(hits=[]))
     sharing(daily_searches=1)
     async with talk(app) as guest:
         first = await guest.get(SEARCH, headers=LOGIN, params={"q": "x"})

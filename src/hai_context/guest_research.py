@@ -39,6 +39,9 @@ TIMEOUT_S = {"normal": 600.0, "extended": 1500.0}
 KEY_HEADER = "x-hai-lent-research"
 #: From `hai-context/`, the checkout layout the composition runs from.
 DEFAULT_COMMAND = "../hai-research/.venv/bin/hai-research"
+#: The door's search fallback, `hai-research search`: one ddgs query takes about two seconds.
+SEARCH_TIMEOUT_S = 20.0
+SEARCH_RESULTS = 10
 #: Findings handed back, so the answer stays small enough for the guest's model to use.
 MAX_CLAIMS = 20
 
@@ -99,7 +102,7 @@ def child_env(
     door_url: str, login_header: str, login: str, searxng: str = "", key: str = ""
 ) -> dict[str, str]:
     """The run's model calls come back through the door; its searches go to the door's own
-    SearXNG, since hai-research's fallback, DuckDuckGo, refuses this box."""
+    SearXNG first, then hai-research's ddgs fallback."""
     headers = {login_header: login, **({KEY_HEADER: key} if key else {})}
     env = {
         **os.environ,
@@ -176,6 +179,42 @@ class Researcher:
                 child_env(self._door_url, self._login_header, login, self._searxng, self.key),
                 TIMEOUT_S[depth],
             )
+
+    async def search(self, query: str) -> dict[str, Any]:
+        """hai-research's search chain for a query the door's SearXNG failed or found nothing
+        for: `{"results": [{title, url, content}]}`, empty on any failure. Not under the run
+        lock: a search is seconds and spends no model."""
+        cmd = [*(self._base or command()), "search", "--max-results", str(SEARCH_RESULTS),
+               "--", query]  # fmt: skip
+        # The door has just tried its SearXNG: straight to ddgs.
+        env = {k: v for k, v in os.environ.items() if k != "HAI_RESEARCH_SEARXNG_URL"}
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env
+            )
+        except OSError as exc:
+            logger.warning("the search fallback could not start %s: %s", cmd[0], exc)
+            return {"results": []}
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), SEARCH_TIMEOUT_S)
+        except TimeoutError:
+            await _stop(proc)
+            return {"results": []}
+        except asyncio.CancelledError:
+            await asyncio.shield(_stop(proc))
+            raise
+        try:
+            parsed = json.loads(out.decode(errors="replace").strip() or "null")
+        except ValueError:
+            parsed = None
+        hits = parsed.get("results") if isinstance(parsed, dict) else None
+        return {
+            "results": [
+                {**hit, "content": hit.get("snippet", "")}
+                for hit in (hits if isinstance(hits, list) else [])
+                if isinstance(hit, dict)
+            ]
+        }
 
     async def _invoke(
         self, cmd: list[str], env: dict[str, str], timeout: float
