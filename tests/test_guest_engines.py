@@ -33,7 +33,7 @@ class StubOwner:
     """The owner's door in its smallest form: one login is the owner, and it answers `owned`."""
 
     def __init__(self) -> None:
-        self.login = "boss@example.com"
+        self.login = "boss@github"
 
     async def is_owner(self, login: str) -> bool:
         return login == self.login
@@ -115,13 +115,13 @@ async def test_refusals_and_the_owner(make_door, sharing):
     stranger = await agent(app, login="stranger@github")
     sharing(on=False)
     off = await agent(app)
-    owner = await agent(app, login="boss@example.com")  # sharing off: the owner still gets one
+    owner = await agent(app, login="boss@github")  # sharing off: the owner still gets one
 
     assert [r.status_code for r in (anonymous, stranger, off, owner)] == [401, 403, 503, 200]
     assert anonymous.json()["error"]["type"] == "unauthenticated"
     assert stranger.json()["error"]["type"] == "not_a_guest"
     assert off.json()["error"]["type"] == "sharing_off"
-    assert set(app.state.engines._engines) == {"boss@example.com"}
+    assert set(app.state.engines._engines) == {"boss@github"}
 
 
 async def test_preflight_answers_the_app_origins_only_and_needs_no_identity(make_door, sharing):
