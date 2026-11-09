@@ -85,6 +85,10 @@ WEB_SEARCH_NOTE = (
     "search fails or finds nothing, say that the search failed or found nothing and try other "
     "words; never say you have no internet access. Cite the source URLs you used."
 )
+# Appended, in French as the guests are, to an answer that used web results and cites none.
+SOURCES_LABEL = "\n\nSources :"
+MAX_SOURCES = 5
+SOURCE_LINE = re.compile(r"^Source:[ \t]*(\S+)", re.M)
 # How often a running guest answer looks for another program on the card, under `stop`.
 GPU_POLL_S = 5.0
 # The NVIDIA device itself: a program drawing or computing on the card holds it. A Chromium or
@@ -472,6 +476,84 @@ def _note_web_search(body: dict) -> None:
         first["content"] = [*first["content"], {"type": "text", "text": WEB_SEARCH_NOTE}]
 
 
+def _text_of(content: object) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(str(p.get("text", "")) for p in content if isinstance(p, dict))
+    return ""
+
+
+def tool_sources(messages: list) -> list[str]:
+    """The `Source: <url>` lines of the tool results after the last user message, in order of
+    first appearance. Earlier turns' sources belong to earlier answers."""
+    users = [i for i, m in enumerate(messages) if isinstance(m, dict) and m.get("role") == "user"]
+    last = users[-1] if users else -1
+    urls: list[str] = []
+    for m in messages[last + 1 :]:
+        if isinstance(m, dict) and m.get("role") == "tool":
+            urls += SOURCE_LINE.findall(_text_of(m.get("content")))
+    return list(dict.fromkeys(urls))
+
+
+def sources_tail(urls: list[str], answer: str) -> str:
+    """The list to append to `answer`, or "" when it already cites one of `urls`. The model
+    ignores the note's request to cite (0 of 3 news answers on the 35B did), so the door does."""
+    if not urls or any(u in answer for u in urls):
+        return ""
+    return SOURCES_LABEL + "".join(f"\n- {u}" for u in urls[:MAX_SOURCES])
+
+
+def _with_sources(raw: bytes, urls: list[str]) -> bytes:
+    """A non-streamed chat answer with the sources list appended, or `raw` unchanged."""
+    try:
+        answer = json.loads(raw)
+        message = answer["choices"][0]["message"]
+    except (ValueError, KeyError, IndexError, TypeError):
+        return raw
+    if not isinstance(message, dict) or message.get("tool_calls"):
+        return raw
+    text = message.get("content")
+    tail = sources_tail(urls, text if isinstance(text, str) else "")
+    if not tail or not isinstance(text, str):
+        return raw
+    message["content"] = text + tail
+    return json.dumps(answer).encode()
+
+
+class SourcesInjector:
+    """Streamed twin of `_with_sources`: watches complete SSE events and puts one extra content
+    chunk with the list before the event that finishes a tool-free answer. Nothing is held back."""
+
+    def __init__(self, urls: list[str]) -> None:
+        self.urls, self.text, self.tools, self.done = urls, "", False, False
+
+    def feed(self, events: bytes) -> bytes:
+        out: list[bytes] = []
+        for event in events.split(b"\n\n"):
+            for line in event.splitlines():
+                if not line.startswith(b"data:"):
+                    continue
+                try:
+                    chunk = json.loads(line[len(b"data:") :])
+                    choice = chunk["choices"][0]
+                except (ValueError, KeyError, IndexError, TypeError):
+                    continue
+                delta = choice.get("delta") or {}
+                self.text += delta.get("content") or ""
+                self.tools = self.tools or bool(delta.get("tool_calls"))
+                if choice.get("finish_reason") and not self.done:
+                    self.done = True
+                    tail = "" if self.tools else sources_tail(self.urls, self.text)
+                    if tail:
+                        extra = {**chunk, "choices": [{"index": choice.get("index", 0),
+                                 "delta": {"content": tail}, "finish_reason": None}]}  # fmt: skip
+                        out.append(f"data: {json.dumps(extra)}\n\n".encode())
+            if event.strip():
+                out.append(event + b"\n\n")
+        return b"".join(out)
+
+
 def asked_usage(raw: bytes) -> bool:
     """Whether the guest itself asked for the streamed usage frame the door always requests."""
     try:
@@ -767,6 +849,7 @@ def create_guest_app(
         # What an answer that never reports its usage (cut, or left by the guest) is charged
         # for its prompt: the prefill was spent all the same. About four bytes a token.
         estimate = len(json.dumps(body["messages"])) // 4
+        urls = tool_sources(body["messages"])
 
         marks = busy.setdefault(login, set())
         if len(marks) >= settings.requests_per_login:
@@ -815,7 +898,7 @@ def create_guest_app(
                 await response.aclose()
                 return Response(raw, status_code=response.status_code, media_type=content_type)
             if not body["stream"]:
-                return await whole(response, cancel, login, model, estimate)
+                return await whole(response, cancel, login, model, estimate, urls)
             handed_off = True
             held = cancel
 
@@ -828,7 +911,7 @@ def create_guest_app(
                     asyncio.get_running_loop().create_task(response.aclose())
 
             return ReleasingStream(
-                stream(response, cancel, login, model, estimate, forward_usage, holder),
+                stream(response, cancel, login, model, estimate, forward_usage, holder, urls),
                 release=release,
                 media_type=content_type,
             )
@@ -914,7 +997,12 @@ def create_guest_app(
         return {"jsonrpc": "2.0", "id": message["id"], "result": result}
 
     async def whole(
-        response: httpx.Response, cancel: asyncio.Event, login: str, model: str, estimate: int
+        response: httpx.Response,
+        cancel: asyncio.Event,
+        login: str,
+        model: str,
+        estimate: int,
+        urls: list[str] | None = None,
     ) -> Response:
         """A non-streamed answer, read whole unless the owner takes the model back first."""
         content_type = response.headers.get("content-type", "")
@@ -929,7 +1017,8 @@ def create_guest_app(
             counted = usage_of(usage_of_answer(raw, content_type))
             if counted[0] or counted[1]:
                 prompt, completion = counted[0], counted[1]
-            return Response(raw, status_code=200, media_type=content_type)
+            return Response(_with_sources(raw, urls or []), status_code=200,
+                            media_type=content_type)  # fmt: skip
         finally:
             # Counted before any await, as in `stream`: a guest that left cancels this.
             usage.add(login, model, prompt, completion)
@@ -947,9 +1036,11 @@ def create_guest_app(
         estimate: int,
         forward_usage: bool = False,
         holder: Gate | None = None,
+        urls: list[str] | None = None,
     ) -> AsyncIterator[bytes]:
         chunks: list[bytes] = []
         pending = b""
+        sources = SourcesInjector(urls) if urls else None
         cut = asyncio.ensure_future(cancel.wait())
         step: asyncio.Future | None = None
         chunk_source = response.aiter_raw().__aiter__()
@@ -967,10 +1058,16 @@ def create_guest_app(
                         yield pending
                     return
                 chunks.append(chunk)
-                if forward_usage:
+                if forward_usage and sources is None:
                     yield chunk
                     continue
-                out, pending = drop_usage_frames(pending + chunk)
+                if forward_usage:
+                    head, sep, pending = (pending + chunk).rpartition(b"\n\n")
+                    out = head + sep
+                else:
+                    out, pending = drop_usage_frames(pending + chunk)
+                if sources is not None:
+                    out = sources.feed(out)
                 if out:
                     yield out
         finally:

@@ -15,6 +15,7 @@ from starlette.requests import ClientDisconnect
 from hai_context.app import create_app
 from hai_context.guests import (
     ALLOWED_FIELDS,
+    SOURCES_LABEL,
     WEB_SEARCH_NOTE,
     Gate,
     GuestUsage,
@@ -44,6 +45,8 @@ class ModelServer(httpx.AsyncBaseTransport):
     def __init__(self) -> None:
         # llama-server answers to an alias; only /props names the weights it loaded.
         self.alias = "hai-local"
+        self.answer = "hi"
+        self.finish = False  # a real server ends its content with a finish_reason chunk
         self.file: str | None = "model-a.gguf"
         self.chats: list[httpx.Request] = []
         self.listed = 0
@@ -68,7 +71,7 @@ class ModelServer(httpx.AsyncBaseTransport):
 
         async def whole():
             try:
-                yield b'{"choices":[{"message":{"content":"hi"}}],'
+                yield b'{"choices":[{"message":{"content":%s}}],' % json.dumps(self.answer).encode()
                 if slow:
                     await self.go.wait()
                 yield b'"usage":{"prompt_tokens":7,"completion_tokens":3}}'
@@ -82,7 +85,10 @@ class ModelServer(httpx.AsyncBaseTransport):
 
         async def body():
             try:
-                yield b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n'
+                text = json.dumps(self.answer).encode()
+                yield b'data: {"choices":[{"delta":{"content":%s}}]}\n\n' % text
+                if self.finish:
+                    yield b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
                 if slow:
                     await self.go.wait()
                 yield USAGE_FRAME
@@ -903,3 +909,88 @@ def test_web_search_offer_adds_the_internet_note_to_the_system_message():
 def test_no_web_search_offer_leaves_the_messages_alone(tools):
     messages = [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "x"}]
     assert _chat(messages, tools)["messages"] == messages
+
+
+NEWS = (
+    "### Titre\nSource: https://www.lesoir.be/1/a\nSummary: x\n---\n"
+    "### Autre\nSource: https://www.rtbf.be/2/b\nSummary: y\n---\n"
+)
+LISTED = f"{SOURCES_LABEL}\n- https://www.lesoir.be/1/a\n- https://www.rtbf.be/2/b"
+
+
+def with_news(*, stream: bool, earlier: str = "") -> dict:
+    """A guest app's last call of a turn: the question, the search, its results."""
+    tool = {"role": "tool", "tool_call_id": "t", "content": NEWS}
+    old = [{"role": "tool", "tool_call_id": "o", "content": earlier}] if earlier else []
+    return {"model": "whatever", "stream": stream, "messages": [
+        {"role": "user", "content": "avant"}, *old,
+        {"role": "user", "content": "les infos ?"},
+        {"role": "assistant", "content": None, "tool_calls": [{"id": "t"}]}, tool]}  # fmt: skip
+
+
+def streamed_text(content: bytes) -> str:
+    frames = [json.loads(e[6:]) for e in content.split(b"\n\n") if e.startswith(b"data: {")]
+    return "".join(f["choices"][0]["delta"].get("content") or "" for f in frames if f["choices"])
+
+
+async def test_a_non_streamed_answer_without_a_cited_url_gets_the_sources(door, sharing, model):
+    model.answer = "Voici les infos."
+    async with talk(door) as guest:
+        answer = await within(guest.post(CHAT, headers=LOGIN, json=with_news(stream=False)))
+
+    assert answer.json()["choices"][0]["message"]["content"] == "Voici les infos." + LISTED
+    assert answer.json()["usage"]["completion_tokens"] == 3
+
+
+async def test_a_streamed_answer_without_a_cited_url_gets_the_sources_as_a_chunk(
+    door, sharing, model
+):
+    model.answer, model.finish = "Voici les infos.", True
+    async with talk(door) as guest:
+        answer = await within(guest.post(CHAT, headers=LOGIN, json=with_news(stream=True)))
+
+    assert streamed_text(answer.content) == "Voici les infos." + LISTED
+    # Before the finish chunk, so a client that stops at finish_reason still shows the list.
+    assert answer.content.index(b"lesoir") < answer.content.index(b"finish_reason")
+    assert answer.content.endswith(b"data: [DONE]\n\n")
+
+
+async def test_an_answer_citing_a_source_is_left_alone(door, sharing, model):
+    model.answer, model.finish = "Selon https://www.rtbf.be/2/b : ok", True
+    async with talk(door) as guest:
+        whole = await within(guest.post(CHAT, headers=LOGIN, json=with_news(stream=False)))
+        piped = await within(guest.post(CHAT, headers=LOGIN, json=with_news(stream=True)))
+
+    assert whole.json()["choices"][0]["message"]["content"] == model.answer
+    assert streamed_text(piped.content) == model.answer
+
+
+async def test_sources_from_before_the_last_user_message_are_ignored(door, sharing, model):
+    model.answer, model.finish = "ok", True
+    request = with_news(stream=False, earlier=NEWS)
+    request["messages"][-1]["content"] = "rien ici"  # this turn's result lists no source
+    async with talk(door) as guest:
+        answer = await within(guest.post(CHAT, headers=LOGIN, json=request))
+
+    assert answer.json()["choices"][0]["message"]["content"] == "ok"
+
+
+async def test_no_tool_results_means_the_answer_is_untouched(door, sharing, model):
+    model.answer, model.finish = "ok", True
+    async with talk(door) as guest:
+        answer = await within(guest.post(CHAT, headers=LOGIN, json=chat(stream=True)))
+
+    assert streamed_text(answer.content) == "ok"
+    assert SOURCES_LABEL.encode().strip() not in answer.content
+
+
+async def test_at_most_five_sources_in_order_without_repeats(door, sharing, model):
+    urls = [f"https://x.be/{i}" for i in (1, 2, 1, 3, 4, 5, 6, 7)]
+    request = with_news(stream=False)
+    request["messages"][-1]["content"] = "\n".join(f"Source: {u}" for u in urls)
+    model.answer = "ok"
+    async with talk(door) as guest:
+        answer = await within(guest.post(CHAT, headers=LOGIN, json=request))
+
+    listed = answer.json()["choices"][0]["message"]["content"].split("\n- ")[1:]
+    assert listed == [f"https://x.be/{i}" for i in (1, 2, 3, 4, 5)]
