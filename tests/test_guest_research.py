@@ -122,7 +122,9 @@ async def test_a_run_is_web_only_unsaved_without_critic_and_calls_the_model_as_t
         "--max-sources", "6", "--", "-how do bees dance?",
     ]  # fmt: skip
     assert run["proxy"] == "http://127.0.0.1:18710"
-    assert json.loads(run["headers"]) == {LOGIN_HEADER: "friend@github"}
+    headers = json.loads(run["headers"])
+    assert headers.pop(guest_research.KEY_HEADER)  # the door's own key, see test_guest_door
+    assert headers == {LOGIN_HEADER: "friend@github"}
     assert reply["id"] == 7
     assert reply["result"]["isError"] is False
     text = reply["result"]["content"][0]["text"]

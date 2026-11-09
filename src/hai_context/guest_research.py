@@ -19,6 +19,7 @@ import contextlib
 import json
 import logging
 import os
+import secrets
 import shlex
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,10 @@ MAX_QUESTION_CHARS = 500
 #: A normal run is about one model call per page read (`Config.research_sources`, 6 by default);
 #: an extended one splits the question into up to four angles of that many pages each.
 TIMEOUT_S = {"normal": 600.0, "extended": 1500.0}
+# The run's model calls carry this header with the door's per-process key, so the door can
+# tell them from the same guest's chats: Tailscale Serve passes a client's own headers through,
+# so the header alone proves nothing, the key does.
+KEY_HEADER = "x-hai-lent-research"
 #: From `hai-context/`, the checkout layout the composition runs from.
 DEFAULT_COMMAND = "../hai-research/.venv/bin/hai-research"
 #: Findings handed back, so the answer stays small enough for the guest's model to use.
@@ -90,13 +95,16 @@ def argv(question: str, depth: str, base: list[str] | None = None, sources: int 
     ]  # fmt: skip
 
 
-def child_env(door_url: str, login_header: str, login: str, searxng: str = "") -> dict[str, str]:
+def child_env(
+    door_url: str, login_header: str, login: str, searxng: str = "", key: str = ""
+) -> dict[str, str]:
     """The run's model calls come back through the door; its searches go to the door's own
     SearXNG, since hai-research's fallback, DuckDuckGo, refuses this box."""
+    headers = {login_header: login, **({KEY_HEADER: key} if key else {})}
     env = {
         **os.environ,
         "HAI_RESEARCH_PROXY": door_url,
-        "HAI_RESEARCH_HEADERS": json.dumps({login_header: login}),
+        "HAI_RESEARCH_HEADERS": json.dumps(headers),
     }
     if searxng:
         env["HAI_RESEARCH_SEARXNG_URL"] = searxng
@@ -155,6 +163,7 @@ class Researcher:
         self._login_header = login_header
         self._base = base
         self._lock = asyncio.Lock()
+        self.key = secrets.token_urlsafe(24)
 
     async def run(self, args: dict[str, Any], login: str) -> tuple[str, bool]:
         """`(text, is_error)` for the MCP result."""
@@ -164,7 +173,7 @@ class Researcher:
         async with self._lock:
             return await self._invoke(
                 argv(question, depth, self._base, self._sources),
-                child_env(self._door_url, self._login_header, login, self._searxng),
+                child_env(self._door_url, self._login_header, login, self._searxng, self.key),
                 TIMEOUT_S[depth],
             )
 

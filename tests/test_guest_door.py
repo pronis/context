@@ -12,9 +12,11 @@ import httpx
 import pytest
 from starlette.requests import ClientDisconnect
 
+from hai_context import guest_research
 from hai_context.app import create_app
 from hai_context.guests import (
     ALLOWED_FIELDS,
+    LOGIN_HEADER,
     SOURCES_LABEL,
     WEB_SEARCH_NOTE,
     Gate,
@@ -994,3 +996,35 @@ async def test_at_most_five_sources_in_order_without_repeats(door, sharing, mode
 
     listed = answer.json()["choices"][0]["message"]["content"].split("\n- ")[1:]
     assert listed == [f"https://x.be/{i}" for i in (1, 2, 3, 4, 5)]
+
+
+async def test_a_lent_researchs_own_calls_do_not_count_against_the_login(
+    config, owner_app, sharing, model
+):
+    # The research child calls back as the guest who asked, step after step: a chat of that
+    # guest landing between two steps cost the research a step (429), and the other way round
+    # the guest's chat was refused while a step ran. Only the door's child holds the key.
+    researcher = guest_research.Researcher("http://127.0.0.1:18710", LOGIN_HEADER)
+    door = create_guest_app(
+        config, owner_app.state.gate, owner_app.state.client, researcher=researcher
+    )
+    child = {**LOGIN, guest_research.KEY_HEADER: researcher.key}
+    forged = {**LOGIN, guest_research.KEY_HEADER: "guessed"}
+    async with talk(door) as guest:
+        running = asyncio.ensure_future(guest.post(CHAT, headers=LOGIN, json=chat("slow")))
+        await settle()
+        step = asyncio.ensure_future(guest.post(CHAT, headers=child, json=chat("slow")))
+        await settle()
+        refused = await within(guest.post(CHAT, headers=forged, json=chat()))
+        model.go.set()
+        answers = [await within(running), await within(step)]
+        model.go = asyncio.Event()
+        step = asyncio.ensure_future(guest.post(CHAT, headers=child, json=chat("slow")))
+        await settle()
+        chat_meanwhile = asyncio.ensure_future(guest.post(CHAT, headers=LOGIN, json=chat()))
+        await settle()
+        model.go.set()
+        answers += [await within(step), await within(chat_meanwhile)]
+
+    assert [a.status_code for a in answers] == [200, 200, 200, 200]
+    assert (refused.status_code, refused.json()["error"]["code"]) == (429, "busy")

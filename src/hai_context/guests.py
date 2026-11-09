@@ -10,6 +10,7 @@ work to the local model comes first.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import logging
 import os
@@ -851,7 +852,15 @@ def create_guest_app(
         estimate = len(json.dumps(body["messages"])) // 4
         urls = tool_sources(body["messages"])
 
-        marks = busy.setdefault(login, set())
+        # A lent research's steps come back as the guest who asked, one after another, and must
+        # neither be refused for that guest's chat nor refuse it; the research itself runs one
+        # at a time for everyone, so this adds at most one request to a login.
+        if hmac.compare_digest(
+            request.headers.get(guest_research.KEY_HEADER, "").encode(), lent_research.key.encode()
+        ):
+            marks: set[object] = set()
+        else:
+            marks = busy.setdefault(login, set())
         if len(marks) >= settings.requests_per_login:
             return _error(
                 429,
