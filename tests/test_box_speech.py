@@ -16,6 +16,8 @@ import pytest
 import tests.test_box_lane as lane
 from hai_context import boxes
 from hai_context.boxes import unglued
+from hai_context.guests import create_guest_app
+from hai_context.own import OwnerDoor
 from tests.test_box_lane import BOX_IP, KEY, OWNER, Tiiny
 from tests.test_guest_door import LOGIN, SHARING, talk, within
 
@@ -278,6 +280,23 @@ async def test_a_stranger_gets_no_speech(door, lent, tiiny):
                                        headers={"tailscale-user-login": "who@github"}))
     assert (nobody.status_code, stranger.status_code) == (401, 403)
     assert not [r for r in tiiny.seen if r.url.path in (SPEECH, SYNTHESIZE)]
+
+
+async def test_the_owner_from_another_box_is_transcribed_with_sharing_off(
+    owner, tiiny, box_on, tailnet_status
+):
+    tailnet_status.update({"Self": {"DNSName": "hai.tail1234.ts.net.", "UserID": 1},
+                           "User": {"1": {"LoginName": "Owner@github"}}})  # fmt: skip
+    s = owner.state
+    door = create_guest_app(s.config, s.gate, s.client, boxes=s.boxes,
+                            owner=OwnerDoor(s.config, s.gate, s.client, s.boxes, s.tailnet))
+    async with talk(door) as c:
+        response = await within(c.post(TRANSCRIBE, data={"model": "whisper-1"},
+                                       headers={"tailscale-user-login": "Owner@github"},
+                                       files={"file": ("clip.wav", WAV, "audio/wav")}))
+    assert response.json() == {"text": "Bonjour, ceci est un essai."}
+    (sent,) = [r for r in tiiny.seen if r.url.path == TRANSCRIBE]
+    assert f'name="model"\r\n\r\n{ASR}'.encode() in sent.content
 
 
 def test_the_fake_box_is_on_the_usb_range():

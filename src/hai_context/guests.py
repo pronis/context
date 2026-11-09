@@ -751,8 +751,24 @@ def create_guest_app(
         # Tailscale Serve sets this header and strips a client's copy; the listener is loopback
         # only, so nothing else can. The guest's Authorization header is never read.
         login = request.headers.get(LOGIN_HEADER, "").strip().lower()
+        origin = request.headers.get("origin", "")
+        page = origin if owner is not None and await owner.page(origin) else ""
+        if page and request.method == "OPTIONS":
+            # A preflight carries no identity to check; the answer that follows is opened to
+            # the page only when it is the owner's.
+            allowed = {"access-control-allow-origin": page, "vary": "Origin",
+                       "access-control-allow-methods": "GET, POST",
+                       "access-control-allow-headers": "content-type",
+                       "access-control-max-age": "600"}  # fmt: skip
+            if request.headers.get("access-control-request-private-network") == "true":
+                allowed["access-control-allow-private-network"] = "true"
+            return Response(status_code=204, headers=allowed)
         if owner is not None and login and await owner.is_owner(login):
-            return await owner.handle(request, login)
+            response = await owner.handle(request, login)
+            if page:
+                response.headers["access-control-allow-origin"] = page
+                response.headers["vary"] = "Origin"
+            return response
         route = (request.method, request.url.path)
         if route not in (
             ("GET", "/v1/models"), ("POST", "/v1/chat/completions"), ("GET", "/v1/search"),

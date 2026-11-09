@@ -258,3 +258,52 @@ async def test_an_own_box_shadows_a_remotes_entry_of_the_same_name(mine, remotes
                                        headers=OWNER))  # fmt: skip
     assert response.status_code == 200
     assert mine.state.ledger.egress_entries() == []
+
+
+# -- a browser page on one of his devices --------------------------------------
+
+APP = "https://appassets.androidplatform.net"
+LAPTOP_PAGE = "https://lap.tail1234.ts.net"
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        APP,
+        "http://localhost:8471",
+        "http://127.0.0.1:8471",
+        LAPTOP_PAGE,
+        f"https://{HAI}",
+        f"https://{PHONE}:8443",
+    ],
+)
+async def test_a_page_on_his_own_machine_may_read_the_door_as_the_owner(
+    their_door, sharing_file, origin
+):
+    sharing_file.write_text(json.dumps(SHARING))
+    async with talk(their_door) as c:
+        preflight = await c.options(CHAT, headers={
+            "origin": origin, "access-control-request-method": "POST",
+            "access-control-request-private-network": "true"})  # fmt: skip
+        mine = await within(c.get("/v1/models", headers={**OWNER_LOGIN, "origin": origin}))
+        friend = await within(c.get("/v1/models", headers={**LOGIN, "origin": origin}))
+    assert preflight.status_code == 204
+    assert preflight.headers["access-control-allow-origin"] == origin
+    assert preflight.headers["access-control-allow-private-network"] == "true"
+    assert mine.status_code == 200 and mine.headers["access-control-allow-origin"] == origin
+    # A friend is still served, but no page is let read the answer meant for them.
+    assert friend.status_code == 200 and "access-control-allow-origin" not in friend.headers
+
+
+@pytest.mark.parametrize("origin", [
+    "https://example.com", "http://localhost.example.com", f"{APP}.example.com",
+    "https://friend.tail1234.ts.net", "https://old.tail1234.ts.net", "https://srv.tail1234.ts.net",
+    "http://lap.tail1234.ts.net", f"https://evil.com/{HAI}",
+])  # fmt: skip
+async def test_a_website_or_a_node_not_his_is_never_let_read_the_door(their_door, origin):
+    async with talk(their_door) as c:
+        preflight = await c.options(CHAT, headers={
+            "origin": origin, "access-control-request-method": "POST"})  # fmt: skip
+        mine = await within(c.get("/v1/models", headers={**OWNER_LOGIN, "origin": origin}))
+    assert "access-control-allow-origin" not in preflight.headers
+    assert mine.status_code == 200 and "access-control-allow-origin" not in mine.headers

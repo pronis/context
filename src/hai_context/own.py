@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
@@ -32,6 +33,13 @@ if TYPE_CHECKING:
 
 CHAT = "/v1/chat/completions"
 LOAD = "/v1/load"
+TRANSCRIBE = "/v1/audio/transcriptions"
+# An Android app's bundled assets (WebViewAssetLoader's domain) or a server on the machine itself.
+LOCAL_PAGE = re.compile(
+    r"https://appassets\.androidplatform\.net|http://(localhost|127\.0\.0\.1)(:\d+)?"
+)
+# A page one of the owner's nodes serves over `tailscale serve`; the node is checked by name.
+TAILNET_PAGE = re.compile(r"https://([a-z0-9-]+\.[a-z0-9-]+\.ts\.net)(:\d+)?")
 # This card's model, as the owner's other boxes name it: llama-server answers whatever is
 # loaded, so the name is only a handle.
 LOCAL = "local"
@@ -112,6 +120,15 @@ class Tailnet:
             and isinstance(peer.get("DNSName"), str)
         ]  # fmt: skip
 
+    async def own_names(self) -> set[str]:
+        """This node's DNS name and those of the owner's other online nodes, lowercased."""
+        here = (await self.status()).get("Self")
+        names = set(await self.own_nodes())
+        if isinstance(here, dict) and self._owner(here) is not None \
+                and isinstance(here.get("DNSName"), str):  # fmt: skip
+            names.add(here["DNSName"])
+        return {n.lower() for n in names}
+
 
 def _error(status: int, message: str, code: str) -> JSONResponse:
     return JSONResponse(
@@ -153,6 +170,16 @@ class OwnerDoor:
         own = await self._tailnet.own_login()
         return bool(own) and login == own
 
+    async def page(self, origin: str) -> bool:
+        """Whether a browser page from `origin` may read the door's answers to the owner: only
+        a page that is code on one of his own machines, which could reach the door without a
+        browser anyway. A website never may: opened on any of his devices, it would carry his
+        Tailscale identity to his models."""
+        if LOCAL_PAGE.fullmatch(origin):
+            return True
+        served = TAILNET_PAGE.fullmatch(origin)
+        return served is not None and served[1] + "." in await self._tailnet.own_names()
+
     async def handle(self, request: Request, login: str) -> Response:
         route = (request.method, request.url.path)
         if route == ("GET", "/v1/models"):
@@ -161,6 +188,8 @@ class OwnerDoor:
             return await self.chat(request, login)
         if route == ("POST", LOAD):
             return await self.load(request)
+        if route == ("POST", TRANSCRIBE):
+            return await self.transcribe(request)
         return _error(404, "not found", "not_found")
 
     async def models(self) -> JSONResponse:
@@ -236,6 +265,14 @@ class OwnerDoor:
             return _error(400, "only a model on a box plugged in here is loaded; this card's "
                           "model loads when asked", "invalid_request")  # fmt: skip
         return await self._boxes.load(*target)
+
+    async def transcribe(self, request: Request) -> Response:
+        """The owner's recording, heard by the box plugged in here with this box's own speech
+        model, as a guest he lends the box to already is; sharing on or off."""
+        if self._boxes is None:
+            return _error(404, "no box is plugged in here", "box_unknown")
+        return await self._boxes.transcribe(request, name=self._config.speech_box,
+                                            model=self._config.transcribe_model)  # fmt: skip
 
 
 class OwnLane:
