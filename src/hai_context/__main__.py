@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -73,7 +74,17 @@ async def serve(config: Config) -> None:
         await door_task
 
 
+def log_to_journal() -> None:
+    """hai-context's info lines go to stderr, the journal; uvicorn sets up only its own loggers."""
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(levelname)s:     %(name)s: %(message)s"))
+    ours = logging.getLogger("hai_context")
+    ours.setLevel(logging.INFO)
+    ours.addHandler(handler)
+
+
 def main() -> int:
+    log_to_journal()
     try:
         config = Config.from_env()
     except ConfigError as exc:
