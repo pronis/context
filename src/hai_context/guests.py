@@ -711,11 +711,19 @@ def create_guest_app(
         if path == "/agent" or path.startswith("/agent/"):
             if request.method == "OPTIONS":
                 return engines.preflight(request)
+            # A web page the viewer opens would carry their Tailscale identity here; only the
+            # app's own WebView may call, and a call with no Origin is not a browser's.
+            origin = request.headers.get("origin")
+            if origin is not None and origin not in guest_engines.APP_ORIGINS:
+                return _error(403, "only the HAI app may call the assistant", "bad_origin")
             who = request.headers.get(LOGIN_HEADER, "").strip().lower()
             if not (owner is not None and who and await owner.is_owner(who)):
                 _, refusal = refused(who)
                 if refusal is not None:
                     return refusal
+                if not guest_engines.guest_may(request.method, path.removeprefix("/agent") or "/"):
+                    return _error(403, "a guest may chat, not change the assistant",
+                                  "owner_only")  # fmt: skip
             return await engines.proxy(request, who)
         # Tailscale Serve sets this header and strips a client's copy; the listener is loopback
         # only, so nothing else can. The guest's Authorization header is never read.

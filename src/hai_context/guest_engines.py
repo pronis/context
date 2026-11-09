@@ -47,6 +47,14 @@ APP_ORIGINS = ("http://tauri.localhost", "https://tauri.localhost", "tauri://loc
 # engine, which a phone cannot reach.
 TOOLS = ("think", "read_document", "calculator", "web_search", "pages_search", "pages_read",
          "research")  # fmt: skip
+# What a guest may change on its engine: chat, its approvals, speech, attaching a document and
+# deep research. Everything else that writes stays the owner's: the engine's managed agents take
+# any registered tool (shell_exec, file_write) whatever `[tools] enabled` says, and its MCP,
+# connector, model and channel routes reach past the guest's own folder.
+GUEST_WRITES = re.compile(
+    r"/v1/chat/(completions|stop)|/v1/approvals/[^/]+/(approve|deny|withdraw)"
+    r"|/v1/speech/(synthesize|transcribe)|/v1/connectors/upload/extract|/api/research"
+)
 PAGES_TOOLS = ("pages_search", "pages_read", "research")
 # A lent research runs up to 1500 s at the door; a minute more lets its own message arrive.
 MCP_TIMEOUT_S = 1560
@@ -80,6 +88,12 @@ class Engine:
     @property
     def alive(self) -> bool:
         return self.proc is not None and self.proc.returncode is None
+
+
+def guest_may(method: str, path: str) -> bool:
+    """Whether a guest's `/agent` request may pass: reading anything on its own engine, and
+    writing only through GUEST_WRITES. `path` is the engine-side path, `/agent` removed."""
+    return method in ("GET", "HEAD") or GUEST_WRITES.fullmatch(path) is not None
 
 
 def login_dir(login: str) -> str:
@@ -385,4 +399,5 @@ class GuestEngines:
         return StreamingResponse(body(), status_code=upstream.status_code, headers=out)
 
 
-__all__ = ["APP_ORIGINS", "EngineError", "GuestEngines", "login_dir", "toml_config"]
+__all__ = ["APP_ORIGINS", "EngineError", "GuestEngines", "guest_may", "login_dir",
+           "toml_config"]

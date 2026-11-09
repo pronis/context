@@ -148,11 +148,11 @@ async def test_first_request_spawns_the_second_reuses_and_the_phone_credentials_
 ):
     app = make_door()
     first = await agent(
-        app, "POST", "/agent/echo?x=1", content=b'{"a":1}',
+        app, "POST", "/agent/echo?x=1", content=b'{"a":1}', login="boss@github",
         headers={"content-type": "application/json", "authorization": "Basic phone-credential",
                  "cookie": "c=1", "origin": APP, "x-extra": "no"},
     )  # fmt: skip
-    second = await agent(app, headers={"origin": "https://evil.example"})
+    second = await agent(app, login="boss@github")
 
     seen = first.json()
     assert first.status_code == 200
@@ -303,3 +303,28 @@ async def test_the_limit_stops_the_least_recently_used_idle_engine_else_503(make
     await asyncio.gather(*held)
 
     assert refused.status_code == 503 and refused.json()["error"]["type"] == "engines_busy"
+
+
+async def test_a_guest_writes_only_chat_and_a_web_page_never_calls(make_door, sharing):
+    app = make_door()
+    chat = await agent(app, "POST", "/agent/v1/chat/completions", content=b"{}",
+                       headers={"content-type": "application/json", "origin": APP})  # fmt: skip
+    read = await agent(app, "GET", "/agent/v1/managed-agents")
+    denied = {
+        path: await agent(app, "POST", path, content=b"{}")
+        for path in ("/agent/v1/managed-agents", "/agent/v1/managed-agents/a/run",
+                     "/agent/v1/mcp/servers", "/agent/v1/tools/x/credentials",
+                     "/agent/v1/models/pull", "/agent/v1/chat/completions/x")
+    }  # fmt: skip
+    owner = await agent(app, "POST", "/agent/v1/managed-agents", content=b"{}",
+                        login="boss@github")  # fmt: skip
+    page = await agent(app, "GET", "/agent/echo", headers={"origin": "https://evil.example"})
+    owner_page = await agent(app, "GET", "/agent/echo", login="boss@github",
+                             headers={"origin": "https://evil.example"})  # fmt: skip
+
+    assert denied  # the population is not empty
+    assert (chat.status_code, read.status_code, owner.status_code) == (200, 200, 200)
+    assert {p: r.status_code for p, r in denied.items()} == dict.fromkeys(denied, 403)
+    assert {r.json()["error"]["type"] for r in denied.values()} == {"owner_only"}
+    assert (page.status_code, owner_page.status_code) == (403, 403)
+    assert page.json()["error"]["type"] == "bad_origin"
