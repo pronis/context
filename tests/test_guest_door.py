@@ -162,6 +162,7 @@ async def settle() -> None:
         ("GET", "/v1/cloud/egress"),
         ("GET", "/v1/tokens/spent"),
         ("GET", "/v1/guests/usage"),
+        ("GET", "/v1/guests/queue"),
         ("GET", "/healthz"),
         ("GET", "/slots"),
         ("POST", "/lora-adapters"),

@@ -1,0 +1,216 @@
+"""Who holds a model, and in what order guests wait for it.
+
+One gate per model: this card's, and one per box (`boxes.py`). Owner requests are never
+held here: the model server queues them itself in arrival order (llama-server `-np 1`; a
+Tiiny sends a second request behind the first, seen 2026-11-08). The gate decides when a
+guest request is sent: one guest at a time, logins taking turns, and behind the owner as
+`sharing.json` `priority` says: `strict`, never while an owner request is in flight, or
+`turns`, also after `guest_turn_after` owner requests started while a guest waited.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import itertools
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+
+PRIORITY_STRICT = "strict"
+PRIORITY_TURNS = "turns"
+OWNER = "owner"
+
+
+def _guests():
+    # Imported when called: guests imports this module for the door's gate.
+    from hai_context import guests
+
+    return guests
+
+
+@dataclass(eq=False)
+class Ticket:
+    """One guest request waiting for the model, then holding it."""
+
+    login: str
+    seq: int
+    ready: asyncio.Future[None]
+    cancel: asyncio.Event = field(default_factory=asyncio.Event)
+    turn: bool = False  # sent on its turn past the owner, so an owner request does not cut it
+
+
+class Gate:
+    """Owner requests in flight, and the guests waiting behind them.
+
+    Shared by both apps. Release never awaits: it runs in a stream's `finally`, where a
+    cancelled client disconnect would raise at any await and leak the mark forever.
+    """
+
+    def __init__(self, poll_s: float | None = None) -> None:
+        self._owners = 0
+        self._running: Ticket | None = None
+        self._queue: list[Ticket] = []
+        self._seq = itertools.count()
+        self._served: dict[str, int] = {}  # login -> when it last ran, for taking turns
+        self._streak = 0  # owner requests started since a guest last ran, while one waited
+        self._poll_s = _guests().GPU_POLL_S if poll_s is None else poll_s
+        self._watch: asyncio.Task[None] | None = None
+
+    @property
+    def _cancel(self) -> asyncio.Event | None:
+        return self._running.cancel if self._running is not None else None
+
+    async def gpu_busy(self) -> bool:
+        """Another program is on the card and the owner lets that hold guests back."""
+        guests = _guests()
+        sharing = guests.read_sharing()
+        return sharing.gpu_yield and bool(await guests._card_users(sharing))
+
+    async def watch_card(self, unload: Callable[[], Awaitable[None]]) -> None:
+        """Unload the model when another program takes the card, once per stretch of play:
+        whatever loads it again meanwhile (the owner asking) stays loaded. An answer in
+        flight ends first; under `stop` a guest's is cut by `_yield_to_gpu`."""
+        guests = _guests()
+        playing = False
+        while True:
+            await asyncio.sleep(self._poll_s)
+            sharing = guests.read_sharing()
+            if not (sharing.gpu_unload and await guests._card_users(sharing)):
+                playing = False
+            elif not playing and not self._owners and self._cancel is None:
+                playing = True
+                await unload()
+
+    async def _yield_to_gpu(self, held: asyncio.Event) -> None:
+        """Under `stop`, cut the running guest answer once another program takes the card."""
+        guests = _guests()
+        while self._cancel is held:
+            await asyncio.sleep(self._poll_s)
+            stop = guests.read_sharing().policy == guests.POLICY_STOP
+            if self._cancel is held and stop and await self.gpu_busy():
+                held.set()
+                return
+
+    def owner_start(self, counted: bool = True) -> Callable[[], None]:
+        """Mark an owner request to the model in flight; the release is idempotent. A mark
+        taken early for a request that marks itself again later is not `counted` as a call."""
+        guests = _guests()
+        self._owners += 1
+        if counted and self._queue:
+            self._streak += 1
+        running = self._running
+        if running is not None and not running.turn and \
+                guests.read_sharing().policy == guests.POLICY_STOP:  # fmt: skip
+            running.cancel.set()
+        self._pump()  # this call may be the one that makes a waiting guest's turn
+        released = False
+
+        def release() -> None:
+            nonlocal released
+            if released:
+                return
+            released = True
+            self._owners -= 1
+            self._pump()
+
+        return release
+
+    @asynccontextmanager
+    async def owner(self) -> AsyncIterator[None]:
+        release = self.owner_start()
+        try:
+            yield
+        finally:
+            release()
+
+    def _turns_after(self) -> int | None:
+        sharing = _guests().read_sharing()
+        return sharing.guest_turn_after if sharing.priority == PRIORITY_TURNS else None
+
+    def order(self) -> list[Ticket]:
+        """The waiting guests in the order they will go: each login's first request, the
+        login that ran longest ago first, then each login's second, and so on."""
+        rank: dict[Ticket, int] = {}
+        count: dict[str, int] = {}
+        for ticket in self._queue:
+            rank[ticket] = count.get(ticket.login, 0)
+            count[ticket.login] = rank[ticket] + 1
+        return sorted(self._queue,
+                      key=lambda t: (rank[t], self._served.get(t.login, -1), t.seq))  # fmt: skip
+
+    def _pump(self) -> None:
+        if self._running is not None or not self._queue:
+            return
+        after = self._turns_after()
+        turn = after is not None and self._streak >= after
+        if self._owners and not turn:
+            return
+        ticket = self.order()[0]
+        self._queue.remove(ticket)
+        self._running = ticket
+        ticket.turn = bool(self._owners)
+        self._served[ticket.login] = ticket.seq
+        self._streak = 0
+        self._watch = asyncio.get_running_loop().create_task(self._yield_to_gpu(ticket.cancel))
+        ticket.ready.set_result(None)
+
+    def enqueue_guest(self, login: str = "") -> Ticket:
+        """Join the queue; `admitted` waits for the turn."""
+        ticket = Ticket(login, next(self._seq), asyncio.get_running_loop().create_future())
+        self._queue.append(ticket)
+        self._pump()
+        return ticket
+
+    async def admitted(self, ticket: Ticket, timeout: float | None = None) -> asyncio.Event:
+        """Wait for the ticket's turn, then hold the model. The returned event fires when the
+        owner needs it back under `stop`. Raises TimeoutError past `timeout`, out of the queue."""
+        try:
+            await asyncio.wait_for(asyncio.shield(ticket.ready), timeout)
+        except BaseException:
+            # Gone or timed out while queued, or let in just as it left: either way, not held.
+            self.leave(ticket)
+            raise
+        return ticket.cancel
+
+    async def admit_guest(self, login: str = "", timeout: float | None = None) -> asyncio.Event:
+        return await self.admitted(self.enqueue_guest(login), timeout)
+
+    def leave(self, ticket: Ticket) -> None:
+        """Out of the queue, or the model given back if the ticket already holds it."""
+        if ticket in self._queue:
+            self._queue.remove(ticket)
+        elif self._running is ticket:
+            self.release_guest(ticket.cancel)
+
+    def release_guest(self, held: asyncio.Event) -> None:
+        """Give back the hold `admitted` returned. Only that hold: a late second release
+        must not free the model from the next guest admitted in between."""
+        if self._cancel is not held:
+            return
+        self._running = None
+        if self._watch is not None:
+            self._watch.cancel()
+            self._watch = None
+        self._pump()
+
+    def ahead(self, ticket: Ticket) -> int:
+        """Requests before this one: owner requests and a guest in flight, guests ahead."""
+        if ticket not in self._queue:
+            return 0
+        return self._owners + (self._running is not None) + self.order().index(ticket)
+
+    def snapshot(self) -> dict:
+        """Who holds the model and who waits, by login; never what they asked."""
+        return {
+            "owner_requests": self._owners,
+            "running": self._running.login if self._running is not None else None,
+            "waiting": [t.login for t in self.order()],
+        }
+
+    @asynccontextmanager
+    async def guest(self, login: str = "") -> AsyncIterator[asyncio.Event]:
+        cancel = await self.admit_guest(login)
+        try:
+            yield cancel
+        finally:
+            self.release_guest(cancel)

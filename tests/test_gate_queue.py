@@ -1,0 +1,183 @@
+"""The queue at a model's gate: guests take turns, the owner's priority rule, a wait limit,
+and a streaming guest told its place while it waits."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from dataclasses import replace
+
+import httpx
+import pytest
+
+from hai_context.app import create_app
+from hai_context.auth import GATEWAY, SURFACE
+from hai_context.gate import Gate
+from hai_context.guests import create_guest_app
+from tests.conftest import TOKEN
+from tests.test_guest_door import CHAT, SHARING, ModelServer, chat, owner_chat, settle, within
+
+ANA = {"tailscale-user-login": "ana@example"}
+GUESTS = {"ana@example": {"daily_tokens": 10_000}, "ben@example": {"daily_tokens": 10_000}}
+
+
+@pytest.fixture
+def sharing(sharing_file):
+    def write(**changes) -> None:
+        sharing_file.write_text(json.dumps({**SHARING, "guests": GUESTS, **changes}))
+
+    write()
+    return write
+
+
+async def admitted_in_order(gate: Gate, tickets: list) -> list[str]:
+    """Release each holder as soon as it is let in; the logins in the order they went."""
+    went: list[str] = []
+    for _ in tickets:
+        await settle()
+        running = gate._running
+        assert running is not None
+        went.append(running.login)
+        gate.release_guest(running.cancel)
+    return went
+
+
+async def test_logins_take_turns_instead_of_racing(sharing):
+    gate = Gate(poll_s=60)
+    release = gate.owner_start()
+    tickets = [gate.enqueue_guest(login) for login in ("ana", "ana", "ana", "ben")]
+    assert gate.snapshot()["waiting"] == ["ana", "ben", "ana", "ana"]
+    release()
+    assert await admitted_in_order(gate, tickets) == ["ana", "ben", "ana", "ana"]
+
+
+async def test_the_login_that_ran_last_goes_after_the_others(sharing):
+    gate = Gate(poll_s=60)
+    held = await gate.admit_guest("ana")
+    later = [gate.enqueue_guest("ana"), gate.enqueue_guest("ben")]
+    gate.release_guest(held)
+    assert await admitted_in_order(gate, later) == ["ben", "ana"]
+
+
+async def test_strict_holds_a_guest_until_no_owner_request_is_in_flight(sharing):
+    gate = Gate(poll_s=60)
+    releases = [gate.owner_start() for _ in range(5)]
+    ticket = gate.enqueue_guest("ana")
+    for _ in range(5):
+        gate.owner_start()  # never released: the owner keeps working
+    await settle()
+    assert not ticket.ready.done()
+    assert gate.ahead(ticket) == 10
+    for release in releases:
+        release()
+    assert not ticket.ready.done()
+
+
+async def test_turns_lets_a_guest_in_after_n_owner_requests(sharing):
+    sharing(priority="turns", guest_turn_after=2, policy="stop")
+    gate = Gate(poll_s=60)
+    gate.owner_start()
+    ticket = gate.enqueue_guest("ana")
+    gate.owner_start()
+    await settle()
+    assert not ticket.ready.done()
+    gate.owner_start()
+    await within(ticket.ready)
+    assert ticket.turn
+    # Sent on its turn, it is not cut by the next owner request even under `stop`.
+    gate.owner_start()
+    assert not ticket.cancel.is_set()
+
+
+async def test_a_mark_taken_early_is_not_counted_as_a_call(sharing):
+    sharing(priority="turns", guest_turn_after=1)
+    gate = Gate(poll_s=60)
+    gate.owner_start()
+    ticket = gate.enqueue_guest("ana")
+    gate.owner_start(counted=False)
+    await settle()
+    assert not ticket.ready.done()
+
+
+async def test_a_guest_queued_past_the_limit_leaves_the_queue(sharing):
+    gate = Gate(poll_s=60)
+    gate.owner_start()
+    with pytest.raises(TimeoutError):
+        await gate.admit_guest("ana", timeout=0.05)
+    assert gate.snapshot()["waiting"] == []
+
+
+@pytest.fixture
+def model() -> ModelServer:
+    return ModelServer()
+
+
+@pytest.fixture
+def owner_app(config, model):
+    return create_app(config, httpx.AsyncClient(transport=model))
+
+
+@pytest.fixture
+def door(config, owner_app):
+    return create_guest_app(config, owner_app.state.gate, owner_app.state.client)
+
+
+def talk(app) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://ctx")
+
+
+async def test_a_waiting_streaming_guest_hears_its_place_then_gets_the_answer(
+    door, owner_app, sharing, model, monkeypatch
+):
+    monkeypatch.setattr("hai_context.guests.QUEUED_EVERY_S", 0.02)
+    async with talk(owner_app) as owner, talk(door) as guest:
+        owner_call = owner_chat(owner, "slow")
+        await settle()
+        guest_call = asyncio.ensure_future(guest.post(CHAT, headers=ANA, json=chat()))
+        await settle()
+        assert len(model.chats) == 1 and not guest_call.done()
+        model.go.set()
+        await within(owner_call)
+        answer = await within(guest_call)
+
+    assert answer.status_code == 200
+    assert answer.content.startswith(b": queued 1\n\n")
+    assert b'"content":"hi"' in answer.content and answer.content.endswith(b"data: [DONE]\n\n")
+    assert len(model.chats) == 2
+    assert owner_app.state.gate.snapshot() == {"owner_requests": 0, "running": None,
+                                               "waiting": []}  # fmt: skip
+
+
+async def test_a_streaming_guest_past_the_limit_gets_an_error_frame(
+    door, owner_app, sharing, model, monkeypatch
+):
+    sharing(queue_wait_s=1)
+    monkeypatch.setattr("hai_context.guests.QUEUED_EVERY_S", 0.2)
+    async with talk(owner_app) as owner, talk(door) as guest:
+        owner_call = owner_chat(owner, "slow")
+        await settle()
+        answer = await within(guest.post(CHAT, headers=ANA, json=chat()))
+        model.go.set()
+        await within(owner_call)
+
+    assert answer.status_code == 200
+    assert b'"type": "queue_timeout"' in answer.content
+    assert len(model.chats) == 1  # the guest's question never reached the model
+    assert owner_app.state.gate.snapshot()["waiting"] == []
+
+
+async def test_the_cockpit_reads_the_queue_and_nobody_else_does(config, model, sharing):
+    tokens = {GATEWAY: TOKEN, SURFACE: "surface-only-secret"}
+    app = create_app(replace(config, tokens=tokens), httpx.AsyncClient(transport=model))
+    gate = app.state.gate
+    gate.owner_start()
+    gate.enqueue_guest("ana@example")
+    async with talk(app) as owner:
+        seen = await owner.get("/v1/guests/queue",
+                               headers={"authorization": "Bearer surface-only-secret"})  # fmt: skip
+        gateway = await owner.get("/v1/guests/queue", headers={"authorization": f"Bearer {TOKEN}"})
+        stranger = await owner.get("/v1/guests/queue")
+    assert seen.status_code == 200
+    assert seen.json() == {"card": {"owner_requests": 1, "running": None,
+                                    "waiting": ["ana@example"]}, "boxes": {}}  # fmt: skip
+    assert (gateway.status_code, stranger.status_code) == (403, 401)

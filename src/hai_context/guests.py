@@ -33,6 +33,7 @@ from starlette.types import Receive, Scope, Send
 from hai_context import guest_pages, guest_research
 from hai_context.cloud import usage_of, usage_of_answer
 from hai_context.config import Config
+from hai_context.gate import PRIORITY_STRICT, PRIORITY_TURNS, Gate, Ticket
 from hai_context.memory.memoryfield import MemoryField, field_from_env
 
 if TYPE_CHECKING:
@@ -60,6 +61,12 @@ DEFAULT_MAX_BODY_BYTES = 4 * 1024 * 1024
 DEFAULT_REQUESTS_PER_LOGIN = 1
 # Web searches one login may run a day through the host's SearXNG (`GET /v1/search`).
 DEFAULT_DAILY_SEARCHES = 200
+# Under `priority: turns`, owner requests started while a guest waits before the guest goes.
+DEFAULT_GUEST_TURN_AFTER = 3
+# A guest still queued after this long is told so, rather than left waiting.
+DEFAULT_QUEUE_WAIT_S = 600
+# A streaming guest that waits hears its place this often, which keeps its connection alive.
+QUEUED_EVERY_S = 5.0
 # Longer than any question a person types; past it a body is being smuggled in a query.
 MAX_QUERY_CHARS = 500
 SEARCH_PAGES = 10
@@ -98,6 +105,12 @@ _NVIDIA_DEVICE = re.compile(r"/dev/nvidia\d+")
 # The model's server units, stopped when a game starts; the socket stays, so the next request
 # loads the model again. The same names as hai-surface's `models.UNIT` and `models.PROXY`.
 MODEL_UNITS = ("hai-llama-proxy.service", "hai-llama-server.service")
+QUEUE_TIMEOUT_ERROR = {
+    "error": {
+        "message": "the shared model stayed busy too long; try again later",
+        "type": "queue_timeout",
+    }
+}
 OWNER_PRIORITY_ERROR = {
     "error": {
         "message": "the owner needs the model now; retry shortly",
@@ -127,6 +140,10 @@ class Sharing:
     pages: tuple[str, ...] = guest_pages.DEFAULT_PAGES
     # The owner's hai-research lent as the `research` tool at `POST /mcp` (`guest_research`).
     research: bool = True
+    # When a guest goes while the owner works (`gate.py`): `strict`, or `turns`.
+    priority: str = PRIORITY_STRICT
+    guest_turn_after: int = DEFAULT_GUEST_TURN_AFTER
+    queue_wait_s: int = DEFAULT_QUEUE_WAIT_S
 
 
 def gpu_users(proc: str | Path = "/proc", ignore: tuple[str, ...] = ()) -> list[str]:
@@ -216,118 +233,14 @@ def read_sharing(path: Path | None = None) -> Sharing:
         gpu_ignore=tuple(
             n for n in raw.get("gpu_ignore", []) if isinstance(n, str) and n.strip()
         ) if isinstance(raw.get("gpu_ignore"), list) else (),
+        priority=PRIORITY_TURNS if raw.get("priority") == PRIORITY_TURNS else PRIORITY_STRICT,
+        guest_turn_after=_positive(raw.get("guest_turn_after")) or DEFAULT_GUEST_TURN_AFTER,
+        queue_wait_s=_positive(raw.get("queue_wait_s")) or DEFAULT_QUEUE_WAIT_S,
     )
 
 
 def _positive(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
-
-
-class Gate:
-    """Who holds the local model: owner requests in flight, or one guest request.
-
-    Shared by both apps. Release never awaits: it runs in a stream's `finally`, where a
-    cancelled client disconnect would raise at any await and leak the mark forever.
-    """
-
-    def __init__(self, poll_s: float = GPU_POLL_S) -> None:
-        self._owners = 0
-        self._cancel: asyncio.Event | None = None  # set while a guest request holds the model
-        self._waiters: list[asyncio.Future[None]] = []
-        self._poll_s = poll_s
-        self._watch: asyncio.Task[None] | None = None
-
-    async def gpu_busy(self) -> bool:
-        """Another program is on the card and the owner lets that hold guests back."""
-        sharing = read_sharing()
-        return sharing.gpu_yield and bool(await _card_users(sharing))
-
-    async def watch_card(self, unload: Callable[[], Awaitable[None]]) -> None:
-        """Unload the model when another program takes the card, once per stretch of play:
-        whatever loads it again meanwhile (the owner asking) stays loaded. An answer in
-        flight ends first; under `stop` a guest's is cut by `_yield_to_gpu`."""
-        playing = False
-        while True:
-            await asyncio.sleep(self._poll_s)
-            sharing = read_sharing()
-            if not (sharing.gpu_unload and await _card_users(sharing)):
-                playing = False
-            elif not playing and not self._owners and self._cancel is None:
-                playing = True
-                await unload()
-
-    async def _yield_to_gpu(self, held: asyncio.Event) -> None:
-        """Under `stop`, cut the running guest answer once another program takes the card."""
-        while self._cancel is held:
-            await asyncio.sleep(self._poll_s)
-            stop = read_sharing().policy == POLICY_STOP
-            if self._cancel is held and stop and await self.gpu_busy():
-                held.set()
-                return
-
-    def _wake(self) -> None:
-        for waiter in self._waiters:
-            if not waiter.done():
-                waiter.set_result(None)
-
-    def owner_start(self) -> Callable[[], None]:
-        """Mark an owner request to the local model in flight; the release is idempotent."""
-        self._owners += 1
-        if self._cancel is not None and read_sharing().policy == POLICY_STOP:
-            self._cancel.set()
-        released = False
-
-        def release() -> None:
-            nonlocal released
-            if released:
-                return
-            released = True
-            self._owners -= 1
-            self._wake()
-
-        return release
-
-    @asynccontextmanager
-    async def owner(self) -> AsyncIterator[None]:
-        release = self.owner_start()
-        try:
-            yield
-        finally:
-            release()
-
-    async def admit_guest(self) -> asyncio.Event:
-        """Wait until no owner request is in flight and no other guest runs, then hold the
-        model. The returned event fires when the owner needs it back under the `stop` policy.
-        """
-        while self._owners or self._cancel is not None:
-            waiter = asyncio.get_running_loop().create_future()
-            self._waiters.append(waiter)
-            try:
-                await waiter
-            finally:
-                self._waiters.remove(waiter)
-        self._cancel = asyncio.Event()
-        self._watch = asyncio.get_running_loop().create_task(self._yield_to_gpu(self._cancel))
-        return self._cancel
-
-    def release_guest(self, held: asyncio.Event) -> None:
-        """Give back the hold `admit_guest` returned. Only that hold: a late second release
-        must not free the model from the next guest admitted in between."""
-        if self._cancel is not held:
-            return
-        self._cancel = None
-        if self._watch is not None:
-            self._watch.cancel()
-            self._watch = None
-        self._wake()
-
-    @asynccontextmanager
-    async def guest(self) -> AsyncIterator[asyncio.Event]:
-        cancel = await self.admit_guest()
-        try:
-            yield cancel
-        finally:
-            self.release_guest(cancel)
 
 
 class ReleasingStream(StreamingResponse):
@@ -892,13 +805,9 @@ def create_guest_app(
             if not marks and busy.get(login) is marks:
                 del busy[login]
 
-        cancel: asyncio.Event | None = None
-        handed_off = False
-        try:
-            cancel = await holder.admit_guest()
-            if await request.is_disconnected():
-                # Left while queued: a generation now would run for nobody.
-                return Response(status_code=499)
+        async def answer(cancel: asyncio.Event) -> Response:
+            """The model's answer once the guest holds it. A `ReleasingStream` takes over
+            the hold and the login's mark; any other response leaves both to the caller."""
             if on_box is not None and boxes is not None:
                 upstream_request = boxes.request(on_box[0], boxes.wire(body))
             else:
@@ -924,7 +833,6 @@ def create_guest_app(
                 return Response(raw, status_code=response.status_code, media_type=content_type)
             if not body["stream"]:
                 return await whole(response, cancel, login, model, estimate, urls)
-            handed_off = True
             held = cancel
 
             def release() -> None:
@@ -940,11 +848,72 @@ def create_guest_app(
                 release=release,
                 media_type=content_type,
             )
+
+        ticket = holder.enqueue_guest(login)
+        if not ticket.ready.done() and body["stream"]:
+            return queued(holder, ticket, settings.queue_wait_s, unmark, answer)
+        cancel: asyncio.Event | None = None
+        handed_off = False
+        try:
+            try:
+                cancel = await holder.admitted(ticket, settings.queue_wait_s)
+            except TimeoutError:
+                return JSONResponse(QUEUE_TIMEOUT_ERROR, status_code=503)
+            if await request.is_disconnected():
+                # Left while queued: a generation now would run for nobody.
+                return Response(status_code=499)
+            reply = await answer(cancel)
+            handed_off = isinstance(reply, ReleasingStream)
+            return reply
         finally:
             if not handed_off:
                 unmark()
                 if cancel is not None:
                     holder.release_guest(cancel)
+
+    def queued(
+        holder: Gate,
+        ticket: Ticket,
+        wait_s: float,
+        unmark: Callable[[], None],
+        answer: Callable[[asyncio.Event], Awaitable[Response]],
+    ) -> ReleasingStream:
+        """A streaming guest who must wait: the stream opens now and says its place every
+        few seconds as an SSE comment, which clients skip and which keeps the connection
+        alive; then the answer, or its refusal as an error frame."""
+        held: dict[str, object] = {}
+
+        def release() -> None:
+            if held.setdefault("released", False):
+                return
+            held["released"] = True
+            inner = held.pop("inner", None)
+            if isinstance(inner, ReleasingStream):
+                inner._release()
+                # Its generator counts the guest's usage in its `finally`; never awaited here.
+                asyncio.get_running_loop().create_task(inner.body_iterator.aclose())
+                return
+            holder.leave(ticket)
+            unmark()
+
+        async def frames() -> AsyncIterator[bytes]:
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + wait_s
+            while not ticket.ready.done():
+                left = deadline - loop.time()
+                if left <= 0:
+                    yield f"data: {json.dumps(QUEUE_TIMEOUT_ERROR)}\n\ndata: [DONE]\n\n".encode()
+                    return
+                yield f": queued {holder.ahead(ticket)}\n\n".encode()
+                await asyncio.wait({ticket.ready}, timeout=min(QUEUED_EVERY_S, left))
+            inner = held["inner"] = await answer(ticket.cancel)
+            if isinstance(inner, ReleasingStream):
+                async for chunk in inner.body_iterator:
+                    yield chunk if isinstance(chunk, bytes) else str(chunk).encode()
+            else:
+                yield b"data: " + bytes(inner.body) + b"\n\ndata: [DONE]\n\n"
+
+        return ReleasingStream(frames(), release=release, media_type="text/event-stream")
 
     async def search(request: Request, settings: Sharing, login: str) -> Response:
         """A web search through the host's SearXNG. Not the model: no gate, no card check.

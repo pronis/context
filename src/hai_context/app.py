@@ -639,6 +639,20 @@ def create_app(
             }
         )
 
+    async def guests_queue(request: Request) -> JSONResponse:
+        """Who holds each model and which guests wait for it, by login and in order: what
+        the Sharing panel shows. Never what anyone asked; the cockpit's backend only."""
+        who = principal(request.headers, config.tokens)
+        if who is None:
+            return _error(401, "local token missing or wrong", "invalid_api_key")
+        if who != SURFACE:
+            return _error(
+                403, f"principal {who!r} may not read the guest queue: that is the {SURFACE}'s",
+                "principal_forbidden",
+            )
+        boxes = {name: box_lane.gate(name).snapshot() for name in read_boxes()}
+        return JSONResponse({"card": gate.snapshot(), "boxes": boxes})
+
     async def guests_usage(request: Request) -> JSONResponse:
         """What the owner's guests used, from the door's token counts: per login today and over
         the last 30 days, beside each login's daily cap. Counts only, and only the cockpit's
@@ -1069,7 +1083,7 @@ def create_app(
         target = None
         if principal(request.headers, config.tokens) is not None:
             target = box_target(request_model(await request.body()))
-        release = box_lane.gate(target[0]).owner_start() if target else None
+        release = box_lane.gate(target[0]).owner_start(counted=False) if target else None
         try:
             return await forward(request)
         finally:
@@ -1621,6 +1635,7 @@ def create_app(
             Route("/v1/chat/stop", chat_stop, methods=["POST"]),
             Route("/v1/tokens/spent", tokens_spent),
             Route("/v1/guests/usage", guests_usage),
+            Route("/v1/guests/queue", guests_queue),
             Route("/v1/models", models_route, methods=["GET"]),
             Route("/v1/boxes/{name}/load", box_load, methods=["POST"]),
             Route("/v1/audio/speech", speech, methods=["POST"]),
