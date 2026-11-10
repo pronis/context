@@ -32,9 +32,10 @@ from starlette.types import Receive, Scope, Send
 
 from hai_context import guest_engines, guest_pages, guest_research
 from hai_context.cloud import usage_of, usage_of_answer
-from hai_context.config import Config
+from hai_context.config import Config, reviews_path
 from hai_context.gate import PRIORITY_STRICT, PRIORITY_TURNS, Gate, Ticket
 from hai_context.memory.memoryfield import MemoryField, field_from_env
+from hai_context.reviews import Reviews, valid
 
 if TYPE_CHECKING:
     from hai_context.boxes import BoxLane
@@ -596,6 +597,11 @@ def _stem(name: str) -> str:
     return name[: -len(".gguf")] if name.lower().endswith(".gguf") else name
 
 
+REVIEWS_PER_HOUR = 60
+# Two 32 000-character texts at up to 4 bytes each, JSON escapes and the short fields.
+REVIEW_BODY_BYTES = 600_000
+
+
 async def _read_capped(request: Request, limit: int) -> bytes | None:
     """The body, or None once it passes `limit` bytes, without holding more than that."""
     chunks: list[bytes] = []
@@ -761,6 +767,53 @@ def create_guest_app(
                               "owner_only")  # fmt: skip
         return await engines.proxy(request, who)
 
+    # login -> (hour, POSTs this hour). Memory only: never written, gone with the process.
+    posted: dict[str, tuple[str, int]] = {}
+    opened_reviews: list[Reviews] = []
+
+    async def review_call(request: Request) -> Response:
+        """`POST /reviews` and `GET /reviews/owner`, for the guest app. Nothing here logs: a
+        review is kept without its login, and a log line would put the two side by side."""
+        origin = request.headers.get("origin")
+        if origin is not None and origin not in guest_engines.APP_ORIGINS:
+            return _error(403, "only the HAI app may send a review", "bad_origin")
+        if request.method == "OPTIONS":
+            return engines.preflight(request)
+        route = (request.method, request.url.path)
+        if route not in (("POST", "/reviews"), ("GET", "/reviews/owner")):
+            return app_readable(request, _error(404, "not found", "not_found"))
+        who = request.headers.get(LOGIN_HEADER, "").strip().lower()
+        if not (owner is not None and who and await owner.is_owner(who)):
+            _, refusal = refused(who)
+            if refusal is not None:
+                return app_readable(request, refusal)
+        if route[0] == "GET":
+            name = await owner.name() if owner is not None else ""
+            return app_readable(request, JSONResponse({"owner": name}))
+        hour = datetime.now(UTC).strftime("%Y%m%d%H")
+        seen_hour, count = posted.get(who, (hour, 0))
+        count = count + 1 if seen_hour == hour else 1
+        if count > REVIEWS_PER_HOUR:
+            return app_readable(request, _error(429, "too many reviews this hour", "rate_limited"))
+        posted[who] = (hour, count)
+        for other in [k for k, (h, _) in posted.items() if h != hour]:
+            del posted[other]
+        try:
+            raw = await _read_capped(request, REVIEW_BODY_BYTES)
+        except ClientDisconnect:
+            return Response(status_code=499)
+        try:
+            review = valid(json.loads(raw)) if raw is not None else None
+        except ValueError:
+            review = None
+        if review is None:
+            return app_readable(request, _error(400, "expected the four review strings",
+                                                "invalid_request"))  # fmt: skip
+        if not opened_reviews:
+            opened_reviews.append(Reviews(reviews_path(config)))
+        opened_reviews[0].add(review)
+        return app_readable(request, Response(status_code=204))
+
     async def door(request: Request) -> Response:
         path = request.url.path
         if path.startswith("/as/"):
@@ -790,6 +843,8 @@ def create_guest_app(
                 response.headers["access-control-allow-origin"] = origin
                 response.headers["vary"] = "Origin"
             return response
+        if path in ("/reviews", "/reviews/owner"):
+            return await review_call(request)
         # Tailscale Serve sets this header and strips a client's copy; the listener is loopback
         # only, so nothing else can. The guest's Authorization header is never read.
         login = request.headers.get(LOGIN_HEADER, "").strip().lower()

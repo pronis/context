@@ -30,6 +30,7 @@ DEFAULT_TOKEN_DIR = "~/.config/hai/tokens"
 DEFAULT_BACKEND_KEY_FILE = "~/.config/hai/credentials/llama"
 DEFAULT_DB = "~/.local/share/hai/context/transcripts.sqlite3"
 DEFAULT_GUEST_UPDATES = "~/.local/share/hai/context/guest-updates"
+DEFAULT_GUEST_REVIEWS = "~/.local/share/hai/context/guest-reviews.sqlite3"
 # The context the upstream model serves; eviction starts at 80% of it (scroll.EVICT_AT).
 DEFAULT_WINDOW_TOKENS = 8192
 # refine.py's seam applied to the OUTGOING prompt instead of an evicted span's headline —
@@ -75,6 +76,8 @@ class Config:
     # The folder the door serves the guest app's updates from (`GET /updates/<file>`): the
     # owner's signed installer and its `latest.json`. "" serves none.
     guest_updates: str = ""
+    # The guests' anonymous reviews (reviews.py); "" keeps the file beside `db_path`.
+    guest_reviews: str = ""
     # The phone app's engines, one per guest login (guest_engines.py): the command that serves
     # one ("" is the composition checkout's `jarvis`), the folder holding each login's home, how
     # long a start may take, how long an engine idles before it stops, and how many run at once.
@@ -161,6 +164,9 @@ class Config:
             guest_updates=str(
                 Path(env.get("HAI_GUEST_UPDATES", DEFAULT_GUEST_UPDATES)).expanduser()
             ),
+            guest_reviews=str(
+                Path(env.get("HAI_GUEST_REVIEWS", DEFAULT_GUEST_REVIEWS)).expanduser()
+            ),
             guest_engine_command=env.get("HAI_GUEST_ENGINE_COMMAND", ""),
             guest_engine_root=env.get("HAI_GUEST_ENGINE_ROOT", ""),
             guest_engine_start_s=float(env.get("HAI_GUEST_ENGINE_START_S", "120")),
@@ -244,3 +250,8 @@ def read_token(path: Path) -> str:
     if not token:
         raise ConfigError(f"shared local token file {path} is empty")
     return token
+
+
+def reviews_path(config: Config) -> Path:
+    return Path(config.guest_reviews) if config.guest_reviews \
+        else config.db_path.with_name("guest-reviews.sqlite3")  # fmt: skip

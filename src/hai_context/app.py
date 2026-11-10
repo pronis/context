@@ -41,6 +41,7 @@ from hai_context.config import (
     INSTRUCTION_TIER_OFF,
     Config,
     backend_key,
+    reviews_path,
 )
 from hai_context.egress import (
     AUTO,
@@ -77,6 +78,7 @@ from hai_context.policy import HISTORY, RETRIEVED
 from hai_context.refine import CloudRefiner, Refiner
 from hai_context.remotes import RemoteLane, read_remotes, shared_target
 from hai_context.retry import CONTEXT_LENGTH_STATUSES, compact_body, is_context_length_error
+from hai_context.reviews import Reviews
 from hai_context.scroll import ScrollStore, Turn, message_text, session_key
 from hai_context.slots import SlotClient, slot_filename
 from hai_context.store import TranscriptStore
@@ -683,6 +685,19 @@ def create_app(
             "daily_searches": sharing.daily_searches,
             "guests": guests,
         })  # fmt: skip
+
+    async def guests_reviews(request: Request) -> JSONResponse:
+        """The guests' shared questions and answers, pooled and anonymous (reviews.py): the
+        cockpit's backend reads them for the owner, no other principal."""
+        who = principal(request.headers, config.tokens)
+        if who is None:
+            return _error(401, "local token missing or wrong", "invalid_api_key")
+        if who != SURFACE:
+            return _error(
+                403, f"principal {who!r} may not read guest reviews: that is the {SURFACE}'s",
+                "principal_forbidden",
+            )
+        return JSONResponse({"reviews": Reviews(reviews_path(config)).read()})
 
     def sse_of(hub: EventHub) -> StreamingResponse:
         async def body() -> AsyncIterator[bytes]:
@@ -1639,6 +1654,7 @@ def create_app(
             Route("/v1/tokens/spent", tokens_spent),
             Route("/v1/guests/usage", guests_usage),
             Route("/v1/guests/queue", guests_queue),
+            Route("/v1/guests/reviews", guests_reviews),
             Route("/v1/models", models_route, methods=["GET"]),
             Route("/v1/boxes/{name}/load", box_load, methods=["POST"]),
             Route("/v1/audio/speech", speech, methods=["POST"]),

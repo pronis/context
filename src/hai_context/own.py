@@ -113,6 +113,16 @@ class Tailnet:
         login = user.get("LoginName") if isinstance(user, dict) else None
         return login.strip().lower() if isinstance(login, str) else ""
 
+    async def own_name(self) -> str:
+        """The first word of this node's own user's Tailscale display name, or ""."""
+        status = await self.status()
+        me = self._owner(status.get("Self"))
+        users = status.get("User")
+        user = users.get(str(me)) if me is not None and isinstance(users, dict) else None
+        name = user.get("DisplayName") if isinstance(user, dict) else None
+        words = name.split() if isinstance(name, str) else []
+        return words[0] if words else ""
+
     async def own_nodes(self) -> list[str]:
         """The DNS names of the other online nodes this node's own user owns."""
         status = await self.status()
@@ -180,6 +190,9 @@ class OwnerDoor:
     async def is_owner(self, login: str) -> bool:
         own = await self._tailnet.own_login()
         return bool(own) and login == own
+
+    async def name(self) -> str:
+        return await self._tailnet.own_name()
 
     async def page(self, origin: str) -> bool:
         """Whether a browser page from `origin` may read the door's answers to the owner: only
