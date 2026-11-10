@@ -430,8 +430,11 @@ async def test_a_stream_hides_the_forced_usage_frame_unless_the_guest_asked_for_
             CHAT, headers=LOGIN, json=chat(stream_options={"include_usage": True})
         ))  # fmt: skip
 
-    assert plain.content == b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n'
-    assert USAGE_FRAME in asked.content
+    # Every frame names the model that answered (the card's file), compact as llama-server writes.
+    assert plain.content == (
+        b'data: {"choices":[{"delta":{"content":"hi"}}],"model":"model-a"}\n\ndata: [DONE]\n\n'
+    )
+    assert USAGE_FRAME.replace(b"}\n\n", b',"model":"model-a"}\n\n') in asked.content
     assert _rows(door) == [(7, 3), (7, 3)]  # both counted from the frame the door read
 
 

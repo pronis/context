@@ -537,6 +537,55 @@ async def test_an_unplugged_box_lends_nothing_and_the_card_still_answers(
     assert response.status_code == 200 and len(llama.chats) == 1
 
 
+# -- a guest's placeholder name: the lent box's chat model first, this card as the fallback ---
+
+
+def stream_models(raw: bytes) -> set[str]:
+    frames = [f[6:] for f in raw.decode().split("\n\n") if f.startswith("data: {")]
+    assert frames
+    return {json.loads(f)["model"] for f in frames}
+
+
+async def test_a_placeholder_gets_the_lent_box_before_a_card_that_also_lends(
+    door, lent, tiiny, llama
+):
+    async with talk(door) as g:
+        whole = await within(g.post(CHAT, json=chat(stream=False), headers=LOGIN))
+        streamed = await within(g.post(CHAT, json=chat(), headers=LOGIN))
+    assert llama.chats == []
+    assert len([r for r in tiiny.seen if r.url.path == CHAT]) == 2
+    assert whole.json()["model"] == "Ornith-1.0-35B"
+    assert stream_models(streamed.content) == {"Ornith-1.0-35B"}
+
+
+@pytest.mark.parametrize("why", ["nothing runs", "not lent", "unplugged"])
+async def test_a_placeholder_falls_back_to_the_card_and_names_its_file(
+    door, lent, tiiny, llama, sharing_file, box_on, why
+):
+    if why == "nothing runs":
+        tiiny.running = [r for r in tiiny.running if r["type"] != "main"]
+    elif why == "not lent":
+        sharing_file.write_text(json.dumps(SHARING))
+    else:
+        box_on(url="http://172.16.9.9")
+    async with talk(door) as g:
+        whole = await within(g.post(CHAT, json=chat(stream=False), headers=LOGIN))
+        streamed = await within(g.post(CHAT, json=chat(), headers=LOGIN))
+    assert [r for r in tiiny.seen if r.url.path == CHAT] == []
+    assert len(llama.chats) == 2
+    assert whole.json()["model"] == "model-a"
+    assert stream_models(streamed.content) == {"model-a"}
+
+
+async def test_naming_the_cards_model_keeps_the_card_while_a_box_is_lent(door, lent, tiiny, llama):
+    async with talk(door) as g:
+        response = await within(g.post(CHAT, json=chat(model="model-a", stream=False),
+                                       headers=LOGIN))  # fmt: skip
+    assert response.json()["model"] == "model-a"
+    assert len(llama.chats) == 1
+    assert [r for r in tiiny.seen if r.url.path == CHAT] == []
+
+
 # -- any-local: whichever local model is loaded, the box's first --------------
 
 

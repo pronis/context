@@ -435,6 +435,41 @@ def _with_sources(raw: bytes, urls: list[str]) -> bytes:
     return json.dumps(answer).encode()
 
 
+def named(raw: bytes, model: str) -> bytes:
+    """A non-streamed chat answer whose `model` is the one that answered, or `raw` unchanged."""
+    try:
+        answer = json.loads(raw)
+    except ValueError:
+        return raw
+    if not isinstance(answer, dict) or "choices" not in answer:
+        return raw
+    return json.dumps({**answer, "model": model}, separators=(",", ":")).encode()
+
+
+async def named_frames(source: AsyncIterator[bytes], model: str) -> AsyncIterator[bytes]:
+    """Streamed twin of `named`: each complete SSE data frame gets `model` set as it passes;
+    only the unfinished tail of a frame is held."""
+    pending = b""
+    async for chunk in source:
+        head, sep, pending = (pending + chunk).rpartition(b"\n\n")
+        if not sep:
+            continue
+        out = []
+        for frame in head.split(b"\n\n"):
+            if frame.startswith(b"data: {"):
+                try:
+                    body = json.loads(frame[6:])
+                except ValueError:
+                    body = None
+                if isinstance(body, dict) and "choices" in body:
+                    dumped = json.dumps({**body, "model": model}, separators=(",", ":"))
+                    frame = b"data: " + dumped.encode()
+            out.append(frame)
+        yield b"\n\n".join(out) + sep
+    if pending:
+        yield pending
+
+
 class SourcesInjector:
     """Streamed twin of `_with_sources`: watches complete SSE events and puts one extra content
     chunk with the list before the event that finishes a tool-free answer. Nothing is held back."""
@@ -811,8 +846,14 @@ def create_guest_app(
         if body is None:
             return _error(400, "expected a JSON chat body with messages", "invalid_request")
         wanted = str(body.get("model", "")).lower()
+        listed_names = {m.lower() for m in settings.models} | {
+            _stem(m).lower() for m in settings.models}
         strict = request.headers.get(STRICT_HEADER, "").strip() == "1"
         on_box = offers.get(wanted)
+        # A placeholder name (not one the owner lists for this card, and not asked strictly)
+        # goes to the box lent to this guest when it runs a chat model; the card is the fallback.
+        if on_box is None and offers and not strict and wanted not in listed_names:
+            on_box = next(iter(offers.values()))
         if on_box is None:
             # Before anything asks the model server, which could load the model onto the card.
             # The program is not named: what the owner runs is not the guest's to know.
@@ -826,11 +867,8 @@ def create_guest_app(
                               "upstream")  # fmt: skip
             listed = {m.lower() for m in settings.models}
             if shared is None:
-                # A placeholder name gets a box's model when this card lends none.
-                if not offers or strict or wanted in listed:
-                    return _error(403, "the loaded model is not one the owner shares",
-                                  "model_not_shared")  # fmt: skip
-                on_box = next(iter(offers.values()))
+                return _error(403, "the loaded model is not one the owner shares",
+                              "model_not_shared")  # fmt: skip
             # A model the owner lists but has not loaded comes from a picker that still shows
             # the one shared before: say which one is shared now. Any other name is a client's
             # placeholder (llama-server ignores the field) and gets the loaded model, unless the
@@ -1094,7 +1132,7 @@ def create_guest_app(
             counted = usage_of(usage_of_answer(raw, content_type))
             if counted[0] or counted[1]:
                 prompt, completion = counted[0], counted[1]
-            return Response(_with_sources(raw, urls or []), status_code=200,
+            return Response(_with_sources(named(raw, model), urls or []), status_code=200,
                             media_type=content_type)  # fmt: skip
         finally:
             # Counted before any await, as in `stream`: a guest that left cancels this.
@@ -1120,7 +1158,7 @@ def create_guest_app(
         sources = SourcesInjector(urls) if urls else None
         cut = asyncio.ensure_future(cancel.wait())
         step: asyncio.Future | None = None
-        chunk_source = response.aiter_raw().__aiter__()
+        chunk_source = named_frames(response.aiter_raw(), model).__aiter__()
         try:
             while True:
                 step = asyncio.ensure_future(chunk_source.__anext__())

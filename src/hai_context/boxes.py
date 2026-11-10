@@ -42,7 +42,7 @@ import httpx
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from hai_context.guests import Gate, ReleasingStream
+from hai_context.guests import Gate, ReleasingStream, named, named_frames
 
 DEFAULT_BOXES_FILE = "~/.config/hai/boxes.json"
 DEFAULT_KEY_DIR = "~/.config/hai/credentials"
@@ -389,7 +389,10 @@ class BoxLane:
             message = f"HTTP {response.status_code}"
         return _error(response.status_code, f"{box.name}: {message}", "box_error")
 
-    async def chat(self, *, name: str, model: str, payload: dict, path: str, who: str):
+    async def chat(self, *, name: str, model: str, payload: dict, path: str, who: str,
+                   shown: str | None = None):  # fmt: skip
+        """Forward a chat to `model` on box `name`; `shown`, when given, is the `model` the
+        answer reports (the door's display id for it)."""
         box = read_boxes().get(name)
         if box is None:
             return _error(404, f"no box named {name!r} in boxes.json", "box_unknown")
@@ -432,7 +435,8 @@ class BoxLane:
                 self._store.finish(exchange_id, status=response.status_code, body=raw)
                 if response.status_code != 200:
                     return await self.refusal(box, response, raw)
-                return Response(raw, status_code=200, media_type=content_type)
+                return Response(named(raw, shown) if shown else raw, status_code=200,
+                                media_type=content_type)  # fmt: skip
             chunks: list[bytes] = []
             state = {"error": None, "settled": False}
 
@@ -450,9 +454,13 @@ class BoxLane:
                     asyncio.get_running_loop().create_task(response.aclose())
 
             async def stream():
-                try:
+                async def tee():
                     async for chunk in response.aiter_bytes():
                         chunks.append(chunk)
+                        yield chunk
+
+                try:
+                    async for chunk in (named_frames(tee(), shown) if shown else tee()):
                         yield chunk
                 except httpx.HTTPError as exc:
                     state["error"] = f"{type(exc).__name__}: {exc}"

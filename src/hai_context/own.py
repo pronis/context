@@ -22,8 +22,15 @@ import httpx
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response
 
-from hai_context.boxes import box_target, read_boxes
-from hai_context.guests import ReleasingStream, _asleep, _read_capped, _stem
+from hai_context.boxes import box_target, guest_name, read_boxes
+from hai_context.guests import (
+    ReleasingStream,
+    _asleep,
+    _read_capped,
+    _stem,
+    named,
+    named_frames,
+)
 from hai_context.remotes import NAME, PREFIX, TAILNET_HOST, _refusal_of
 
 if TYPE_CHECKING:
@@ -152,6 +159,10 @@ async def _json_body(request: Request) -> dict | Response:
                                                       "invalid_request")  # fmt: skip
 
 
+async def _once(raw: bytes):
+    yield raw
+
+
 class OwnerDoor:
     """The guest door's answer to the owner coming from another of his boxes: this card's model
     and every box plugged in here, as if he sat at this box."""
@@ -195,18 +206,24 @@ class OwnerDoor:
     async def models(self) -> JSONResponse:
         """This card's model, named by its file when it is loaded (never woken to say so), and
         every chat model installed on each box plugged in here."""
-        name = ""
-        if not await _asleep(self._config.llama_backend):
-            try:
-                props = await self._client.get(self._config.upstream + "/props")
-                path = props.json().get("model_path") if props.status_code == 200 else None
-                name = _stem(path.rsplit("/", 1)[-1]) if isinstance(path, str) else ""
-            except (httpx.HTTPError, ValueError, AttributeError):
-                name = ""
+        # `local` is named for what would answer it now: a running box model, else the card.
+        on_box = await self._boxes.running() if self._boxes is not None and read_boxes() else None
+        name = guest_name(on_box[1]) if on_box else await self._card_name()
         listed: list[dict] = [{"id": LOCAL, "object": "model", "hai_own": {"name": name}}]
         if self._boxes is not None and read_boxes():
             listed += await self._boxes.models()
         return JSONResponse({"object": "list", "data": listed})
+
+    async def _card_name(self) -> str:
+        """The GGUF stem the card has loaded; "" when it sleeps (never woken to say so)."""
+        if await _asleep(self._config.llama_backend):
+            return ""
+        try:
+            props = await self._client.get(self._config.upstream + "/props")
+            path = props.json().get("model_path") if props.status_code == 200 else None
+            return _stem(path.rsplit("/", 1)[-1]) if isinstance(path, str) else ""
+        except (httpx.HTTPError, ValueError, AttributeError):
+            return ""
 
     async def chat(self, request: Request, login: str) -> Response:
         body = await _json_body(request)
@@ -218,6 +235,15 @@ class OwnerDoor:
                 return _error(404, "no box is plugged in here", "box_unknown")
             return await self._boxes.chat(name=target[0], model=target[1], payload=body,
                                           path=CHAT, who=who)  # fmt: skip
+        # The phone's `local` goes to a box's running chat model first (the one resolver
+        # `any-local` uses), and to this card when none runs. Only this door: the engine's own
+        # `local` on :18701 stays on the card.
+        if body.get("model") == LOCAL and self._boxes is not None and read_boxes() and (
+            on_box := await self._boxes.running()
+        ):
+            return await self._boxes.chat(name=on_box[0], model=on_box[1], payload=body,
+                                          path=CHAT, who=who,
+                                          shown=guest_name(on_box[1]))  # fmt: skip
         # This card's model, held as any owner request holds it: guests wait.
         release_owner = self._gate.owner_start()
         handed_off = False
@@ -236,6 +262,15 @@ class OwnerDoor:
                 raw = await response.aread()
                 await response.aclose()
                 return Response(raw, status_code=response.status_code, media_type=content_type)
+            # The answer names the file that answered, not llama-server's alias.
+            card = await self._card_name()
+            if card and "event-stream" in content_type:
+                source = named_frames(response.aiter_raw(), card)
+            else:
+                source = response.aiter_raw()
+                if card and "json" in content_type:
+                    raw = await response.aread()
+                    source = _once(named(raw, card))
 
             def release() -> None:
                 release_owner()
@@ -244,7 +279,7 @@ class OwnerDoor:
 
             async def stream():
                 try:
-                    async for chunk in response.aiter_raw():
+                    async for chunk in source:
                         yield chunk
                 finally:
                     release_owner()

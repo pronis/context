@@ -141,9 +141,60 @@ async def test_the_owner_sees_this_card_and_every_box_model_with_sharing_off(the
         response = await within(c.get("/v1/models", headers=OWNER_LOGIN))
     assert response.status_code == 200
     listed = {m["id"]: m for m in response.json()["data"]}
-    assert listed["local"]["hai_own"] == {"name": "model-a"}
+    # `local` names what would answer it now: the Tiiny's running chat model, not the card's.
+    assert listed["local"]["hai_own"] == {"name": "Ornith-1.0-35B"}
     assert listed[f"box/tiiny/{QWEN}"]["hai_box"]["loaded"] is False
     assert listed["box/tiiny/Ornith-1.0-35B"]["hai_box"]["loaded"] is True
+
+
+def stream_models(raw: bytes) -> set[str]:
+    frames = [f[6:] for f in raw.decode().split("\n\n") if f.startswith("data: {")]
+    assert frames
+    return {json.loads(f)["model"] for f in frames}
+
+
+def only_card(tiiny):
+    tiiny.running = [r for r in tiiny.running if r["type"] != "main"]
+
+
+async def test_the_phones_local_goes_to_the_tiiny_when_it_runs_a_chat_model(
+    their_door, their_model, tiiny
+):
+    async with talk(their_door) as c:
+        whole = await within(c.post(CHAT, json=chat(model="local", stream=False),
+                                    headers=OWNER_LOGIN))  # fmt: skip
+        streamed = await within(c.post(CHAT, json=chat(model="local"), headers=OWNER_LOGIN))
+    assert their_model.chats == []
+    sent = [json.loads(r.content) for r in tiiny.seen if r.url.path == CHAT]
+    assert [s["model"] for s in sent] == ["Ornith-1.0-35B"] * 2
+    assert whole.json()["model"] == "Ornith-1.0-35B"
+    assert stream_models(streamed.content) == {"Ornith-1.0-35B"}
+
+
+async def test_the_phones_local_goes_to_the_card_when_no_box_runs_a_chat_model(
+    their_door, their_model, tiiny
+):
+    only_card(tiiny)
+    async with talk(their_door) as c:
+        whole = await within(c.post(CHAT, json=chat(model="local", stream=False),
+                                    headers=OWNER_LOGIN))  # fmt: skip
+        streamed = await within(c.post(CHAT, json=chat(model="local"), headers=OWNER_LOGIN))
+        listed = (await within(c.get("/v1/models", headers=OWNER_LOGIN))).json()["data"]
+    assert len(their_model.chats) == 2
+    assert [r for r in tiiny.seen if r.url.path == CHAT] == []
+    assert whole.json()["model"] == "model-a"
+    assert stream_models(streamed.content) == {"model-a"}
+    assert {m["id"]: m for m in listed}["local"]["hai_own"] == {"name": "model-a"}
+
+
+async def test_another_name_on_the_owners_door_still_goes_to_the_card(
+    their_door, their_model, tiiny
+):
+    async with talk(their_door) as c:
+        response = await within(c.post(CHAT, json=chat(model="whatever", stream=False),
+                                       headers=OWNER_LOGIN))  # fmt: skip
+    assert response.status_code == 200 and len(their_model.chats) == 1
+    assert [r for r in tiiny.seen if r.url.path == CHAT] == []
 
 
 async def test_a_friend_still_meets_the_guest_rules(their_door, sharing_file):
@@ -199,7 +250,7 @@ async def test_the_menu_groups_the_other_boxs_models_and_leaves_out_what_cannot_
         "own": True,
         "available": True,
         "loaded": True,
-        "label": "model-a",
+        "label": "Ornith-1.0-35B",  # what `local` answers with while the Tiiny runs a chat model
     }
     assert listed[f"shared/hai/box/tiiny/{QWEN}"]["hai_shared"]["loaded"] is False
     assert listed["shared/hai/box/tiiny/Ornith-1.0-35B"]["hai_shared"]["loaded"] is True
@@ -207,7 +258,8 @@ async def test_the_menu_groups_the_other_boxs_models_and_leaves_out_what_cannot_
     assert {m["owned_by"] for m in listed.values()} == {"hai"}
 
 
-async def test_a_chat_on_the_other_box_counts_as_local(config, net, their_model):
+async def test_a_chat_on_the_other_box_counts_as_local(config, net, their_model, tiiny):
+    only_card(tiiny)  # `local` there answers on the card only when no box runs a chat model
     private = laptop(
         config,
         net,
