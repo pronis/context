@@ -597,7 +597,8 @@ def _stem(name: str) -> str:
     return name[: -len(".gguf")] if name.lower().endswith(".gguf") else name
 
 
-REVIEWS_PER_HOUR = 60
+# A guest may send their whole earlier history once (P6 backfill), one review per pair.
+REVIEWS_PER_HOUR = 600
 # Two 32 000-character texts at up to 4 bytes each, JSON escapes and the short fields.
 REVIEW_BODY_BYTES = 600_000
 

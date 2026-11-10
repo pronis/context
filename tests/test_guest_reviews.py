@@ -1,5 +1,5 @@
 """Anonymous guest reviews at the door: stored without the login, deleted after a day, flooded
-at 60 an hour, answered only to the app's origins."""
+at 600 an hour, answered only to the app's origins."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 
-from hai_context.guests import Gate, create_guest_app
+from hai_context.guests import REVIEWS_PER_HOUR, Gate, create_guest_app
 from hai_context.own import OwnerDoor, Tailnet
 from hai_context.reviews import Reviews
 from tests.conftest import TOKEN
@@ -145,11 +145,12 @@ def test_a_row_past_a_day_is_gone_when_the_store_opens(tmp_path):
         assert db.execute("SELECT COUNT(*) FROM reviews").fetchone() == (0,)
 
 
-async def test_the_61st_post_in_an_hour_is_429(door, tmp_path):
-    for _ in range(60):
+async def test_the_post_past_the_hourly_limit_is_429(door, tmp_path):
+    assert REVIEWS_PER_HOUR == 600  # room for a guest's whole earlier history at once
+    for _ in range(REVIEWS_PER_HOUR):
         assert (await post(door)).status_code == 204
     assert (await post(door)).status_code == 429
-    assert len(rows(tmp_path)) == 60
+    assert len(rows(tmp_path)) == REVIEWS_PER_HOUR
 
 
 def test_the_owner_read_orders_by_hour_then_shuffles_and_names_no_one(tmp_path):
