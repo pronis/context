@@ -537,6 +537,72 @@ async def test_an_unplugged_box_lends_nothing_and_the_card_still_answers(
     assert response.status_code == 200 and len(llama.chats) == 1
 
 
+# -- an idle box: the chat model it last ran stays listed and a guest's turn starts it ----
+
+
+def idle(tiiny) -> None:
+    tiiny.running = [r for r in tiiny.running if r["type"] != "main"]
+
+
+async def test_an_idle_box_still_lists_the_model_it_last_ran_and_how_much_it_reads(
+    door, lent, tiiny
+):
+    async with talk(door) as g:
+        await within(g.get("/v1/models", headers=LOGIN))  # the box runs Ornith: remembered
+        idle(tiiny)
+        listed = (await within(g.get("/v1/models", headers=LOGIN))).json()["data"]
+    assert [(m["id"], m.get("context_length")) for m in listed] == [
+        ("model-a", None), ("Ornith-1.0-35B", 131072)]
+    assert json.loads(boxes.last_path().read_text()) == {
+        "tiiny": {"model": "Ornith-1.0-35B", "window": 131072}}
+
+
+async def test_a_guest_asking_for_the_idle_box_model_starts_it_then_gets_the_answer(
+    door, lent, tiiny, llama, quick
+):
+    async with talk(door) as g:
+        await within(g.get("/v1/models", headers=LOGIN))
+        idle(tiiny)
+        response = await within(g.post(CHAT, json=chat(model="Ornith-1.0-35B", stream=False),
+                                       headers=LOGIN))  # fmt: skip
+    assert response.status_code == 200, response.text
+    assert response.json()["model"] == "Ornith-1.0-35B"
+    assert any(r.url.path.endswith("/Ornith-1.0-35B/launch") for r in tiiny.seen)
+    assert llama.chats == []
+
+
+async def test_a_placeholder_wakes_the_idle_box_before_the_card(door, lent, tiiny, llama, quick):
+    async with talk(door) as g:
+        await within(g.get("/v1/models", headers=LOGIN))
+        idle(tiiny)
+        response = await within(g.post(CHAT, json=chat(stream=False), headers=LOGIN))
+    assert response.json()["model"] == "Ornith-1.0-35B"
+    assert llama.chats == []
+
+
+async def test_waking_never_stops_a_model_the_owner_started_meanwhile(owner, lent, tiiny):
+    """The door listed the idle box's last model; before the guest's turn the owner ran
+    another there. The guest is told, and the owner's model keeps running."""
+    lane, box = owner.state.boxes, read_boxes()["tiiny"]
+    refused = await lane.wake(box, "Ornith-1.0-35B")  # running already: nothing to do
+    assert refused is None
+    tiiny.running = [r for r in tiiny.running if r["model_id"] != "Ornith-1.0-35B"]
+    refused = await lane.wake(box, "Ornith-1.0-35B")
+    assert refused is not None and refused.status_code == 503
+    assert [r for r in tiiny.seen if r.url.path.endswith(("/stop", "/launch"))] == []
+    assert QWEN in [r["model_id"] for r in tiiny.running]
+
+
+async def test_a_corrupt_last_model_file_lends_nothing_idle_and_the_door_still_lists(
+    door, lent, tiiny
+):
+    boxes.last_path().write_text("{not json")
+    idle(tiiny)
+    async with talk(door) as g:
+        listed = (await within(g.get("/v1/models", headers=LOGIN))).json()["data"]
+    assert [m["id"] for m in listed] == ["model-a"]
+
+
 # -- a guest's placeholder name: the lent box's chat model first, this card as the fallback ---
 
 

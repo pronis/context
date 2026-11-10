@@ -919,6 +919,10 @@ def create_guest_app(
             """The model's answer once the guest holds it. A `ReleasingStream` takes over
             the hold and the login's mark; any other response leaves both to the caller."""
             if on_box is not None and boxes is not None:
+                # An idle box lends the model it last ran; the guest's turn starts it.
+                refused = await boxes.wake(on_box[0], body["model"])
+                if refused is not None:
+                    return refused
                 try:
                     sent = await boxes.one_image_each(on_box[0], body["model"], body)
                 except boxes.ImageError as exc:

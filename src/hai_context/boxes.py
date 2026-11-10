@@ -27,6 +27,7 @@ import email.policy
 import hashlib
 import ipaddress
 import json
+import logging
 import os
 import re
 import struct
@@ -44,8 +45,11 @@ from starlette.responses import JSONResponse, Response
 
 from hai_context.guests import Gate, ReleasingStream, named, named_frames
 
+logger = logging.getLogger(__name__)
 DEFAULT_BOXES_FILE = "~/.config/hai/boxes.json"
 DEFAULT_KEY_DIR = "~/.config/hai/credentials"
+# The chat model each box last ran, so the guest door still lends it while the box is idle.
+DEFAULT_LAST_FILE = "~/.local/state/hai/box-last.json"
 PREFIX = "box/"
 #: A chat naming this answers on the model running on the owner's box, else on this box's own
 #: model: "whichever local model is loaded", for a caller that does not mind which (a job).
@@ -106,6 +110,29 @@ def boxes_path() -> Path:
 def key_path(name: str) -> Path:
     base = Path(os.environ.get("HAI_BOX_KEY_DIR", DEFAULT_KEY_DIR)).expanduser()
     return base / f"box-{name}"
+
+
+def last_path() -> Path:
+    return Path(os.environ.get("HAI_BOX_LAST_FILE", DEFAULT_LAST_FILE)).expanduser()
+
+
+def read_last() -> dict[str, dict]:
+    """box name -> {"model", "window"} of the chat model it last ran; {} when none was seen."""
+    try:
+        raw = json.loads(last_path().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    return {k: v for k, v in raw.items()
+            if isinstance(v, dict) and isinstance(v.get("model"), str)} \
+        if isinstance(raw, dict) else {}  # fmt: skip
+
+
+def _write_last(last: dict[str, dict]) -> None:
+    path = last_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(last), encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def box_key(name: str) -> str:
@@ -543,11 +570,45 @@ class BoxLane:
             size = r.get("context_window")
             if isinstance(r.get("id"), str) and isinstance(size, int) and size > 0:
                 self._windows[box.name, r["id"]] = size
-        return _ids(chat)
+        ids = _ids(chat)
+        if ids:
+            self._remember(box.name, ids[0])
+        return ids
+
+    def _remember(self, box: str, model: str) -> None:
+        """Keeps `model` as the one the door lends while `box` idles; written only on change."""
+        try:
+            last = read_last()
+        except ValueError:
+            last = {}  # a corrupt file is replaced by what the box says now
+        entry = {"model": model, "window": self._windows.get((box, model))}
+        if last.get(box) != entry:
+            _write_last({**last, box: entry})
+
+    async def wake(self, box: Box, model: str) -> Response | None:
+        """Starts `model`, the one the door lends while `box` idles, before a guest's request
+        goes to it: None once it runs, else the refusal. Never stops a model the owner runs."""
+        try:
+            running = await self.loaded(box)
+        except (httpx.HTTPError, ValueError, AttributeError):
+            return _error(502, f"{box.name} did not answer; is it plugged in?", "box_unreachable")
+        if model in running:
+            return None
+        if running:
+            return _error(503, f"{box.name} now runs another model; ask for the list again",
+                          "model_not_found")  # fmt: skip
+        loaded = await self.load(box.name, model)
+        return None if loaded.status_code == 200 else loaded
 
     def window(self, box: str, model: str) -> int | None:
         """The tokens `model` on `box` holds, as the box last listed it; None when it never said."""
-        return self._windows.get((box, model))
+        if (box, model) in self._windows:
+            return self._windows[box, model]
+        try:
+            entry = read_last().get(box) or {}
+        except ValueError:
+            return None
+        return entry.get("window") if entry.get("model") == model else None
 
     async def running(self) -> tuple[str, str] | None:
         """(box name, model) of the first keyed box with a chat model running now, else None:
@@ -565,15 +626,25 @@ class BoxLane:
 
     async def offered(self, names: tuple[str, ...]) -> dict[str, tuple[Box, str]]:
         """For the guest door: guest name -> (box, model id) of each model loaded on a box the
-        owner shares. A box that is unplugged or locked lends nothing; it never fails the door."""
+        owner shares, or, while it runs none, the one it last ran (`wake` starts it). A box that
+        is unplugged or locked lends nothing; it never fails the door."""
         boxes = read_boxes()
         picked = [boxes[n] for n in names if n in boxes]
+        try:
+            last = read_last()
+        except ValueError:
+            logger.warning("%s is not JSON; idle boxes lend nothing until a model runs",
+                           last_path())  # fmt: skip
+            last = {}
 
         async def one(box: Box) -> list[tuple[Box, str]]:
             try:
-                return [(box, m) for m in await self.loaded(box)]
+                running = await self.loaded(box)
             except (httpx.HTTPError, ValueError, AttributeError):
                 return []
+            if not running and box.name in last:
+                running = [last[box.name]["model"]]
+            return [(box, m) for m in running]
 
         groups = await asyncio.gather(*(one(b) for b in picked))
         out: dict[str, tuple[Box, str]] = {}
