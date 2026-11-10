@@ -159,6 +159,7 @@ def config(tmp_path, cloud: CloudConfig) -> Config:
         tokens={GATEWAY: TOKEN},
         db_path=tmp_path / "transcripts.sqlite3",
         cloud=cloud,
+        transcribe_box="tiiny",  # the box path; the GPU tests choose `gpu` themselves
     )
 
 

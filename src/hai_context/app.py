@@ -20,6 +20,7 @@ from starlette.routing import Route
 from hai_context import thinking, toolcalls
 from hai_context.auth import CREDENTIAL_HEADERS, GATEWAY, SURFACE, principal, redact
 from hai_context.boxes import ANY_LOCAL, BoxLane, box_target, read_boxes
+from hai_context.gpu_speech import GpuSpeech
 from hai_context.cloud import (
     PASSTHROUGH_PURPOSE,
     PASSTHROUGH_RESERVE_USD,
@@ -420,7 +421,7 @@ def create_app(
     events = EventHub()
     reasoning = EventHub()
     remote_lane = RemoteLane(client, ledger, events, store, config.privacy)
-    box_lane = BoxLane(client, store)
+    box_lane = BoxLane(client, store, GpuSpeech(config, gate, client))
     tailnet = Tailnet()
     own_lane = OwnLane(client, store, tailnet, config.guest_port)
     # Same Refiner seam as the scroll's eviction headlines (refine.py) — no second model
@@ -1313,6 +1314,7 @@ def create_app(
 
         # Held from the send to the end of the stream, so a guest never reaches the model
         # while the owner is using it. Every exit but the stream hands the mark back here.
+        await gate.clear()  # a transcription holds the card
         release_owner = gate.owner_start()
         handed_off = False
         try:
@@ -1587,7 +1589,8 @@ def create_app(
             return await box_lane.speak(request, name=config.speech_box,
                                         model=config.speech_model, voice=config.speech_voice)
         return await box_lane.transcribe(request, name=config.speech_box,
-                                         model=config.transcribe_model)  # fmt: skip
+                                         model=config.transcribe_model,
+                                         gpu=config.transcribe_box == "gpu")  # fmt: skip
 
     async def remote_load(request: Request) -> Response:
         """Make a model on one of the owner's other boxes the one running there. The cockpit's

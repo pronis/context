@@ -245,6 +245,7 @@ class OwnerDoor:
                                           path=CHAT, who=who,
                                           shown=guest_name(on_box[1]))  # fmt: skip
         # This card's model, held as any owner request holds it: guests wait.
+        await self._gate.clear()  # a transcription holds the card
         release_owner = self._gate.owner_start()
         handed_off = False
         try:
@@ -307,7 +308,8 @@ class OwnerDoor:
         if self._boxes is None:
             return _error(404, "no box is plugged in here", "box_unknown")
         return await self._boxes.transcribe(request, name=self._config.speech_box,
-                                            model=self._config.transcribe_model)  # fmt: skip
+                                            model=self._config.transcribe_model,
+                                            gpu=self._config.transcribe_box == "gpu")  # fmt: skip
 
 
 class OwnLane:

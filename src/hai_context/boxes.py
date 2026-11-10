@@ -345,9 +345,10 @@ def _describe_prompt(asked: str) -> str:
 
 
 class BoxLane:
-    def __init__(self, client: httpx.AsyncClient, store) -> None:
+    def __init__(self, client: httpx.AsyncClient, store, gpu=None) -> None:
         self._client = client
         self._store = store
+        self.gpu = gpu  # `gpu_speech.GpuSpeech`: this card's transcriber, when there is one
         self._gates: dict[str, Gate] = {}
         # Image descriptions by image and request: a conversation resends its images each turn.
         self._described: OrderedDict[str, str] = OrderedDict()
@@ -772,9 +773,12 @@ class BoxLane:
         # shortcut: wav even when mp3 is asked; transcode once a client cannot play wav.
         return Response(audio, status_code=200, media_type="audio/wav")
 
-    async def transcribe(self, request: Request, *, name: str, model: str) -> Response:
-        """`POST /v1/audio/transcriptions` on the box: the caller's clip, the owner's model, plain
-        JSON back with the box's glued partials taken out (`unglued`)."""
+    async def transcribe(self, request: Request, *, name: str | None, model: str,
+                         gpu: bool = False) -> Response:
+        """`POST /v1/audio/transcriptions`: the caller's clip heard by this machine's GPU when
+        `gpu`, else (or when it fails with a server error or no answer) by box `name`, the owner's
+        model; plain JSON back with the box's glued partials taken out (`unglued`). `name` is None
+        when no box is available to this caller."""
         if int(request.headers.get("content-length") or 0) > MAX_AUDIO_BYTES:
             return _error(413, f"the clip is over {MAX_AUDIO_BYTES} bytes", "too_large")
         raw = await request.body()
@@ -803,15 +807,41 @@ class BoxLane:
                                      files={"file": upload}, headers=headers,
                                      timeout=SPEECH_TIMEOUT, auth=None)  # fmt: skip
 
-        answer = await self._voice(name, model, send)
+        answer, target = None, name
+        if gpu and self.gpu is not None:
+            answer, target = await self._on_gpu(form, upload), "gpu"
+            if answer.status_code >= 500 and name and read_boxes().get(name) and box_key(name):
+                logger.warning("gpu transcription failed (%s); falling back to %s",
+                               answer.status_code, name)  # fmt: skip
+                answer = None
+        if answer is None:
+            if name is None:
+                return _error(404, "no box is plugged in here", "box_unknown")
+            answer, target = await self._voice(name, model, send), name
         if answer.status_code != 200:
             return answer
+        logger.info("transcription answered by %s", target)
         try:
             text = json.loads(answer.body)["text"]
         except (ValueError, KeyError, TypeError):
-            return _error(502, f"{name} answered with something that is not a transcript",
+            return _error(502, f"{target} answered with something that is not a transcript",
                           "box_error")  # fmt: skip
         return JSONResponse({"text": unglued(text if isinstance(text, str) else "")})
+
+    async def _on_gpu(self, form: dict, upload: tuple) -> Response:
+        """The clip to the worker on this card: its 200 or its 4xx as it came, any failure
+        to answer a 5xx that says why."""
+        try:
+            response = await self.gpu.send(form, upload)
+        except httpx.TimeoutException:
+            return _error(504, "the GPU transcriber did not answer in time", "gpu_timeout")
+        except httpx.HTTPError:
+            return _error(502, "the GPU transcriber is not running (hai-whisper)",
+                          "gpu_unreachable")  # fmt: skip
+        if response.status_code >= 500:
+            return _error(502, f"the GPU transcriber failed: {response.text[:200]}", "gpu_error")
+        return Response(response.content, status_code=response.status_code,
+                        media_type=response.headers.get("content-type"))  # fmt: skip
 
     async def _voice(self, name: str, model: str, send: Callable) -> Response:
         """One speech call to the box, starting its model first when the box says it is not

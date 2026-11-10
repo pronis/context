@@ -6,6 +6,10 @@ Tiiny sends a second request behind the first, seen 2026-11-08). The gate decide
 guest request is sent: one guest at a time, logins taking turns, and behind the owner as
 `sharing.json` `priority` says: `strict`, never while an owner request is in flight, or
 `turns`, also after `guest_turn_after` owner requests started while a guest waited.
+
+A lease (`lease`) takes the whole card for work that needs the model unloaded: it waits for
+every request in flight to end, holds back new ones (`clear` for the owner's, the queue for
+guests') while it is held, and lets them go on release.
 """
 
 from __future__ import annotations
@@ -55,6 +59,8 @@ class Gate:
         self._streak = 0  # owner requests started since a guest last ran, while one waited
         self._poll_s = _guests().GPU_POLL_S if poll_s is None else poll_s
         self._watch: asyncio.Task[None] | None = None
+        self._leased = False
+        self._waiters: list[asyncio.Future[None]] = []  # woken at every change, they re-check
 
     @property
     def _cancel(self) -> asyncio.Event | None:
@@ -138,8 +144,39 @@ class Gate:
         return sorted(self._queue,
                       key=lambda t: (rank[t], self._served.get(t.login, -1), t.seq))  # fmt: skip
 
+    async def _until(self, ready: Callable[[], bool]) -> None:
+        while not ready():
+            waiter = asyncio.get_running_loop().create_future()
+            self._waiters.append(waiter)
+            try:
+                await waiter
+            finally:
+                if waiter in self._waiters:
+                    self._waiters.remove(waiter)
+
+    async def clear(self) -> None:
+        """Owner requests call this before `owner_start`: wait while a lease holds the card."""
+        await self._until(lambda: not self._leased)
+
+    @asynccontextmanager
+    async def lease(self) -> AsyncIterator[None]:
+        """The whole card, once no owner or guest request is in flight. Guests stay queued and
+        owner requests wait in `clear` until the block ends; release never awaits."""
+        await self._until(lambda: not self._leased)
+        self._leased = True
+        try:
+            await self._until(lambda: not self._owners and self._running is None)
+            yield
+        finally:
+            self._leased = False
+            self._pump()
+
     def _pump(self) -> None:
-        if self._running is not None or not self._queue:
+        waiters, self._waiters = self._waiters, []
+        for waiter in waiters:
+            if not waiter.done():
+                waiter.set_result(None)
+        if self._leased or self._running is not None or not self._queue:
             return
         after = self._turns_after()
         turn = after is not None and self._streak >= after

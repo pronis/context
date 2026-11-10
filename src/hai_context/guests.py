@@ -140,6 +140,9 @@ class Sharing:
     pages: tuple[str, ...] = guest_pages.DEFAULT_PAGES
     # The owner's hai-research lent as the `research` tool at `POST /mcp` (`guest_research`).
     research: bool = True
+    # The owner lends transcription (`POST /v1/audio/transcriptions`), by the GPU worker or a
+    # lent box, whatever else is lent.
+    speech: bool = True
     # When a guest goes while the owner works (`gate.py`): `strict`, or `turns`.
     priority: str = PRIORITY_STRICT
     guest_turn_after: int = DEFAULT_GUEST_TURN_AFTER
@@ -165,7 +168,8 @@ def gpu_users(proc: str | Path = "/proc", ignore: tuple[str, ...] = ()) -> list[
             continue
         # The model itself and the embedder (also a llama-server) are the owner's own HAI OS.
         # `comm` is cut at 15 characters, so a name the owner gives matches as a prefix.
-        if not comm.startswith(("llama-server", *ignore)):
+        # The Whisper worker shares the card by design (`gpu_speech.py`).
+        if not comm.startswith(("llama-server", "hai-whisper", *ignore)):
             found.append(comm)
     return sorted(set(found))
 
@@ -228,6 +232,7 @@ def read_sharing(path: Path | None = None) -> Sharing:
         daily_searches=_positive(raw.get("daily_searches")) or DEFAULT_DAILY_SEARCHES,
         pages=guest_pages.categories_of(raw.get("pages")),
         research=raw.get("research") is not False,
+        speech=raw.get("speech") is not False,
         gpu_yield=raw.get("gpu_yield") is not False,
         gpu_unload=raw.get("gpu_unload") is not False,
         gpu_ignore=tuple(
@@ -693,15 +698,22 @@ def create_guest_app(
         """The owner's box speaks and transcribes for a guest he lends that box to.
         shortcut: not counted against the daily token cap beyond refusing a spent one; a
         per-guest speech count joins `guest_usage` if someone leans on it."""
-        if boxes is None or config.speech_box not in settings.boxes:
+        if boxes is None:
+            return _error(403, "the owner does not lend speech", "speech_not_shared")
+        lent_box = config.speech_box in settings.boxes
+        hearing = request.url.path != "/v1/audio/speech"
+        gpu = hearing and settings.speech and config.transcribe_box == "gpu"
+        if not (lent_box or gpu) or (hearing and not settings.speech):
             return _error(403, "the owner does not lend speech", "speech_not_shared")
         if settings.guests[login] - usage.spent_today(login) <= 0:
             return _error(429, "daily token cap reached", "daily_cap")
         if request.url.path == "/v1/audio/speech":
             return await boxes.speak(request, name=config.speech_box, model=config.speech_model,
                                      voice=config.speech_voice)  # fmt: skip
-        return await boxes.transcribe(request, name=config.speech_box,
-                                      model=config.transcribe_model)  # fmt: skip
+        # shortcut: a guest whose transcribe_box is a box and who is lent another box hears
+        # through `speech_box` only; one setting names one box.
+        return await boxes.transcribe(request, name=config.speech_box if lent_box else None,
+                                      model=config.transcribe_model, gpu=gpu)  # fmt: skip
 
     def update_file(request: Request, login: str) -> Response:
         """The guest app's updater: `latest.json` and the signed installer it names, read from

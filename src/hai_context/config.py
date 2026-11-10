@@ -89,6 +89,14 @@ class Config:
     speech_model: str = "hexgrad/Kokoro-82M"
     speech_voice: str = "ff_siwis"
     transcribe_model: str = "Qwen/Qwen3-ASR-1.7B"
+    # Where a clip is transcribed: `gpu` (the hai-whisper worker on this card, `gpu_speech.py`),
+    # or anything else for `speech_box` alone. `speech_box` is also the fallback when `gpu`
+    # fails; a machine without the worker sets HAI_TRANSCRIBE_BOX=box.
+    transcribe_box: str = "gpu"
+    speech_gpu_url: str = "http://127.0.0.1:18714"
+    whisper_model: str = "large-v3-turbo"
+    # MiB the card needs free for `whisper_model`; 0 takes the table in `gpu_speech.py`.
+    whisper_need_mib: int = 0
     window_tokens: int = DEFAULT_WINDOW_TOKENS
     # llama-server slots serving this session; correct only at -np 1 (slots.py).
     slot_parallel: int = 1
@@ -162,6 +170,10 @@ class Config:
             speech_model=env.get("HAI_SPEECH_MODEL", "hexgrad/Kokoro-82M"),
             speech_voice=env.get("HAI_SPEECH_VOICE", "ff_siwis"),
             transcribe_model=env.get("HAI_TRANSCRIBE_MODEL", "Qwen/Qwen3-ASR-1.7B"),
+            transcribe_box=env.get("HAI_TRANSCRIBE_BOX", "gpu"),
+            speech_gpu_url=env.get("HAI_SPEECH_GPU_URL", "http://127.0.0.1:18714").rstrip("/"),
+            whisper_model=env.get("HAI_WHISPER_MODEL", "large-v3-turbo"),
+            whisper_need_mib=int(env.get("HAI_WHISPER_NEED_MIB", "0")),
             window_tokens=int(env.get("HAI_CONTEXT_WINDOW", DEFAULT_WINDOW_TOKENS)),
             slot_parallel=int(env.get("HAI_CONTEXT_SLOT_PARALLEL", "1")),
             artifact_floor_bytes=int(env.get("HAI_CONTEXT_ARTIFACT_FLOOR", str(FLOOR_BYTES))),
