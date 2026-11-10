@@ -742,6 +742,17 @@ def create_guest_app(
                                     "not_a_guest")  # fmt: skip
         return settings, None
 
+    async def agent_call(request: Request, path: str) -> Response:
+        who = request.headers.get(LOGIN_HEADER, "").strip().lower()
+        if not (owner is not None and who and await owner.is_owner(who)):
+            _, refusal = refused(who)
+            if refusal is not None:
+                return refusal
+            if not guest_engines.guest_may(request.method, path.removeprefix("/agent") or "/"):
+                return _error(403, "a guest may chat, not change the assistant",
+                              "owner_only")  # fmt: skip
+        return await engines.proxy(request, who)
+
     async def door(request: Request) -> Response:
         path = request.url.path
         if path.startswith("/as/"):
@@ -764,15 +775,13 @@ def create_guest_app(
             origin = request.headers.get("origin")
             if origin is not None and origin not in guest_engines.APP_ORIGINS:
                 return _error(403, "only the HAI app may call the assistant", "bad_origin")
-            who = request.headers.get(LOGIN_HEADER, "").strip().lower()
-            if not (owner is not None and who and await owner.is_owner(who)):
-                _, refusal = refused(who)
-                if refusal is not None:
-                    return refusal
-                if not guest_engines.guest_may(request.method, path.removeprefix("/agent") or "/"):
-                    return _error(403, "a guest may chat, not change the assistant",
-                                  "owner_only")  # fmt: skip
-            return await engines.proxy(request, who)
+            response = await agent_call(request, path)
+            # The app reads an error only when it may: without this, a refusal or an engine
+            # that did not start reads in the WebView as a bare "Failed to fetch".
+            if origin is not None and "access-control-allow-origin" not in response.headers:
+                response.headers["access-control-allow-origin"] = origin
+                response.headers["vary"] = "Origin"
+            return response
         # Tailscale Serve sets this header and strips a client's copy; the listener is loopback
         # only, so nothing else can. The guest's Authorization header is never read.
         login = request.headers.get(LOGIN_HEADER, "").strip().lower()

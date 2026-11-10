@@ -299,10 +299,12 @@ async def test_the_limit_stops_the_least_recently_used_idle_engine_else_503(make
     # Both running with an answer in flight: nothing is idle to stop.
     held = [asyncio.ensure_future(agent(app, path="/agent/slow", login=x)) for x in (FRIEND, third)]
     await asyncio.sleep(0.5)
-    refused = await agent(app, login=OTHER)
+    refused = await agent(app, login=OTHER, headers={"origin": APP})
     await asyncio.gather(*held)
 
     assert refused.status_code == 503 and refused.json()["error"]["type"] == "engines_busy"
+    # Readable by the app, or its WebView shows only "Failed to fetch".
+    assert refused.headers["access-control-allow-origin"] == APP
 
 
 async def test_a_guest_writes_only_chat_and_a_web_page_never_calls(make_door, sharing):
