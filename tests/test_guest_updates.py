@@ -100,10 +100,12 @@ async def test_the_owner_and_the_phone_app_read_android_json(config, sharing_fil
                            httpx.AsyncClient(), owner=Owner())  # fmt: skip
     app_origin = {"origin": "http://tauri.localhost"}
     async with talk(app) as phone:
-        owner = await phone.get("/updates/android.json", headers={"tailscale-user-login": "boss@github", **app_origin})
+        owner = await phone.get("/updates/android.json",
+                                headers={"tailscale-user-login": "boss@github", **app_origin})
         guest = await phone.get("/updates/android.json", headers={**LOGIN, **app_origin})
         site = await phone.get("/updates/android.json", headers={**LOGIN, "origin": "https://evil.example"})
 
     assert owner.json() == guest.json() == {"version": "1.0.9", "url": "u"}
-    assert owner.headers["access-control-allow-origin"] == guest.headers["access-control-allow-origin"] == "http://tauri.localhost"
+    opened = "access-control-allow-origin"
+    assert owner.headers[opened] == guest.headers[opened] == "http://tauri.localhost"
     assert site.status_code == 200 and "access-control-allow-origin" not in site.headers
