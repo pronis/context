@@ -729,6 +729,14 @@ def create_guest_app(
                         request.query_params.get("current", "unknown")[:32])  # fmt: skip
         return FileResponse(path)
 
+    def app_readable(request: Request, response: Response) -> Response:
+        """The phone app's WebView reads `android.json` from another origin; no website may."""
+        origin = request.headers.get("origin", "")
+        if origin in guest_engines.APP_ORIGINS:
+            response.headers["access-control-allow-origin"] = origin
+            response.headers["vary"] = "Origin"
+        return response
+
     def refused(login: str) -> tuple[Sharing, Response | None]:
         """The checks every guest request passes: sharing on, an identity, a listed login."""
         settings = read_sharing()
@@ -797,6 +805,10 @@ def create_guest_app(
             if request.headers.get("access-control-request-private-network") == "true":
                 allowed["access-control-allow-private-network"] = "true"
             return Response(status_code=204, headers=allowed)
+        update = request.method == "GET" and request.url.path.startswith("/updates/")
+        if update and owner is not None and login and await owner.is_owner(login):
+            # The owner's own phone app updates from here too; he is on no guest list.
+            return app_readable(request, update_file(request, login))
         if owner is not None and login and await owner.is_owner(login):
             response = await owner.handle(request, login)
             if page:
@@ -804,7 +816,6 @@ def create_guest_app(
                 response.headers["vary"] = "Origin"
             return response
         route = (request.method, request.url.path)
-        update = request.method == "GET" and request.url.path.startswith("/updates/")
         if not update and route not in (
             ("GET", "/v1/models"), ("POST", "/v1/chat/completions"), ("GET", "/v1/search"),
             ("POST", "/mcp"), ("POST", "/v1/audio/speech"), ("POST", "/v1/audio/transcriptions"),
@@ -814,7 +825,7 @@ def create_guest_app(
         if refusal is not None:
             return refusal
         if update:
-            return update_file(request, login)
+            return app_readable(request, update_file(request, login))
         if request.url.path == "/v1/search":
             return await search(request, settings, login)
         if request.url.path == "/mcp":

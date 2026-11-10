@@ -80,3 +80,30 @@ async def test_no_folder_configured_serves_nothing(config, sharing_file):
         answer = await guest.get("/updates/latest.json", headers=LOGIN)
 
     assert answer.status_code == 404
+
+
+class Owner:
+    async def is_owner(self, login):
+        return login == "boss@github"
+
+    async def page(self, origin):
+        return False
+
+    async def handle(self, request, login):
+        pytest.fail("the owner's door answered an update")
+
+
+async def test_the_owner_and_the_phone_app_read_android_json(config, sharing_file, folder):
+    (folder / "android.json").write_text(json.dumps({"version": "1.0.9", "url": "u"}))
+    sharing_file.write_text(json.dumps(SHARING))
+    app = create_guest_app(replace(config, guest_updates=str(folder)), Gate(),
+                           httpx.AsyncClient(), owner=Owner())  # fmt: skip
+    app_origin = {"origin": "http://tauri.localhost"}
+    async with talk(app) as phone:
+        owner = await phone.get("/updates/android.json", headers={"tailscale-user-login": "boss@github", **app_origin})
+        guest = await phone.get("/updates/android.json", headers={**LOGIN, **app_origin})
+        site = await phone.get("/updates/android.json", headers={**LOGIN, "origin": "https://evil.example"})
+
+    assert owner.json() == guest.json() == {"version": "1.0.9", "url": "u"}
+    assert owner.headers["access-control-allow-origin"] == guest.headers["access-control-allow-origin"] == "http://tauri.localhost"
+    assert site.status_code == 200 and "access-control-allow-origin" not in site.headers
