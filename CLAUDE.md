@@ -13,6 +13,8 @@ The composition's context and cloud lane: the OpenAI-compatible proxy on 18701, 
 
 - `compact_tools` strips a tool's `parameters` only once that tool has itself been called in the request's own history (D.37, amended 2026-10-21); a sibling's call leaves it whole, and nothing re-sends a schema once stripped (`toolschemas.py`, `retry.py` forces it anyway as a last resort). It runs only past `HAI_TOOL_COMPACT_SHARE` of the window, so the prefix llama-server caches holds still between steps (D.112).
 
+- `guest_engines.TOOLS` mirrors the core of EvolveJarvis's `GUEST_TOOLS` (`frontend/src-tauri/src/lib.rs`), which hai-os `machine/evals/test_tool_choice_eval.py` pins; change all three together.
+
 - A lane that reaches a model with no agent loop gets no constitution unless it sends `x-hai-audience`.
 - llama-server runs with `LLAMA_ARG_REASONING=off`; `thinking.py` turns thinking on per request for the lanes switched on in `~/.config/hai/thinking.json` (D.110) and asks once more without it when the reply comes back empty. A lane that needs bare JSON still sends `"chat_template_kwargs": {"enable_thinking": false}` itself, which the switch never overrides.
 - `identity.py` injects the composed constitution for the audience `x-hai-audience` names and the kind `x-hai-kind` names (`personas/<audience>/<kind>/`, D.84); a request with no recognised token is composed for `unknown` whatever it claimed, and the audience is checked against the allowlist before it is joined to a path.
