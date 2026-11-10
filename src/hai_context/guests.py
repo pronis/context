@@ -820,11 +820,14 @@ def create_guest_app(
             # `context_length` (OpenRouter's field) when the server says it: the guest app
             # sizes its reading of long documents by it.
             windows = {shared.name: shared.window} if shared else {}
-            taken = {n.lower() for n in names}
+            # Lent boxes first: the guest app takes the first listed model when it has none
+            # set, so a lent box answers by default and the card is the fallback.
+            card, names = names, []
             for key, (box, m) in offers.items():
-                if key not in taken:
+                if key not in {n.lower() for n in card}:
                     names.append(boxes.guest_name(m))
                     windows[names[-1]] = boxes.window(box.name, m)
+            names += card
             return JSONResponse({"object": "list", "data": [
                 {"id": n, "object": "model", **({"context_length": windows[n]}
                                                 if windows.get(n) else {})}

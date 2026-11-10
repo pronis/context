@@ -465,10 +465,12 @@ def lent(sharing_file, box_on, tiiny):
     tiiny.run(QWEN)
 
 
-async def test_the_door_lists_the_box_models_beside_this_cards(door, lent):
+async def test_the_door_lists_the_box_models_first_then_this_cards(door, lent):
+    # The guest app picks the first listed model when none is set, so a lent box answers
+    # by default and the card is the fallback (owner, 2026-11-10).
     async with talk(door) as g:
         listed = (await within(g.get("/v1/models", headers=LOGIN))).json()["data"]
-    assert [m["id"] for m in listed] == ["model-a", "Ornith-1.0-35B", "Qwen3-8B"]
+    assert [m["id"] for m in listed] == ["Ornith-1.0-35B", "Qwen3-8B", "model-a"]
 
 
 async def test_each_listed_model_says_how_much_it_can_read_when_its_server_says(door, lent, llama):
@@ -552,7 +554,7 @@ async def test_an_idle_box_still_lists_the_model_it_last_ran_and_how_much_it_rea
         idle(tiiny)
         listed = (await within(g.get("/v1/models", headers=LOGIN))).json()["data"]
     assert [(m["id"], m.get("context_length")) for m in listed] == [
-        ("model-a", None), ("Ornith-1.0-35B", 131072)]
+        ("Ornith-1.0-35B", 131072), ("model-a", None)]
     assert json.loads(boxes.last_path().read_text()) == {
         "tiiny": {"model": "Ornith-1.0-35B", "window": 131072}}
 
