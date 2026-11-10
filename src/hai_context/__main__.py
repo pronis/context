@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import signal
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -17,8 +18,9 @@ from hai_context.guests import create_guest_app
 from hai_context.own import OwnerDoor
 
 
-class _DoorServer(uvicorn.Server):
-    """The main server owns the signals; the door is stopped when it ends."""
+class _QuietServer(uvicorn.Server):
+    """Signals are `run_both`'s. uvicorn's own capture re-raises SIGTERM once a server ends,
+    which killed the process before the door could drain its chats."""
 
     @contextmanager
     def capture_signals(self) -> Iterator[None]:
@@ -43,7 +45,8 @@ GRACE_S = 5
 
 
 def owner_config(app, host: str, port: int) -> uvicorn.Config:
-    return uvicorn.Config(app, host=host, port=port, log_level="info",
+    # lifespan off: `run_both` runs the app's lifespan around both servers.
+    return uvicorn.Config(app, host=host, port=port, log_level="info", lifespan="off",
                           timeout_graceful_shutdown=GRACE_S)
 
 
@@ -59,7 +62,7 @@ async def serve(config: Config) -> None:
     app = create_app(config)
     # Same gate and client as the owner's app: the door sees the owner's requests through
     # the one, and reaches the model, with the llama key, through the other.
-    door = _DoorServer(
+    door = _QuietServer(
         door_config(
             create_guest_app(
                 config, app.state.gate, app.state.client, boxes=app.state.boxes,
@@ -70,12 +73,35 @@ async def serve(config: Config) -> None:
             config.door_drain_s,
         )
     )
-    door_task = asyncio.ensure_future(door.serve())
+    await run_both(app, _QuietServer(owner_config(app, config.host, config.port)), door)
+
+
+async def run_both(app, owner: uvicorn.Server, door: uvicorn.Server) -> None:
+    """Serve both until SIGTERM or SIGINT, which stops them together: the owner's server waits
+    GRACE_S, the door lets guest chats finish for its drain, and a second signal cuts both. The
+    app's lifespan closes the model client the door's chats stream through, so it ends only
+    after both servers, never at the owner's GRACE_S."""
+    loop = asyncio.get_running_loop()
+
+    def stop() -> None:
+        for server in (owner, door):
+            server.force_exit = server.should_exit
+            server.should_exit = True
+
+    signals = (signal.SIGTERM, signal.SIGINT)
+    for sig in signals:
+        loop.add_signal_handler(sig, stop)
     try:
-        await uvicorn.Server(owner_config(app, config.host, config.port)).serve()
+        async with app.router.lifespan_context(app):
+            door_task = asyncio.ensure_future(door.serve())
+            try:
+                await owner.serve()
+            finally:
+                door.should_exit = True
+                await door_task
     finally:
-        door.should_exit = True
-        await door_task
+        for sig in signals:
+            loop.remove_signal_handler(sig)
 
 
 def log_to_journal() -> None:

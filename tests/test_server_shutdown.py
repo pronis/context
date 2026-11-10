@@ -123,3 +123,56 @@ def test_an_idle_door_stops_at_once():
         return time.monotonic() - started
 
     assert asyncio.run(idle()) < 1
+
+
+def test_sigterm_lets_a_door_chat_finish_before_the_model_client_closes(monkeypatch):
+    """The real stop: SIGTERM to the process. uvicorn re-raised it once the owner's server
+    ended (killing the door mid-drain), and the owner's lifespan closed the shared model
+    client after GRACE_S, under a guest chat still streaming through it."""
+    import os
+    import signal
+    from contextlib import asynccontextmanager
+
+    from hai_context.__main__ import _QuietServer, run_both
+
+    monkeypatch.setattr("hai_context.__main__.GRACE_S", 1)
+    closed: list[float] = []
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        yield
+        closed.append(time.monotonic())
+
+    async def checking(_request):
+        async def lines():
+            for n in range(4):
+                yield f"data: {n} {'closed' if closed else 'open'}\n\n".encode()
+                await asyncio.sleep(0.6)
+
+        return StreamingResponse(lines(), media_type="text/event-stream")
+
+    async def run() -> tuple[bytes, float]:
+        owner_app = Starlette(routes=[Route("/forever", _forever)], lifespan=lifespan)
+        owner = _QuietServer(owner_config(owner_app, "127.0.0.1", _free_port()))
+        door = _QuietServer(door_config(Starlette(routes=[Route("/chat", checking)]),
+                                        _free_port(), 5))
+        task = asyncio.ensure_future(run_both(owner_app, owner, door))
+        while not (owner.started and door.started):
+            await asyncio.sleep(0.02)
+        body = b""
+        async with httpx.AsyncClient(timeout=None) as client:
+            async with client.stream("GET", f"http://127.0.0.1:{owner.config.port}/forever"):
+                async with client.stream(
+                        "GET", f"http://127.0.0.1:{door.config.port}/chat") as response:
+                    chunks = response.aiter_bytes()
+                    body = await chunks.__anext__()
+                    started = time.monotonic()
+                    os.kill(os.getpid(), signal.SIGTERM)
+                    async for chunk in chunks:
+                        body += chunk
+                await asyncio.wait_for(task, 10)
+        return body, closed[0] - started
+
+    body, closed_after = asyncio.run(run())
+    assert body.count(b"open") == 4 and b"closed" not in body, body
+    assert closed_after > 1.5, f"the model client closed {closed_after:.1f}s into the drain"
