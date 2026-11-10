@@ -2,8 +2,8 @@
 
 The worker keeps one Whisper model on the card. A small model fits beside the chat model; one
 that does not makes the door take a lease on the card gate (`Gate.lease`): requests in flight
-end, new ones wait, llama-server is unloaded, the clip is transcribed, the queue goes on and
-llama-server loads again when asked.
+end, new ones wait, llama-server is unloaded, the clip is transcribed, the worker is stopped,
+the queue goes on and llama-server loads again when asked.
 """
 
 from __future__ import annotations
@@ -26,6 +26,8 @@ NEED_MIB = {"large-v3-turbo": 1600, "large-v3": 5000}
 DEFAULT_NEED_MIB = 5000
 # Covers a cold start and a long clip; the worker answers one request at a time.
 TIMEOUT = httpx.Timeout(120.0, connect=5.0)
+# Stopped after a swap, so the chat model can load again into the room the worker held.
+WHISPER_UNITS = ("hai-whisper-proxy.service", "hai-whisper.service")
 
 
 async def free_mib() -> int | None:
@@ -75,4 +77,7 @@ class GpuSpeech:
         logger.info("%s does not fit beside the model; leasing the card", self.model)
         async with self._gate.lease():
             await guests.unload_model()
-            return await self._post(form, upload)
+            try:
+                return await self._post(form, upload)
+            finally:
+                await guests.unload_model(WHISPER_UNITS)

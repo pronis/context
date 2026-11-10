@@ -10,9 +10,11 @@ from dataclasses import replace
 import httpx
 import pytest
 
+from hai_context import guests
 from hai_context.app import create_app
 from hai_context.auth import GATEWAY, SURFACE
 from hai_context.gate import Gate
+from hai_context.gpu_speech import WHISPER_UNITS
 from hai_context.guests import GuestUsage, create_guest_app, gpu_users, read_sharing
 from tests.conftest import TOKEN
 from tests.test_box_lane import BOX_IP, OWNER
@@ -67,6 +69,7 @@ class Card:
         self.asleep = True
         self.free: int | None = 6000
         self.unloads = 0
+        self.stopped: list[tuple[str, ...]] = []
 
 
 @pytest.fixture
@@ -89,8 +92,11 @@ def card(monkeypatch) -> Card:
     async def free() -> int | None:
         return card.free
 
-    async def unload() -> None:
-        card.unloads += 1
+    async def unload(units=guests.MODEL_UNITS) -> None:
+        if units == guests.MODEL_UNITS:
+            card.unloads += 1
+        else:
+            card.stopped.append(units)
 
     monkeypatch.setattr("hai_context.guests._asleep", asleep)
     monkeypatch.setattr("hai_context.own._asleep", asleep)
@@ -208,6 +214,8 @@ async def test_the_swap_waits_for_requests_in_flight_then_holds_the_queue(make, 
 
         whisper.hold.set()
         assert (await within(heard)).json() == {"text": "Salut depuis le GPU."}
+        # The worker leaves the card before anyone runs, or the chat model reloads into no room.
+        assert card.stopped == [WHISPER_UNITS]
         await within(owner_wait)
         await within(ticket.ready)
     gate.release_guest(ticket.cancel)

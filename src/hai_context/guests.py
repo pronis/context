@@ -178,11 +178,12 @@ async def _card_users(sharing: Sharing) -> list[str]:
     return await asyncio.to_thread(gpu_users, ignore=sharing.gpu_ignore)
 
 
-async def unload_model() -> None:
-    """Stop the model's server units; a failure is logged, never raised into the watch."""
+async def unload_model(units: tuple[str, ...] = MODEL_UNITS) -> None:
+    """Stop the model's server units (or `units`); a failure is logged, never raised into the
+    watch."""
     try:
         proc = await asyncio.create_subprocess_exec(
-            "systemctl", "--user", "stop", *MODEL_UNITS,
+            "systemctl", "--user", "stop", *units,
             stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
         )
     except OSError as exc:  # a box without systemd
