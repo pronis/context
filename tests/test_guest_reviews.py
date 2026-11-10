@@ -216,3 +216,12 @@ async def test_a_review_logs_nothing(door, caplog):
     await post(door)
     assert FRIEND not in caplog.text
     assert GOOD["question"] not in caplog.text
+
+
+def test_an_expired_text_is_gone_from_the_file_bytes(tmp_path):
+    path = tmp_path / "r.sqlite3"
+    now = datetime(2026, 11, 10, 18, 30, tzinfo=UTC)
+    store = Reviews(path)
+    store.add(GOOD | {"question": "a-secret-question-" * 40}, now - timedelta(hours=30))
+    store.add(GOOD, now)
+    assert b"a-secret-question-" not in path.read_bytes()

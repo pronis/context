@@ -31,13 +31,20 @@ def _hour(at: datetime) -> str:
     return at.astimezone(UTC).replace(minute=0, second=0, microsecond=0).isoformat()
 
 
+def _connect(path: Path) -> sqlite3.Connection:
+    db = sqlite3.connect(path)
+    # A deleted row's text would otherwise stay readable in the file's free pages.
+    db.execute("PRAGMA secure_delete = ON")
+    return db
+
+
 class Reviews:
     """The store at `path`; a connection lives only as long as one call."""
 
     def __init__(self, path: Path) -> None:
         self._path = path
         path.parent.mkdir(parents=True, exist_ok=True)
-        with closing(sqlite3.connect(path)) as db:
+        with closing(_connect(path)) as db:
             with db:
                 db.execute(
                     "CREATE TABLE IF NOT EXISTS reviews (question TEXT NOT NULL,"
@@ -54,14 +61,14 @@ class Reviews:
 
     def add(self, review: dict[str, str], now: datetime | None = None) -> None:
         now = now or datetime.now(UTC)
-        with closing(sqlite3.connect(self._path)) as db, db:  # one transaction
+        with closing(_connect(self._path)) as db, db:  # one transaction
             db.execute("DELETE FROM reviews WHERE hour <= ?", (_hour(now - KEEP),))
             db.execute("INSERT INTO reviews VALUES (?, ?, ?, ?, ?)",
                        (*(review[k] for k in FIELDS), _hour(now)))  # fmt: skip
 
     def read(self, now: datetime | None = None) -> list[dict[str, str]]:
         """By hour, then at random within it: insertion order says nothing."""
-        with closing(sqlite3.connect(self._path)) as db:
+        with closing(_connect(self._path)) as db:
             self._expire(db, now or datetime.now(UTC))
             rows = db.execute(
                 "SELECT question, answer, model, app_version, hour FROM reviews"
