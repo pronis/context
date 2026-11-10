@@ -58,3 +58,68 @@ def test_both_servers_stop_while_a_stream_is_open():
     for config in (owner_config(app, "127.0.0.1", _free_port()), door_config(app, _free_port())):
         took = asyncio.run(_stop_seconds(config))
         assert took < GRACE_S + 2, f"stopping took {took:.1f}s with a stream open"
+
+
+async def _slow(_request):
+    async def lines():
+        for n in range(4):
+            yield f"data: {n}\n\n".encode()
+            await asyncio.sleep(0.5)
+
+    return StreamingResponse(lines(), media_type="text/event-stream")
+
+
+async def _stop_mid_stream(path: str, drain_s: float):
+    """Open `path` on a door, stop the door after its first chunk; return (body, stop seconds)."""
+    app = Starlette(routes=[Route("/slow", _slow), Route("/forever", _forever)])
+    config = door_config(app, _free_port(), drain_s)
+    server = uvicorn.Server(config)
+    task = asyncio.ensure_future(server.serve())
+    while not server.started:
+        await asyncio.sleep(0.02)
+    body = b""
+    async with httpx.AsyncClient(timeout=None) as client:
+        try:
+            async with client.stream("GET", f"http://127.0.0.1:{config.port}{path}") as response:
+                chunks = response.aiter_bytes()
+                body = await chunks.__anext__()
+                started = time.monotonic()
+                server.should_exit = True
+                try:
+                    async for chunk in chunks:
+                        body += chunk
+                except httpx.HTTPError:
+                    pass
+        finally:
+            server.should_exit = True
+            await asyncio.wait_for(task, 15)
+    return body, time.monotonic() - started
+
+
+def test_a_door_stop_lets_a_chat_in_flight_finish_within_the_drain(monkeypatch):
+    # The stream outlives GRACE_S (patched down to 1 s) but not the 5 s drain.
+    monkeypatch.setattr("hai_context.__main__.GRACE_S", 1)
+    body, took = asyncio.run(_stop_mid_stream("/slow", 5))
+    assert body.count(b"data: ") == 4, body
+    assert took < 4
+
+
+def test_a_door_stop_cuts_a_request_past_the_drain(monkeypatch):
+    monkeypatch.setattr("hai_context.__main__.GRACE_S", 4)
+    body, took = asyncio.run(_stop_mid_stream("/forever", 1))
+    assert body.count(b"data: ") == 1
+    assert 0.8 < took < 3, f"cut after {took:.1f}s, the drain is 1 s"
+
+
+def test_an_idle_door_stops_at_once():
+    async def idle() -> float:
+        server = uvicorn.Server(door_config(Starlette(), _free_port(), 60))
+        task = asyncio.ensure_future(server.serve())
+        while not server.started:
+            await asyncio.sleep(0.02)
+        started = time.monotonic()
+        server.should_exit = True
+        await asyncio.wait_for(task, 5)
+        return time.monotonic() - started
+
+    assert asyncio.run(idle()) < 1

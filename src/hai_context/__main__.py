@@ -47,9 +47,12 @@ def owner_config(app, host: str, port: int) -> uvicorn.Config:
                           timeout_graceful_shutdown=GRACE_S)
 
 
-def door_config(app, port: int) -> uvicorn.Config:
+def door_config(app, port: int, drain_s: float = GRACE_S) -> uvicorn.Config:
+    """The door's stop is `drain_s`, not GRACE_S: a guest's chat runs longer than 5 s, and a
+    restart cut it. The door holds no stream that never ends, so an idle door still stops at
+    once; `Config.door_drain_s` sets the limit, which the unit's TimeoutStopSec must exceed."""
     return uvicorn.Config(app, host="127.0.0.1", port=port, log_level="info",
-                          http=_UnloggedProtocol, timeout_graceful_shutdown=GRACE_S)
+                          http=_UnloggedProtocol, timeout_graceful_shutdown=drain_s)
 
 
 async def serve(config: Config) -> None:
@@ -64,6 +67,7 @@ async def serve(config: Config) -> None:
                                 app.state.tailnet),
             ),
             config.guest_port,
+            config.door_drain_s,
         )
     )
     door_task = asyncio.ensure_future(door.serve())

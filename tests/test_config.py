@@ -47,3 +47,10 @@ def test_env_defaults_to_the_context_port(tmp_path):
 def test_a_tool_compact_share_outside_zero_to_one_is_refused(tmp_path, share):
     with pytest.raises(ConfigError):
         Config(upstream="http://u", tokens={}, db_path=tmp_path / "db", tool_compact_share=share)
+
+
+def test_the_door_drain_defaults_to_a_minute_and_reads_the_environment(tmp_path):
+    base = {"HAI_TOKEN_FILE": str(tmp_path / "t"), "HAI_TOKEN_DIR": str(tmp_path / "d")}
+    (tmp_path / "t").write_text("x")
+    assert Config.from_env(base).door_drain_s == 60
+    assert Config.from_env({**base, "HAI_GUEST_DRAIN_S": "7"}).door_drain_s == 7
