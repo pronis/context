@@ -20,7 +20,6 @@ from starlette.routing import Route
 from hai_context import thinking, toolcalls
 from hai_context.auth import CREDENTIAL_HEADERS, GATEWAY, SURFACE, principal, redact
 from hai_context.boxes import ANY_LOCAL, BoxLane, box_target, read_boxes
-from hai_context.gpu_speech import GpuSpeech
 from hai_context.cloud import (
     PASSTHROUGH_PURPOSE,
     PASSTHROUGH_RESERVE_USD,
@@ -58,6 +57,7 @@ from hai_context.egress import (
     settle_egress,
 )
 from hai_context.events import EventHub
+from hai_context.gpu_speech import GpuSpeech
 from hai_context.guests import USAGE_ZERO, Gate, GuestUsage, ReleasingStream, read_sharing
 from hai_context.identity import AUDIENCE_HEADER, KIND_HEADER, inject_identity, resolve_audience
 from hai_context.instructions import compact_instructions

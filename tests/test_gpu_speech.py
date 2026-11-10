@@ -17,7 +17,7 @@ from hai_context.guests import GuestUsage, create_guest_app, gpu_users, read_sha
 from tests.conftest import TOKEN
 from tests.test_box_lane import BOX_IP, OWNER
 from tests.test_box_speech import ASR, TRANSCRIBE, WAV, SpeakingTiiny, box_on, lane  # noqa: F401
-from tests.test_guest_door import LOGIN, SHARING, ModelServer, settle, talk, within
+from tests.test_guest_door import CHAT, LOGIN, SHARING, ModelServer, chat, settle, talk, within
 
 CLIP = {"file": ("clip.wav", WAV, "audio/wav")}
 
@@ -211,6 +211,27 @@ async def test_the_swap_waits_for_requests_in_flight_then_holds_the_queue(make, 
         await within(owner_wait)
         await within(ticket.ready)
     gate.release_guest(ticket.cancel)
+
+
+async def test_an_owner_chat_through_the_proxy_waits_for_a_lease(make, card):
+    app, _ = make()
+    gate = app.state.gate
+    held, free = asyncio.Event(), asyncio.Event()
+
+    async def lease() -> None:
+        async with gate.lease():
+            held.set()
+            await free.wait()
+
+    task = asyncio.ensure_future(lease())
+    await within(held.wait())
+    async with talk(app) as c:
+        asked = asyncio.ensure_future(c.post(CHAT, headers=OWNER, json=chat("owner")))
+        await settle()
+        assert not asked.done()
+        free.set()
+        assert (await within(asked)).status_code == 200
+    await task
 
 
 async def test_a_guest_in_flight_also_ends_before_the_lease(make, card):
