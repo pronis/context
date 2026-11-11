@@ -200,7 +200,7 @@ async def test_the_engine_gets_its_own_home_and_a_config_pointing_at_the_door(
     assert f'api_base = "{door}/v1"' in text
     assert f"{door}/mcp" in text.replace("\\", "")
     assert f'api_key = "{engine.api_key}"' in text
-    # image_generate reaches the door through `[speech] api_base` (asserted above), no key of its own
+    # image_generate reaches the door through `[speech] api_base` (asserted above)
     assert "image_generate" in text and "image_generate" in guest_engines.TOOLS
     assert "gmail" not in text
     assert (home / "engine.log").is_file()
