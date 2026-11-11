@@ -711,6 +711,23 @@ async def test_any_local_falls_back_to_this_cards_model(
     assert [r for r in tiiny.seen if r.url.path == CHAT] == []
 
 
+async def test_any_local_starts_the_idle_boxs_last_model_rather_than_the_card(
+    owner, tiiny, llama, box_on, quick
+):
+    """After a power-on the box runs nothing; a job on any-local went to the laptop's small
+    model. The owner wants the box's model started instead (2026-11-11)."""
+    async with talk(owner) as c:
+        await within(c.post(CHAT, json=chat(model=boxes.ANY_LOCAL), headers=OWNER))  # seen
+        idle(tiiny)
+        tiiny.seen.clear()
+        response = await within(c.post(CHAT, json=chat(model=boxes.ANY_LOCAL, stream=False),
+                                       headers=OWNER))  # fmt: skip
+    assert response.status_code == 200, response.text
+    assert any(r.url.path.endswith("/Ornith-1.0-35B/launch") for r in tiiny.seen)
+    assert "Ornith-1.0-35B" in [r["model_id"] for r in tiiny.running]
+    assert len(llama.chats) == 0
+
+
 # -- several images ------------------------------------------------------------------
 
 

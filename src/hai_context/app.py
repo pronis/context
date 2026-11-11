@@ -1252,6 +1252,14 @@ def create_app(
                 return await own_lane.chat(
                     name=other[0], model=other[1], payload=payload, path=path, who=who
                 )
+            # No box anywhere runs one: an idle box starts the model it last ran, this box's
+            # first, rather than the job falling to the card (the owner, 2026-11-11).
+            if target is None and model == ANY_LOCAL and isinstance(payload, dict):
+                target = await box_lane.idle()
+                if target is None and (other := await own_lane.idle()):
+                    return await own_lane.chat(
+                        name=other[0], model=other[1], payload=payload, path=path, who=who
+                    )
             if target is not None and isinstance(payload, dict):
                 return await box_lane.chat(
                     name=target[0], model=target[1], payload=payload, path=path, who=who

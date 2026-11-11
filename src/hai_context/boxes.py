@@ -645,6 +645,27 @@ class BoxLane:
                 return box.name, found[0]
         return None
 
+    async def idle(self) -> tuple[str, str] | None:
+        """(box name, model) of the first keyed box that answers, runs no chat model and
+        remembers the one it last ran, else None: where an `ANY_LOCAL` chat goes when no box
+        runs one, so the owner's job starts the box's model rather than fall to the card (the
+        owner, 2026-11-11). `chat` starts it."""
+        try:
+            last = read_last()
+        except ValueError:
+            return None
+        for box in read_boxes().values():
+            model = (last.get(box.name) or {}).get("model")
+            if not model or not box_key(box.name):
+                continue
+            try:
+                if await self.loaded(box):
+                    continue
+            except (httpx.HTTPError, ValueError, AttributeError):
+                continue
+            return box.name, model
+        return None
+
     async def offered(self, names: tuple[str, ...]) -> dict[str, tuple[Box, str]]:
         """For the guest door: guest name -> (box, model id) of each model loaded on a box the
         owner shares, or, while it runs none, the one it last ran (`wake` starts it). A box that
@@ -705,8 +726,14 @@ class BoxLane:
         ids = list(dict.fromkeys([*chat, *sorted(running)]))
         if not ids:
             return gone("has no chat model installed")
+        try:
+            # The model an idle box would start for `any-local` (`idle`), for another box's lane.
+            last = None if running else (read_last().get(box.name) or {}).get("model")
+        except ValueError:
+            last = None
         return [{"id": f"{PREFIX}{box.name}/{m}", "object": "model", "owned_by": box.name,
-                 "hai_box": {"box": box.name, "available": True, "loaded": m in running}}
+                 "hai_box": {"box": box.name, "available": True, "loaded": m in running,
+                             **({"last": True} if m == last else {})}}
                 for m in ids]
 
     async def load(self, name: str, model: str, *, sleep: Callable = asyncio.sleep) -> Response:
