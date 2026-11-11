@@ -1245,13 +1245,15 @@ def create_app(
             # larger model; else on to this box's llama-server, which answers any name.
             target = await box_lane.running() if model == ANY_LOCAL else box_target(model)
             # No box of this one runs a model: a box another of the owner's boxes holds does,
-            # before this box's card (D.120).
+            # before this box's card (D.120). Gone, unreachable or busy there: this card answers.
             if target is None and model == ANY_LOCAL and isinstance(payload, dict) and (
                 other := await own_lane.running()
             ):
-                return await own_lane.chat(
+                answer = await own_lane.chat(
                     name=other[0], model=other[1], payload=payload, path=path, who=who
                 )
+                if answer.status_code not in (404, 502, 503):
+                    return answer
             if target is not None and isinstance(payload, dict):
                 return await box_lane.chat(
                     name=target[0], model=target[1], payload=payload, path=path, who=who

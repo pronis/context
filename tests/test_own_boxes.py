@@ -297,6 +297,19 @@ async def test_any_local_goes_to_the_other_boxs_tiiny_when_no_box_here_runs_one(
     assert their_model.chats == [] and net.local.chats == []
 
 
+async def test_any_local_falls_back_to_this_card_when_the_other_boxs_tiiny_is_busy(
+    mine, net, their_model, tiiny
+):
+    tiiny_not_here(net)
+    tiiny.busy = True
+    async with talk(mine) as c:
+        response = await within(c.post(CHAT, json=chat(model="any-local", stream=False),
+                                       headers=OWNER))  # fmt: skip
+    assert response.status_code == 200, response.text
+    assert [r for r in tiiny.seen if r.url.path == CHAT], "the Tiiny was tried first"
+    assert len(net.local.chats) == 1
+
+
 async def test_any_local_stays_on_this_card_when_no_box_anywhere_runs_one(
     mine, net, their_model, tiiny
 ):
