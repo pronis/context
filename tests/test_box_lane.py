@@ -595,6 +595,29 @@ async def test_waking_never_stops_a_model_the_owner_started_meanwhile(owner, len
     assert QWEN in [r["model_id"] for r in tiiny.running]
 
 
+async def test_an_owner_request_to_an_idle_box_starts_the_model_then_gets_the_answer(
+    owner, tiiny, box_on, quick
+):
+    """After a power-on the Tiiny runs no chat model: the owner's request answered 404 "is
+    not loaded" while a guest's started it (2026-11-11). The owner's starts it too."""
+    idle(tiiny)
+    async with talk(owner) as c:
+        response = await within(c.post(CHAT, json=box_chat(stream=False), headers=OWNER))
+    assert response.status_code == 200, response.text
+    assert QWEN in [r["model_id"] for r in tiiny.running]
+    assert any(r.url.raw_path.endswith(b"/Qwen%2FQwen3-8B/launch") for r in tiiny.seen)
+
+
+async def test_an_owner_request_never_stops_another_running_model_to_start_its_own(
+    owner, tiiny, box_on, quick
+):
+    async with talk(owner) as c:  # the box runs Ornith; the request names Qwen
+        response = await within(c.post(CHAT, json=box_chat(stream=False), headers=OWNER))
+    assert response.status_code == 404
+    assert "not loaded" in response.json()["error"]["message"]
+    assert [r for r in tiiny.seen if r.url.path.endswith(("/stop", "/launch"))] == []
+
+
 async def test_a_corrupt_last_model_file_lends_nothing_idle_and_the_door_still_lists(
     door, lent, tiiny
 ):

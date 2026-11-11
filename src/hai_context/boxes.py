@@ -24,6 +24,7 @@ import base64
 import binascii
 import email.parser
 import email.policy
+import functools
 import hashlib
 import ipaddress
 import json
@@ -420,7 +421,26 @@ class BoxLane:
     async def chat(self, *, name: str, model: str, payload: dict, path: str, who: str,
                    shown: str | None = None):  # fmt: skip
         """Forward a chat to `model` on box `name`; `shown`, when given, is the `model` the
-        answer reports (the door's display id for it)."""
+        answer reports (the door's display id for it). A box running no chat model starts
+        `model` first, as a guest's turn does (`wake`): after a power-on the Tiiny runs none,
+        and the owner's request answered "not loaded" while a guest's started it (2026-11-11).
+        A model another chat runs is never stopped for it."""
+        send = functools.partial(self._chat_once, name=name, model=model, payload=payload,
+                                 path=path, who=who, shown=shown)  # fmt: skip
+        answer = await send()
+        if answer.status_code != 404 or b"not loaded" not in answer.body:
+            return answer
+        box = read_boxes().get(name)
+        try:
+            if box is None or await self.loaded(box):
+                return answer
+        except (httpx.HTTPError, ValueError, AttributeError):
+            return answer
+        started = await self.load(name, model)
+        return await send() if started.status_code == 200 else started
+
+    async def _chat_once(self, *, name: str, model: str, payload: dict, path: str, who: str,
+                         shown: str | None):  # fmt: skip
         box = read_boxes().get(name)
         if box is None:
             return _error(404, f"no box named {name!r} in boxes.json", "box_unknown")
