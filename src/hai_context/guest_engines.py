@@ -46,7 +46,7 @@ APP_ORIGINS = ("http://tauri.localhost", "https://tauri.localhost", "tauri://loc
 # What the guest's engine may use. No Google tools: their sign-in redirects a browser to the
 # engine, which a phone cannot reach.
 TOOLS = ("think", "read_document", "compare_documents", "calculator", "web_search",
-         "pages_search", "pages_read", "research")  # fmt: skip
+         "image_generate", "pages_search", "pages_read", "research")  # fmt: skip
 # What a guest may change on its engine: chat, its approvals, speech, attaching a document and
 # deep research. Everything else that writes stays the owner's: the engine's managed agents take
 # any registered tool (shell_exec, file_write) whatever `[tools] enabled` says, and its MCP,

@@ -14,7 +14,8 @@ import httpx
 import pytest
 from starlette.responses import JSONResponse
 
-from hai_context.guest_engines import APP_ORIGINS, login_dir
+from hai_context import guest_engines
+from hai_context.guest_engines import APP_ORIGINS, guest_may, login_dir
 from hai_context.guests import create_guest_app
 from tests.test_guest_door import LOGIN, ModelServer, talk  # noqa: F401  (fixtures below)
 
@@ -199,6 +200,8 @@ async def test_the_engine_gets_its_own_home_and_a_config_pointing_at_the_door(
     assert f'api_base = "{door}/v1"' in text
     assert f"{door}/mcp" in text.replace("\\", "")
     assert f'api_key = "{engine.api_key}"' in text
+    # image_generate reaches the door through `[speech] api_base` (asserted above), no key of its own
+    assert "image_generate" in text and "image_generate" in guest_engines.TOOLS
     assert "gmail" not in text
     assert (home / "engine.log").is_file()
     assert (home / ".openjarvis" / "config.toml").stat().st_mode & 0o077 == 0
@@ -330,6 +333,14 @@ async def test_a_guest_writes_only_chat_and_a_web_page_never_calls(make_door, sh
     assert {r.json()["error"]["type"] for r in denied.values()} == {"owner_only"}
     assert (page.status_code, owner_page.status_code) == (403, 403)
     assert page.json()["error"]["type"] == "bad_origin"
+
+
+def test_a_guest_reads_a_picture_its_own_engine_saved_and_writes_nothing_beside_it():
+    name = "0123456789abcdef0123456789abcdef.png"
+    assert guest_may("GET", f"/v1/images/{name}")
+    # generating happens inside the chat; the route itself takes no write
+    assert not guest_may("POST", f"/v1/images/{name}")
+    assert not guest_may("POST", "/v1/images/generations")
 
 
 async def test_the_owners_phone_engine_gets_his_research_whatever_he_lends_guests(
