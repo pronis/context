@@ -796,7 +796,7 @@ DEFAULT_INDEX_ROOT = Path.home() / ".local" / "state" / "hai" / "memoryfield"
 #: composition root, where `install.sh` clones it and every unit already
 #: assumes the root is. A box without the clone keeps its pages local: `MemoryField`
 #: ignores a shared root that is not a git checkout.
-DEFAULT_SHARED_ROOT = Path.home() / "Documents" / "GitHub" / "hai-os" / "hai-memoryfield"
+DEFAULT_SHARED_ROOT = Path.home() / ".local" / "share" / "hai" / "root" / "hai-memoryfield"
 
 
 def open_field(
