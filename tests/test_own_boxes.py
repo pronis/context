@@ -279,6 +279,37 @@ async def test_a_chat_on_the_other_box_counts_as_local(config, net, their_model,
     assert "authorization" not in headers
 
 
+def tiiny_not_here(net) -> None:
+    """The Tiiny hangs off `hai`'s USB link: this laptop cannot reach it itself."""
+    net.peers["172.16.7.177"] = Peer(error=httpx.ConnectError("no route to host"))
+
+
+async def test_any_local_goes_to_the_other_boxs_tiiny_when_no_box_here_runs_one(
+    mine, net, their_model, tiiny
+):
+    tiiny_not_here(net)
+    async with talk(mine) as c:
+        response = await within(c.post(CHAT, json=chat(model="any-local", stream=False),
+                                       headers=OWNER))  # fmt: skip
+    assert response.status_code == 200, response.text
+    sent = [json.loads(r.content) for r in tiiny.seen if r.url.path == CHAT]
+    assert [s["model"] for s in sent] == ["Ornith-1.0-35B"]
+    assert their_model.chats == [] and net.local.chats == []
+
+
+async def test_any_local_stays_on_this_card_when_no_box_anywhere_runs_one(
+    mine, net, their_model, tiiny
+):
+    tiiny_not_here(net)
+    only_card(tiiny)
+    async with talk(mine) as c:
+        response = await within(c.post(CHAT, json=chat(model="any-local", stream=False),
+                                       headers=OWNER))  # fmt: skip
+    assert response.status_code == 200, response.text
+    assert len(net.local.chats) == 1
+    assert their_model.chats == [] and [r for r in tiiny.seen if r.url.path == CHAT] == []
+
+
 async def test_picking_a_model_on_the_other_boxs_tiiny_loads_it_there(mine, tiiny):
     async with talk(mine) as c:
         refused = await c.post("/v1/remotes/hai/load", json={"model": f"box/tiiny/{QWEN}"},

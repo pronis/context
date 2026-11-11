@@ -1244,6 +1244,14 @@ def create_app(
             # "Whichever local model is loaded": the box's when one runs there, since it is the
             # larger model; else on to this box's llama-server, which answers any name.
             target = await box_lane.running() if model == ANY_LOCAL else box_target(model)
+            # No box of this one runs a model: a box another of the owner's boxes holds does,
+            # before this box's card (D.120).
+            if target is None and model == ANY_LOCAL and isinstance(payload, dict) and (
+                other := await own_lane.running()
+            ):
+                return await own_lane.chat(
+                    name=other[0], model=other[1], payload=payload, path=path, who=who
+                )
             if target is not None and isinstance(payload, dict):
                 return await box_lane.chat(
                     name=target[0], model=target[1], payload=payload, path=path, who=who

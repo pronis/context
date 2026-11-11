@@ -333,6 +333,25 @@ class OwnLane:
         self._store = store
         self._tailnet = tailnet
         self._port = port
+        self._running: tuple[str, str] | None = None
+        self._running_at = float("-inf")
+
+    async def running(self) -> tuple[str, str] | None:
+        """(node, `box/<box>/<model>`) of a chat model loaded on a model box another of the
+        owner's boxes holds, else None: where `any-local` goes when no box of this one runs a
+        model. Kept for STATUS_TTL_S, so an agent's every step does not ask each door again."""
+        now = time.monotonic()
+        if now - self._running_at < STATUS_TTL_S:
+            return self._running
+        found = None
+        for entry in await self.models():
+            shared = entry["hai_shared"]
+            ident = entry["id"].removeprefix(f"{PREFIX}{shared['remote']}/")
+            if shared.get("loaded") and box_target(ident) is not None:
+                found = (shared["remote"], ident)
+                break
+        self._running, self._running_at = found, now
+        return found
 
     async def nodes(self) -> dict[str, str]:
         """name -> door URL of each online node the owner owns. The name is the node's first
