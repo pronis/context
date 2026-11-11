@@ -15,6 +15,7 @@ from dataclasses import replace
 import httpx
 import pytest
 
+from hai_context import boxes
 from hai_context.app import create_app
 from hai_context.auth import GATEWAY, SURFACE
 from hai_context.cloud import CloudConfig
@@ -321,6 +322,41 @@ async def test_any_local_stays_on_this_card_when_no_box_anywhere_runs_one(
     assert response.status_code == 200, response.text
     assert len(net.local.chats) == 1
     assert their_model.chats == [] and [r for r in tiiny.seen if r.url.path == CHAT] == []
+
+
+async def test_any_local_starts_the_other_boxs_idle_tiiny_rather_than_this_card(
+    mine, net, their_model, tiiny, monkeypatch
+):
+    monkeypatch.setattr(boxes, "LOAD_POLL_S", 0.0)
+    tiiny_not_here(net)
+    async with talk(mine) as c:
+        await within(c.get("/v1/models?shared=only", headers=OWNER))  # `hai` sees Ornith run
+    only_card(tiiny)
+    mine.state.own._running_at = float("-inf")  # past STATUS_TTL_S
+    async with talk(mine) as c:
+        response = await within(c.post(CHAT, json=chat(model="any-local", stream=False),
+                                       headers=OWNER))  # fmt: skip
+    assert response.status_code == 200, response.text
+    assert any(r.url.path.endswith("/Ornith-1.0-35B/launch") for r in tiiny.seen)
+    assert net.local.chats == [] and their_model.chats == []
+
+
+async def test_any_local_falls_back_to_this_card_when_the_other_boxs_idle_tiiny_is_busy(
+    mine, net, their_model, tiiny, monkeypatch
+):
+    monkeypatch.setattr(boxes, "LOAD_POLL_S", 0.0)
+    tiiny_not_here(net)
+    async with talk(mine) as c:
+        await within(c.get("/v1/models?shared=only", headers=OWNER))  # `hai` sees Ornith run
+    only_card(tiiny)
+    tiiny.busy = True
+    mine.state.own._running_at = float("-inf")  # past STATUS_TTL_S
+    async with talk(mine) as c:
+        response = await within(c.post(CHAT, json=chat(model="any-local", stream=False),
+                                       headers=OWNER))  # fmt: skip
+    assert response.status_code == 200, response.text
+    assert [r for r in tiiny.seen if r.url.path == CHAT], "the idle Tiiny was tried first"
+    assert len(net.local.chats) == 1 and their_model.chats == []
 
 
 async def test_picking_a_model_on_the_other_boxs_tiiny_loads_it_there(mine, tiiny):

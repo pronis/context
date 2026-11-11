@@ -334,6 +334,7 @@ class OwnLane:
         self._tailnet = tailnet
         self._port = port
         self._running: tuple[str, str] | None = None
+        self._idle: tuple[str, str] | None = None
         self._running_at = float("-inf")
 
     async def running(self) -> tuple[str, str] | None:
@@ -343,15 +344,25 @@ class OwnLane:
         now = time.monotonic()
         if now - self._running_at < STATUS_TTL_S:
             return self._running
-        found = None
+        found = idle = None
         for entry in await self.models():
             shared = entry["hai_shared"]
             ident = entry["id"].removeprefix(f"{PREFIX}{shared['remote']}/")
-            if shared.get("loaded") and box_target(ident) is not None:
+            if box_target(ident) is None:
+                continue
+            if shared.get("loaded") and found is None:
                 found = (shared["remote"], ident)
-                break
-        self._running, self._running_at = found, now
+            elif shared.get("last") and idle is None:
+                idle = (shared["remote"], ident)
+        self._running, self._idle, self._running_at = found, idle, now
         return found
+
+    async def idle(self) -> tuple[str, str] | None:
+        """(node, `box/<box>/<model>`) of the model an idle box on another of the owner's boxes
+        last ran, else None: where `any-local` goes when no box anywhere runs one. That box's
+        door starts it (`BoxLane.chat`). Read with `running`, under the same STATUS_TTL_S."""
+        await self.running()
+        return self._idle
 
     async def nodes(self) -> dict[str, str]:
         """name -> door URL of each online node the owner owns. The name is the node's first
@@ -391,6 +402,8 @@ class OwnLane:
                     "available": bool(box.get("available")),
                     "loaded": bool(box.get("loaded")),
                 }
+                if box.get("last") is True:
+                    info["last"] = True
                 if box.get("reason"):
                     info["reason"] = str(box["reason"])[:120]
             elif ident == LOCAL and isinstance(own, dict):
