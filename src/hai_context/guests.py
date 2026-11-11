@@ -79,6 +79,26 @@ DEFAULT_QUEUE_WAIT_S = 600
 QUEUED_EVERY_S = 5.0
 # Longer than any question a person types; past it a body is being smuggled in a query.
 MAX_QUERY_CHARS = 500
+# A link the owner mails a guest names one of these and outlives the release it was sent in:
+# each resolves to the installer the current manifest names (manifest, platform or None).
+STABLE_UPDATES = {
+    "OpenJarvis_latest_amd64.AppImage": ("latest.json", "linux-x86_64"),
+    "OpenJarvis_latest_x64-setup.exe": ("latest.json", "windows-x86_64"),
+    "HAI-OS_latest.apk": ("android.json", None),
+}
+
+
+def _current_installer(folder: Path, stable: str) -> str:
+    """The file name the manifest behind a stable name points at, or "" when it names none."""
+    manifest, platform = STABLE_UPDATES[stable]
+    try:
+        named = json.loads((folder / manifest).read_text())
+        url = named["platforms"][platform]["url"] if platform else named["url"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+    return url.rsplit("/", 1)[-1] if isinstance(url, str) else ""
+
+
 SEARCH_PAGES = 10
 # One JSON-RPC message to the pages tools; a search query or a page id, never a document.
 MAX_MCP_BYTES = 64 * 1024
@@ -742,7 +762,10 @@ def create_guest_app(
         """The guest app's updater: `latest.json` and the signed installer it names, read from
         the owner's updates folder. Only a file directly in that folder is served."""
         folder = Path(config.guest_updates).resolve() if config.guest_updates else None
-        path = folder / request.url.path.removeprefix("/updates/") if folder else None
+        name = request.url.path.removeprefix("/updates/")
+        if folder and name in STABLE_UPDATES:
+            name = _current_installer(folder, name)
+        path = folder / name if folder and name else None
         if path is None or path.resolve().parent != folder or not path.is_file():
             return _error(404, "no such update", "not_found")
         if path.name == "latest.json":
