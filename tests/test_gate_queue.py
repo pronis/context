@@ -193,3 +193,33 @@ async def test_a_background_request_waits_for_the_owner_on_this_card(owner_app, 
         held()
         assert (await within(later)).status_code == 200
     assert owner_app.state.gate._owners == 0 and not owner_app.state.gate._background
+
+
+async def test_an_owner_request_holds_this_card_before_its_own_work_ends(owner_app, model, sharing):
+    """Its token count waits for the model to wake, seconds live: a background request sent
+    meanwhile went first (2026-11-11). The same early hold a box gets (`proxy`)."""
+    gate = owner_app.state.gate
+    working = asyncio.Event()
+    clear = gate.clear
+
+    async def slow_work() -> None:
+        await working.wait()  # the owner's request, still before its own mark
+        await clear()
+
+    gate.clear = slow_work
+    owner = {"authorization": f"Bearer {TOKEN}"}
+    background = {**owner, "x-hai-priority": "background"}
+    async with talk(owner_app) as c:
+        first = asyncio.ensure_future(
+            c.post(CHAT, json=chat("owner", stream=False), headers=owner))  # fmt: skip
+        await asyncio.sleep(0.05)
+        later = asyncio.ensure_future(
+            c.post(CHAT, json=chat("job", stream=False), headers=background))  # fmt: skip
+        await asyncio.sleep(0.1)
+        assert model.chats == [], "the background request went before the owner's"
+        working.set()
+        assert (await within(first)).status_code == 200
+        assert (await within(later)).status_code == 200
+    sent = [json.loads(r.content)["messages"][-1]["content"] for r in model.chats]
+    assert sent == ["owner", "job"]
+    assert gate._owners == 0

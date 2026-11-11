@@ -1096,14 +1096,26 @@ def create_app(
     async def proxy(request: Request) -> StreamingResponse | JSONResponse:
         """`forward`, holding guests off a box from the moment an owner's request names its
         model: the work before the box lane (recording, rewrites) took over a second live, and
-        a guest asking meanwhile went first. The box lane holds its own mark to the stream's end."""
-        target = None
-        # A background request waits its own turn in the box lane; a mark here would hold it.
+        a guest asking meanwhile went first. The box lane holds its own mark to the stream's end.
+        A chat for this card is held the same way: its token count waits for the model to wake,
+        and a background request sent meanwhile went first (2026-11-11)."""
+        release = None
+        # A background request waits its own turn in the lane; a mark here would hold it.
         if principal(request.headers, config.tokens) is not None and not is_background(
             request.headers
         ):
-            target = box_target(request_model(await request.body()))
-        release = box_lane.gate(target[0]).owner_start(counted=False) if target else None
+            model = request_model(await request.body())
+            if (target := box_target(model)) is not None:
+                release = box_lane.gate(target[0]).owner_start(counted=False)
+            elif (
+                request.method == "POST"
+                and request.url.path.endswith("/chat/completions")
+                and ESCALATE_HEADER not in request.headers
+                and model != ANY_LOCAL  # resolved later, to a box or to this card
+                and shared_target(model) is None
+                and not cloud_config.passes_through(model)
+            ):
+                release = gate.owner_start(counted=False)
         try:
             return await forward(request)
         finally:
