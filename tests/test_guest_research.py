@@ -38,6 +38,9 @@ with open(record, "a") as out:
     out.write(json.dumps({"argv": sys.argv[3:], "proxy": os.environ.get("HAI_RESEARCH_PROXY"),
                           "headers": os.environ.get("HAI_RESEARCH_HEADERS"),
                           "searxng": os.environ.get("HAI_RESEARCH_SEARXNG_URL")}) + "\\n")
+if os.environ.get("HAI_RESEARCH_PROGRESS"):
+    print("progress: Searching the web: bees", file=sys.stderr, flush=True)
+    print("progress: Reading https://a.example/bees", file=sys.stderr, flush=True)
 if mode == "slow":
     time.sleep(30)
 if mode == "fail":
@@ -230,3 +233,26 @@ def test_the_default_command_is_the_checkouts_hai_research(monkeypatch, tmp_path
     assert guest_research.command(tmp_path / "hai-context") == [
         str(tmp_path / "hai-research" / ".venv" / "bin" / "hai-research")
     ]
+
+
+async def test_a_caller_with_a_progress_token_gets_each_step_then_the_result(
+    config, sharing, fake_cli
+):
+    """The phone app's Deep Research waited minutes with nothing shown (2026-11-11): a call
+    carrying `_meta.progressToken` is answered as a stream, a step per notification."""
+    async with talk(door(config, fake_cli())) as guest:
+        plain = await guest.post(MCP, headers=LOGIN, json=call(1, question="bees"))
+        asked = call(2, question="bees")
+        asked["params"]["_meta"] = {"progressToken": "t1"}
+        streamed = await guest.post(MCP, headers=LOGIN, json=asked)
+    assert plain.headers["content-type"].startswith("application/json")
+    assert streamed.headers["content-type"].startswith("text/event-stream")
+    events = [json.loads(line[len("data: "):]) for line in streamed.text.splitlines()
+              if line.startswith("data: ")]
+    assert [e["params"] for e in events[:-1]] == [
+        {"progressToken": "t1", "progress": 1, "message": "Searching the web: bees"},
+        {"progressToken": "t1", "progress": 2, "message": "Reading https://a.example/bees"},
+    ]
+    assert events[-1]["id"] == 2
+    assert events[-1]["result"] == plain.json()["result"]
+    assert not events[-1]["result"]["isError"]

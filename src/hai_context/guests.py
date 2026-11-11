@@ -1249,6 +1249,13 @@ def create_guest_app(
                 {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}}
             )
         if _calls(message, guest_research.TOOL["name"]):
+            meta = message["params"].get("_meta")
+            token = meta.get("progressToken") if isinstance(meta, dict) else None
+            if isinstance(token, (str, int)) and not isinstance(token, bool):
+                return StreamingResponse(
+                    research_steps(message, settings, login, token),
+                    media_type="text/event-stream", headers={"cache-control": "no-store"},
+                )
             return JSONResponse(await research(message, settings, login))
         field = opened[0] if opened else None
         if not opened:
@@ -1267,7 +1274,34 @@ def create_guest_app(
             reply["result"]["tools"] = lent + ([guest_research.TOOL] if settings.research else [])
         return JSONResponse(reply)
 
-    async def research(message: dict, settings: Sharing, login: str) -> dict:
+    async def research_steps(
+        message: dict, settings: Sharing, login: str, token: str | int
+    ) -> AsyncIterator[str]:
+        """MCP Streamable HTTP: each step of the run as a `notifications/progress` event,
+        then the result. A guest who leaves cancels this, and so the run."""
+        steps: asyncio.Queue[str] = asyncio.Queue()
+        run = asyncio.ensure_future(research(message, settings, login, steps.put))
+        try:
+            count = 0
+            while not run.done() or not steps.empty():
+                get = asyncio.ensure_future(steps.get())
+                await asyncio.wait({get, run}, return_when=asyncio.FIRST_COMPLETED)
+                if not get.done():
+                    get.cancel()
+                    continue
+                count += 1
+                note = {"jsonrpc": "2.0", "method": "notifications/progress", "params": {
+                    "progressToken": token, "progress": count, "message": get.result(),
+                }}
+                yield f"event: message\ndata: {json.dumps(note)}\n\n"
+            yield f"event: message\ndata: {json.dumps(run.result())}\n\n"
+        finally:
+            run.cancel()
+
+    async def research(
+        message: dict, settings: Sharing, login: str,
+        on_progress: guest_research.Progress | None = None,
+    ) -> dict:
         args = message["params"].get("arguments") or {}
         if not settings.research:
             text, is_error = "the owner does not lend his research right now", True
@@ -1275,7 +1309,7 @@ def create_guest_app(
             text, is_error = "arguments must be an object", True
         else:
             try:
-                text, is_error = await lent_research.run(args, login)
+                text, is_error = await lent_research.run(args, login, on_progress)
             except ValueError as failure:
                 text, is_error = str(failure), True
         result = {"content": [{"type": "text", "text": text}], "isError": is_error}

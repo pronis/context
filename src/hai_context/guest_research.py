@@ -21,6 +21,7 @@ import logging
 import os
 import secrets
 import shlex
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -64,6 +65,12 @@ TOOL = {
         "required": ["question"],
     },
 }
+
+#: hai-research prints each step on stderr behind this prefix when `PROGRESS_ENV` is set
+#: (`synth.progress`); the run's caller sees them as MCP progress notifications.
+PROGRESS_ENV = "HAI_RESEARCH_PROGRESS"
+PROGRESS_PREFIX = "progress: "
+Progress = Callable[[str], Awaitable[None]]
 
 BUSY = "Another research is running for someone right now; try again in a few minutes."
 
@@ -168,16 +175,20 @@ class Researcher:
         self._lock = asyncio.Lock()
         self.key = secrets.token_urlsafe(24)
 
-    async def run(self, args: dict[str, Any], login: str) -> tuple[str, bool]:
-        """`(text, is_error)` for the MCP result."""
+    async def run(
+        self, args: dict[str, Any], login: str, on_progress: Progress | None = None
+    ) -> tuple[str, bool]:
+        """`(text, is_error)` for the MCP result; ``on_progress`` gets each step as it happens."""
         question, depth = arguments(args)
         if self._lock.locked():
             return BUSY, True
+        env = child_env(self._door_url, self._login_header, login, self._searxng, self.key)
+        if on_progress is not None:
+            env[PROGRESS_ENV] = "1"
         async with self._lock:
             return await self._invoke(
-                argv(question, depth, self._base, self._sources),
-                child_env(self._door_url, self._login_header, login, self._searxng, self.key),
-                TIMEOUT_S[depth],
+                argv(question, depth, self._base, self._sources), env, TIMEOUT_S[depth],
+                on_progress,
             )
 
     async def search(self, query: str) -> dict[str, Any]:
@@ -217,7 +228,8 @@ class Researcher:
         }
 
     async def _invoke(
-        self, cmd: list[str], env: dict[str, str], timeout: float
+        self, cmd: list[str], env: dict[str, str], timeout: float,
+        on_progress: Progress | None = None,
     ) -> tuple[str, bool]:
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -226,8 +238,24 @@ class Researcher:
         except OSError as exc:
             logger.warning("lent research could not start %s: %s", cmd[0], exc)
             return "The owner's research tool is not installed right now.", True
+
+        async def errors() -> bytes:
+            kept = []
+            async for raw in proc.stderr:
+                line = raw.decode(errors="replace").rstrip()
+                if on_progress is not None and line.startswith(PROGRESS_PREFIX):
+                    await on_progress(line.removeprefix(PROGRESS_PREFIX))
+                else:
+                    kept.append(raw)
+            return b"".join(kept)
+
+        async def finish() -> tuple[bytes, bytes]:
+            out, err = await asyncio.gather(proc.stdout.read(), errors())
+            await proc.wait()
+            return out, err
+
         try:
-            out, err = await asyncio.wait_for(proc.communicate(), timeout)
+            out, err = await asyncio.wait_for(finish(), timeout)
         except TimeoutError:
             await _stop(proc)
             return f"The research ran past {timeout / 60:.0f} minutes and was stopped.", True
