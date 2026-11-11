@@ -109,3 +109,40 @@ async def test_the_owner_and_the_phone_app_read_android_json(config, sharing_fil
     opened = "access-control-allow-origin"
     assert owner.headers[opened] == guest.headers[opened] == "http://tauri.localhost"
     assert site.status_code == 200 and "access-control-allow-origin" not in site.headers
+
+
+@pytest.mark.parametrize(
+    ("stable", "served"),
+    [("OpenJarvis_latest_amd64.AppImage", b"ELF linux 1.0.7"),
+     ("OpenJarvis_latest_x64-setup.exe", b"MZ windows 1.0.7"),
+     ("HAI-OS_latest.apk", b"PK android 1.0.7")],
+)  # fmt: skip
+async def test_a_stable_name_serves_what_the_manifest_names(door, folder, stable, served):
+    # A link mailed to a guest outlives the release it was written in.
+    files = {"linux-x86_64": "OpenJarvis_1.0.7_amd64.AppImage",
+             "windows-x86_64": "OpenJarvis_1.0.7_x64-setup.exe"}  # fmt: skip
+    url = "https://door.example:18710/updates/"
+    platforms = {key: {"signature": "s", "url": url + name} for key, name in files.items()}
+    (folder / "latest.json").write_text(json.dumps({"version": "1.0.7", "platforms": platforms}))
+    android = {"version": "1.0.7", "url": url + "HAI-OS_1.0.7.apk"}
+    (folder / "android.json").write_text(json.dumps(android))
+    (folder / files["linux-x86_64"]).write_bytes(b"ELF linux 1.0.7")
+    (folder / files["windows-x86_64"]).write_bytes(b"MZ windows 1.0.7")
+    (folder / "HAI-OS_1.0.7.apk").write_bytes(b"PK android 1.0.7")
+    async with talk(door) as guest:
+        answer = await guest.get(f"/updates/{stable}", headers=LOGIN)
+
+    assert answer.status_code == 200
+    assert answer.content == served
+
+
+async def test_a_stable_name_whose_manifest_names_nothing_inside_the_folder_is_404(door, folder):
+    escape = {"linux-x86_64": {"signature": "s", "url": "https://x/updates/../secret.txt"}}
+    (folder / "latest.json").write_text(json.dumps({"version": "9", "platforms": escape}))
+    async with talk(door) as guest:
+        no_windows = await guest.get("/updates/OpenJarvis_latest_x64-setup.exe", headers=LOGIN)
+        escaped = await guest.get("/updates/OpenJarvis_latest_amd64.AppImage", headers=LOGIN)
+        no_android = await guest.get("/updates/HAI-OS_latest.apk", headers=LOGIN)
+
+    assert (no_windows.status_code, escaped.status_code, no_android.status_code) == (404, 404, 404)
+    assert b"outside the folder" not in escaped.content
