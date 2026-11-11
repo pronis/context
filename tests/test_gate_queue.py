@@ -181,3 +181,15 @@ async def test_the_cockpit_reads_the_queue_and_nobody_else_does(config, model, s
     assert seen.json() == {"card": {"owner_requests": 1, "running": None,
                                     "waiting": ["ana@example"]}, "boxes": {}}  # fmt: skip
     assert (gateway.status_code, stranger.status_code) == (403, 401)
+
+
+async def test_a_background_request_waits_for_the_owner_on_this_card(owner_app, sharing):
+    held = owner_app.state.gate.owner_start()
+    background = {"authorization": f"Bearer {TOKEN}", "x-hai-priority": "background"}
+    async with talk(owner_app) as c:
+        later = asyncio.ensure_future(c.post(CHAT, json=chat(stream=False), headers=background))
+        await asyncio.sleep(0.2)
+        assert not later.done()
+        held()
+        assert (await within(later)).status_code == 200
+    assert owner_app.state.gate._owners == 0 and not owner_app.state.gate._background

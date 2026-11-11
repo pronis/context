@@ -33,7 +33,15 @@ from starlette.types import Receive, Scope, Send
 from hai_context import guest_engines, guest_pages, guest_research
 from hai_context.cloud import usage_of, usage_of_answer
 from hai_context.config import Config, reviews_path
-from hai_context.gate import PRIORITY_STRICT, PRIORITY_TURNS, Gate, Ticket
+from hai_context.gate import (
+    PRIORITY_STRICT,
+    PRIORITY_TURNS,
+    YIELD_EVERYONE,
+    YIELD_NOBODY,
+    YIELD_OWNER,
+    Gate,
+    Ticket,
+)
 from hai_context.memory.memoryfield import MemoryField, field_from_env
 from hai_context.reviews import Reviews, valid
 
@@ -148,6 +156,8 @@ class Sharing:
     priority: str = PRIORITY_STRICT
     guest_turn_after: int = DEFAULT_GUEST_TURN_AFTER
     queue_wait_s: int = DEFAULT_QUEUE_WAIT_S
+    # Behind whom the owner's background jobs wait for the model (`gate.py`).
+    background_yield: str = YIELD_EVERYONE
 
 
 def gpu_users(proc: str | Path = "/proc", ignore: tuple[str, ...] = ()) -> list[str]:
@@ -243,6 +253,8 @@ def read_sharing(path: Path | None = None) -> Sharing:
         priority=PRIORITY_TURNS if raw.get("priority") == PRIORITY_TURNS else PRIORITY_STRICT,
         guest_turn_after=_positive(raw.get("guest_turn_after")) or DEFAULT_GUEST_TURN_AFTER,
         queue_wait_s=_positive(raw.get("queue_wait_s")) or DEFAULT_QUEUE_WAIT_S,
+        background_yield=raw["background_yield"]
+        if raw.get("background_yield") in (YIELD_OWNER, YIELD_NOBODY) else YIELD_EVERYONE,
     )
 
 

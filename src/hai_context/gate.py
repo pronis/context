@@ -7,6 +7,12 @@ guest request is sent: one guest at a time, logins taking turns, and behind the 
 `sharing.json` `priority` says: `strict`, never while an owner request is in flight, or
 `turns`, also after `guest_turn_after` owner requests started while a guest waited.
 
+A background request (`x-hai-priority: background`, sent by the owner's scheduled jobs) is
+held here before it is sent, one at a time, behind whom `sharing.json` `background_yield`
+says: `everyone` (no owner request in flight, no guest running or waiting), `owner` (no owner
+request in flight; guests wait behind it as behind one), or `nobody` (an owner request). A
+running one is never cut, so an owner request arriving meanwhile waits behind one at most.
+
 A lease (`lease`) takes the whole card for work that needs the model unloaded: it waits for
 every request in flight to end, holds back new ones (`clear` for the owner's, the queue for
 guests') while it is held, and lets them go on release.
@@ -23,6 +29,16 @@ from dataclasses import dataclass, field
 PRIORITY_STRICT = "strict"
 PRIORITY_TURNS = "turns"
 OWNER = "owner"
+PRIORITY_HEADER = "x-hai-priority"
+BACKGROUND = "background"
+YIELD_EVERYONE = "everyone"
+YIELD_OWNER = "owner"
+YIELD_NOBODY = "nobody"
+
+
+def is_background(headers) -> bool:
+    """Whether a request's headers ask for it to wait as a background job."""
+    return headers.get(PRIORITY_HEADER, "").strip().lower() == BACKGROUND
 
 
 def _guests():
@@ -52,6 +68,7 @@ class Gate:
 
     def __init__(self, poll_s: float | None = None) -> None:
         self._owners = 0
+        self._background = False  # a background request in flight
         self._running: Ticket | None = None
         self._queue: list[Ticket] = []
         self._seq = itertools.count()
@@ -154,6 +171,38 @@ class Gate:
                 if waiter in self._waiters:
                     self._waiters.remove(waiter)
 
+    async def background_start(self) -> Callable[[], None]:
+        """Wait for a background request's turn, then mark it in flight; the release is
+        idempotent. Under `nobody` it is an owner request."""
+        level = _guests().read_sharing().background_yield
+        if level == YIELD_NOBODY:
+            await self.clear()
+            return self.owner_start()
+        if level == YIELD_OWNER:
+            # The owner mark it takes keeps the next background request out too.
+            await self._until(lambda: not self._leased and not self._owners)
+        else:
+            await self._until(
+                lambda: not self._leased and not self._owners and not self._background
+                and self._running is None and not self._queue
+            )  # fmt: skip
+        self._background = True
+        release_owner = self.owner_start(counted=False) if level == YIELD_OWNER else None
+        released = False
+
+        def release() -> None:
+            nonlocal released
+            if released:
+                return
+            released = True
+            self._background = False
+            if release_owner is not None:
+                release_owner()  # pumps
+            else:
+                self._pump()
+
+        return release
+
     async def clear(self) -> None:
         """Owner requests call this before `owner_start`: wait while a lease holds the card."""
         await self._until(lambda: not self._leased)
@@ -165,7 +214,9 @@ class Gate:
         await self._until(lambda: not self._leased)
         self._leased = True
         try:
-            await self._until(lambda: not self._owners and self._running is None)
+            await self._until(
+                lambda: not self._owners and self._running is None and not self._background
+            )
             yield
         finally:
             self._leased = False

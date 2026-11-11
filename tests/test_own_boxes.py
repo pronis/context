@@ -439,3 +439,19 @@ async def test_a_website_or_a_node_not_his_is_never_let_read_the_door(their_door
         mine = await within(c.get("/v1/models", headers={**OWNER_LOGIN, "origin": origin}))
     assert "access-control-allow-origin" not in preflight.headers
     assert mine.status_code == 200 and "access-control-allow-origin" not in mine.headers
+
+
+async def test_a_background_any_local_waits_at_the_other_boxs_gate(
+    mine, net, theirs, tiiny, sharing_file
+):
+    """The mark crosses the owner door: the box that serves holds it behind its owner's work."""
+    tiiny_not_here(net)
+    held = theirs.state.boxes.gate("tiiny").owner_start()
+    background = {**OWNER, "x-hai-priority": "background"}
+    async with talk(mine) as c:
+        later = asyncio.ensure_future(c.post(
+            CHAT, json=chat(model="any-local", stream=False), headers=background))  # fmt: skip
+        await asyncio.sleep(0.2)
+        assert not later.done()
+        held()
+        assert (await within(later)).status_code == 200

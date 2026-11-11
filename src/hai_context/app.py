@@ -58,6 +58,7 @@ from hai_context.egress import (
     settle_egress,
 )
 from hai_context.events import EventHub
+from hai_context.gate import is_background
 from hai_context.gpu_speech import GpuSpeech
 from hai_context.guests import USAGE_ZERO, Gate, GuestUsage, ReleasingStream, read_sharing
 from hai_context.identity import AUDIENCE_HEADER, KIND_HEADER, inject_identity, resolve_audience
@@ -1097,7 +1098,10 @@ def create_app(
         model: the work before the box lane (recording, rewrites) took over a second live, and
         a guest asking meanwhile went first. The box lane holds its own mark to the stream's end."""
         target = None
-        if principal(request.headers, config.tokens) is not None:
+        # A background request waits its own turn in the box lane; a mark here would hold it.
+        if principal(request.headers, config.tokens) is not None and not is_background(
+            request.headers
+        ):
             target = box_target(request_model(await request.body()))
         release = box_lane.gate(target[0]).owner_start(counted=False) if target else None
         try:
@@ -1124,6 +1128,7 @@ def create_app(
             return _error(401, "local token missing or wrong", "invalid_api_key")
 
         messages = chat_messages(request, body)
+        background = is_background(request.headers)
         key = None
         tracked_tokens = None
         model = None
@@ -1227,7 +1232,8 @@ def create_app(
                 # One of the owner's own boxes (own.py): local, so no fence and no ledger row.
                 if target[0] in await own_lane.nodes():
                     return await own_lane.chat(
-                        name=target[0], model=target[1], payload=payload, path=path, who=who
+                        name=target[0], model=target[1], payload=payload, path=path, who=who,
+                        background=background,
                     )
                 return await remote_lane.chat(
                     name=target[0],
@@ -1250,7 +1256,8 @@ def create_app(
                 other := await own_lane.running()
             ):
                 answer = await own_lane.chat(
-                    name=other[0], model=other[1], payload=payload, path=path, who=who
+                    name=other[0], model=other[1], payload=payload, path=path, who=who,
+                    background=background,
                 )
                 if answer.status_code not in (404, 502, 503):
                     return answer
@@ -1260,13 +1267,15 @@ def create_app(
                 target = await box_lane.idle()
                 if target is None and (other := await own_lane.idle()):
                     answer = await own_lane.chat(
-                        name=other[0], model=other[1], payload=payload, path=path, who=who
+                        name=other[0], model=other[1], payload=payload, path=path, who=who,
+                        background=background,
                     )
                     if answer.status_code not in (404, 502, 503):
                         return answer
             if target is not None and isinstance(payload, dict):
                 return await box_lane.chat(
-                    name=target[0], model=target[1], payload=payload, path=path, who=who
+                    name=target[0], model=target[1], payload=payload, path=path, who=who,
+                    background=background,
                 )
             # Only here, on the way to this box's own llama-server: the switch is for its
             # model, and the lanes above never reach it.
@@ -1349,8 +1358,11 @@ def create_app(
 
         # Held from the send to the end of the stream, so a guest never reaches the model
         # while the owner is using it. Every exit but the stream hands the mark back here.
-        await gate.clear()  # a transcription holds the card
-        release_owner = gate.owner_start()
+        if background:
+            release_owner = await gate.background_start()
+        else:
+            await gate.clear()  # a transcription holds the card
+            release_owner = gate.owner_start()
         handed_off = False
         try:
             upstream_request = client.build_request(

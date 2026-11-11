@@ -419,14 +419,16 @@ class BoxLane:
         return _error(response.status_code, f"{box.name}: {message}", "box_error")
 
     async def chat(self, *, name: str, model: str, payload: dict, path: str, who: str,
-                   shown: str | None = None):  # fmt: skip
+                   shown: str | None = None, background: bool = False):  # fmt: skip
         """Forward a chat to `model` on box `name`; `shown`, when given, is the `model` the
         answer reports (the door's display id for it). A box running no chat model starts
         `model` first, as a guest's turn does (`wake`): after a power-on the Tiiny runs none,
         and the owner's request answered "not loaded" while a guest's started it (2026-11-11).
-        A model another chat runs is never stopped for it."""
+        A model another chat runs is never stopped for it. A `background` request waits its
+        turn at the box's gate (`Gate.background_start`)."""
         send = functools.partial(self._chat_once, name=name, model=model, payload=payload,
-                                 path=path, who=who, shown=shown)  # fmt: skip
+                                 path=path, who=who, shown=shown,
+                                 background=background)  # fmt: skip
         answer = await send()
         if answer.status_code != 404 or b"not loaded" not in answer.body:
             return answer
@@ -440,13 +442,14 @@ class BoxLane:
         return await send() if started.status_code == 200 else started
 
     async def _chat_once(self, *, name: str, model: str, payload: dict, path: str, who: str,
-                         shown: str | None):  # fmt: skip
+                         shown: str | None, background: bool):  # fmt: skip
         box = read_boxes().get(name)
         if box is None:
             return _error(404, f"no box named {name!r} in boxes.json", "box_unknown")
         if not box_key(name):
             return _error(503, f"{name} has no key yet; paste it in Setup", "box_key")
-        release_owner = self.gate(name).owner_start()
+        gate = self.gate(name)
+        release_owner = await gate.background_start() if background else gate.owner_start()
         try:
             payload = await self.one_image_each(box, model, payload)
         except ImageError as exc:

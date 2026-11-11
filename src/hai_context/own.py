@@ -23,6 +23,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response
 
 from hai_context.boxes import box_target, guest_name, read_boxes
+from hai_context.gate import BACKGROUND, PRIORITY_HEADER, is_background
 from hai_context.guests import (
     ReleasingStream,
     _asleep,
@@ -243,11 +244,13 @@ class OwnerDoor:
         if isinstance(body, Response):
             return body
         who = f"tailnet:{login}"
+        background = is_background(request.headers)  # the owner's own jobs, from his other box
         if (target := box_target(body.get("model"))) is not None:
             if self._boxes is None:
                 return _error(404, "no box is plugged in here", "box_unknown")
             return await self._boxes.chat(name=target[0], model=target[1], payload=body,
-                                          path=CHAT, who=who)  # fmt: skip
+                                          path=CHAT, who=who,
+                                          background=background)  # fmt: skip
         # The phone's `local` goes to a box's running chat model first (the one resolver
         # `any-local` uses), and to this card when none runs. Only this door: the engine's own
         # `local` on :18701 stays on the card.
@@ -255,11 +258,14 @@ class OwnerDoor:
             on_box := await self._boxes.running()
         ):
             return await self._boxes.chat(name=on_box[0], model=on_box[1], payload=body,
-                                          path=CHAT, who=who,
-                                          shown=guest_name(on_box[1]))  # fmt: skip
+                                          path=CHAT, who=who, shown=guest_name(on_box[1]),
+                                          background=background)  # fmt: skip
         # This card's model, held as any owner request holds it: guests wait.
-        await self._gate.clear()  # a transcription holds the card
-        release_owner = self._gate.owner_start()
+        if background:
+            release_owner = await self._gate.background_start()
+        else:
+            await self._gate.clear()  # a transcription holds the card
+            release_owner = self._gate.owner_start()
         handed_off = False
         try:
             upstream = self._client.build_request(
@@ -418,7 +424,8 @@ class OwnLane:
                         "hai_shared": {"remote": name, "own": True, **info}})  # fmt: skip
         return out
 
-    async def chat(self, *, name: str, model: str, payload: dict, path: str, who: str):
+    async def chat(self, *, name: str, model: str, payload: dict, path: str, who: str,
+                   background: bool = False):  # fmt: skip
         url = (await self.nodes()).get(name)
         if url is None:
             return _error(404, f"{name} is not one of your boxes online", "remote_unknown")
@@ -429,7 +436,9 @@ class OwnLane:
         )  # fmt: skip
         # No Authorization of any kind: the door knows the owner by the login Tailscale adds.
         request = self._client.build_request(
-            "POST", url + CHAT, content=wire, headers={"content-type": "application/json"},
+            "POST", url + CHAT, content=wire,
+            headers={"content-type": "application/json",
+                     **({PRIORITY_HEADER: BACKGROUND} if background else {})},
             timeout=CALL_TIMEOUT,
         )  # fmt: skip
         try:

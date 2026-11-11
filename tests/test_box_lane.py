@@ -802,3 +802,31 @@ async def test_a_photo_the_box_cannot_read_ends_the_request_and_frees_the_box(
     assert response.status_code == 503 and response.json()["error"]["code"] == "box_busy"
     assert len(chats_sent(tiiny)) == 1
     assert owner.state.boxes.gate("tiiny")._owners == 0
+
+
+BACKGROUND = {**OWNER, "x-hai-priority": "background"}
+
+
+async def test_a_background_request_on_the_box_answers_with_nothing_ahead(owner, tiiny, box_on):
+    """The proxy's early owner mark is not taken for it: it would wait behind itself."""
+    tiiny.run(QWEN)
+    async with talk(owner) as c:
+        response = await within(c.post(CHAT, json=box_chat(), headers=BACKGROUND))
+    assert response.status_code == 200
+    assert owner.state.boxes.gate("tiiny")._owners == 0
+
+
+async def test_a_background_request_waits_for_the_owners_request_on_the_box(
+    owner, tiiny, box_on
+):
+    tiiny.run(QWEN)
+    async with talk(owner) as c:
+        first = asyncio.ensure_future(c.post(CHAT, json=box_chat("slow"), headers=OWNER))
+        await asyncio.sleep(0.05)
+        later = asyncio.ensure_future(c.post(CHAT, json=box_chat(), headers=BACKGROUND))
+        await asyncio.sleep(0.1)
+        assert not later.done()
+        assert len([r for r in tiiny.seen if r.url.path.endswith("/chat/completions")]) == 1
+        tiiny.go.set()
+        assert (await within(first)).status_code == 200
+        assert (await within(later)).status_code == 200
