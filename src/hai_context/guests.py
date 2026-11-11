@@ -103,7 +103,8 @@ SEARCH_PAGES = 10
 # One JSON-RPC message to the pages tools; a search query or a page id, never a document.
 MAX_MCP_BYTES = 64 * 1024
 # Guest routes the owner's own phone engine needs too; `OwnerDoor` has none of them.
-OWNER_LENT = frozenset({("POST", "/mcp"), ("GET", "/v1/search"), ("POST", "/v1/audio/speech")})
+OWNER_LENT = frozenset({("POST", "/mcp"), ("GET", "/v1/search"), ("POST", "/v1/audio/speech"),
+                         ("POST", "/v1/images/generations")})
 _LANGUAGE = re.compile(r"all|auto|[a-z]{2,3}(-[a-z]{2,4})?", re.IGNORECASE)
 
 # Everything else a llama-server body can carry (id_slot, lora, cache_prompt, grammar,
@@ -175,6 +176,8 @@ class Sharing:
     # The owner lends transcription (`POST /v1/audio/transcriptions`), by the GPU worker or a
     # lent box, whatever else is lent.
     speech: bool = True
+    # Image generation (`POST /v1/images/generations`) on `image_box`; off unless he asks.
+    images: bool = False
     # When a guest goes while the owner works (`gate.py`): `strict`, or `turns`.
     priority: str = PRIORITY_STRICT
     guest_turn_after: int = DEFAULT_GUEST_TURN_AFTER
@@ -268,6 +271,7 @@ def read_sharing(path: Path | None = None) -> Sharing:
         pages=guest_pages.categories_of(raw.get("pages")),
         research=raw.get("research") is not False,
         speech=raw.get("speech") is not False,
+        images=raw.get("images") is True,
         gpu_yield=raw.get("gpu_yield") is not False,
         gpu_unload=raw.get("gpu_unload") is not False,
         gpu_ignore=tuple(
@@ -758,6 +762,18 @@ def create_guest_app(
         return await boxes.transcribe(request, name=config.speech_box if lent_box else None,
                                       model=config.transcribe_model, gpu=gpu)  # fmt: skip
 
+    async def images(request: Request, settings: Sharing, login: str, *,
+                     is_owner: bool = False) -> Response:
+        """The owner's Tiiny draws for a guest he lends images and that box to; never any cloud
+        model. The box's gate is held for the whole image (`BoxLane.image`)."""
+        if boxes is None or not settings.images or config.image_box not in settings.boxes:
+            return _error(403, "the owner does not lend images", "images_not_shared")
+        if settings.guests[login] - usage.spent_today(login) <= 0:
+            return _error(429, "daily token cap reached", "daily_cap")
+        return await boxes.image(request, name=config.image_box, model=config.image_model,
+                                 guest=None if is_owner else login,
+                                 wait_s=settings.queue_wait_s)  # fmt: skip
+
     def update_file(request: Request, login: str) -> Response:
         """The guest app's updater: `latest.json` and the signed installer it names, read from
         the owner's updates folder. Only a file directly in that folder is served."""
@@ -801,12 +817,15 @@ def create_guest_app(
         `OwnerDoor` answers everything else; None hands the request to it."""
         if (request.method, request.url.path) not in OWNER_LENT:
             return None
-        own = replace(read_sharing(), research=True, speech=True, boxes=(config.speech_box,),
+        own = replace(read_sharing(), research=True, speech=True, images=True,
+                      boxes=(config.speech_box, config.image_box),
                       guests={login: sys.maxsize}, daily_searches=sys.maxsize)  # fmt: skip
         if request.url.path == "/mcp":
             return await pages(request, own, login)
         if request.url.path == "/v1/search":
             return await search(request, own, login)
+        if request.url.path == "/v1/images/generations":
+            return await images(request, own, login, is_owner=True)
         return await speech(request, own, login)
 
     async def agent_call(request: Request, path: str) -> Response:
@@ -927,6 +946,7 @@ def create_guest_app(
         if not update and route not in (
             ("GET", "/v1/models"), ("POST", "/v1/chat/completions"), ("GET", "/v1/search"),
             ("POST", "/mcp"), ("POST", "/v1/audio/speech"), ("POST", "/v1/audio/transcriptions"),
+            ("POST", "/v1/images/generations"),
         ):
             return _error(404, "not found", "not_found")
         settings, refusal = refused(login)
@@ -940,6 +960,8 @@ def create_guest_app(
             return await pages(request, settings, login)
         if request.url.path.startswith("/v1/audio/"):
             return await speech(request, settings, login)
+        if request.url.path == "/v1/images/generations":
+            return await images(request, settings, login)
         # A box the owner lends answers for itself; one unplugged or locked lends nothing.
         offers = await boxes.offered(settings.boxes) if boxes is not None and settings.boxes \
             else {}  # fmt: skip

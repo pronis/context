@@ -95,6 +95,9 @@ class Config:
     speech_box: str = "tiiny"
     speech_model: str = "hexgrad/Kokoro-82M"
     speech_voice: str = "ff_siwis"
+    # Images (`POST /v1/images/generations`) are made on this box only, never in the cloud.
+    image_box: str = "tiiny"
+    image_model: str = "Tongyi-MAI/Z-Image-Turbo"
     transcribe_model: str = "Qwen/Qwen3-ASR-1.7B"
     # Where a clip is transcribed: `gpu` (the hai-whisper worker on this card, `gpu_speech.py`),
     # or anything else for `speech_box` alone. `speech_box` is also the fallback when `gpu`
@@ -180,6 +183,8 @@ class Config:
             speech_box=env.get("HAI_SPEECH_BOX", "tiiny"),
             speech_model=env.get("HAI_SPEECH_MODEL", "hexgrad/Kokoro-82M"),
             speech_voice=env.get("HAI_SPEECH_VOICE", "ff_siwis"),
+            image_box=env.get("HAI_IMAGE_BOX", "tiiny"),
+            image_model=env.get("HAI_IMAGE_MODEL", "Tongyi-MAI/Z-Image-Turbo"),
             transcribe_model=env.get("HAI_TRANSCRIBE_MODEL", "Qwen/Qwen3-ASR-1.7B"),
             transcribe_box=env.get("HAI_TRANSCRIBE_BOX", "gpu"),
             speech_gpu_url=env.get("HAI_SPEECH_GPU_URL", "http://127.0.0.1:18714").rstrip("/"),

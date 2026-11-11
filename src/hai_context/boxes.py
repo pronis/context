@@ -80,6 +80,15 @@ CHAT_TYPES = frozenset({"main", "chat", "llm", "text"})
 SPEECH_PATH = "/v1/audio/speech"
 SYNTHESIZE_PATH = "/v1/synthesize"
 TRANSCRIBE_PATH = "/v1/audio/transcriptions"
+# tiiny: Z-Image-Turbo answers raw PNG bytes. Width and height are multiples of 16 and
+# ceil_to_32(w/16 * h/16) <= 9216 (seen 2026-11-11); 512x512 takes ~9 s, 1024x1024 ~52 s.
+IMAGE_PATH = "/v1/image/generate"
+IMAGE_TIMEOUT = httpx.Timeout(180.0, connect=5.0)
+MAX_IMAGE_BODY = 16 * 1024
+MAX_IMAGE_PROMPT = 2000
+MAX_IMAGE_CELLS = 9216
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_SIZE = re.compile(r"(\d{1,5})x(\d{1,5})")
 SPEECH_TIMEOUT = httpx.Timeout(120.0, connect=5.0)
 MAX_SPEECH_CHARS = 4000
 MAX_AUDIO_BYTES = 25 * 1024 * 1024  # OpenAI's own limit for a transcription upload
@@ -823,6 +832,65 @@ class BoxLane:
         # shortcut: wav even when mp3 is asked; transcode once a client cannot play wav.
         return Response(audio, status_code=200, media_type="audio/wav")
 
+    async def image(self, request: Request, *, name: str, model: str, guest: str | None = None,
+                    wait_s: float | None = None) -> Response:
+        """`POST /v1/images/generations` from the box, OpenAI-shaped: one PNG, base64 in
+        `data[0].b64_json`. The owner's model, never a cloud one. The box runs one request at a
+        time and an image blocks every chat for seconds, so unlike speech this holds the box's
+        gate: as the owner (`guest` None) or as that guest's turn, waiting at most `wait_s`.
+        shortcut: not counted in `guest_usage`; a per-guest image count joins it if leaned on."""
+        if int(request.headers.get("content-length") or 0) > MAX_IMAGE_BODY:
+            return _error(413, f"the request is over {MAX_IMAGE_BODY} bytes", "too_large")
+        raw = await request.body()
+        if len(raw) > MAX_IMAGE_BODY:
+            return _error(413, f"the request is over {MAX_IMAGE_BODY} bytes", "too_large")
+        try:
+            asked = json.loads(raw)
+            prompt = asked["prompt"]
+            size = asked.get("size") or "512x512"
+            n, fmt = asked.get("n", 1), asked.get("response_format") or "b64_json"
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return _error(400, "expected a JSON body with the text as `prompt`", "invalid_request")
+        if not isinstance(prompt, str) or not prompt.strip():
+            return _error(400, "`prompt` is empty", "invalid_request")
+        if len(prompt) > MAX_IMAGE_PROMPT:
+            return _error(413, f"`prompt` is over {MAX_IMAGE_PROMPT} characters", "too_large")
+        if n != 1 or isinstance(n, bool):
+            return _error(400, "only n=1 is made", "invalid_request")
+        if fmt != "b64_json":
+            return _error(400, "response_format must be b64_json", "invalid_request")
+        match = _SIZE.fullmatch(size) if isinstance(size, str) else None
+        w, h = (int(g) for g in match.groups()) if match else (0, 0)
+        cells = (w // 16) * (h // 16)
+        padded = -(-cells // 32) * 32
+        if not (w and h and w % 16 == 0 and h % 16 == 0 and padded <= MAX_IMAGE_CELLS):
+            return _error(400, "size is WxH, both multiples of 16, at most 1536x1536 in area",
+                          "invalid_request")  # fmt: skip
+        body = {"model": model, "prompt": prompt, "negative_prompt": "", "width": w,
+                "height": h, "steps": 9, "cfg_scale": 0.7,
+                "seed": str(int.from_bytes(os.urandom(2), "big"))}  # fmt: skip
+        gate = self.gate(name)
+        if guest is None:
+            release = gate.owner_start()
+        else:
+            try:
+                held = await gate.admit_guest(guest, wait_s)
+            except TimeoutError:
+                return _error(503, "the box is busy; retry shortly", "queue_timeout")
+            release = functools.partial(gate.release_guest, held)
+        try:
+            answer = await self._voice(name, model, lambda box: self._client.post(
+                box.url + IMAGE_PATH, json=body, headers=self.headers(box),
+                timeout=IMAGE_TIMEOUT, auth=None))  # fmt: skip
+        finally:
+            release()
+        if answer.status_code != 200:
+            return answer
+        if not answer.body.startswith(PNG_MAGIC):
+            return _error(502, f"{name} answered with no image", "box_error")
+        return JSONResponse({"created": int(time.time()),
+                             "data": [{"b64_json": base64.b64encode(answer.body).decode()}]})
+
     async def transcribe(self, request: Request, *, name: str | None, model: str,
                          gpu: bool = False) -> Response:
         """`POST /v1/audio/transcriptions`: the caller's clip heard by this machine's GPU when
@@ -896,7 +964,8 @@ class BoxLane:
     async def _voice(self, name: str, model: str, send: Callable) -> Response:
         """One speech call to the box, starting its model first when the box says it is not
         running. Not behind the box's gate: a clip takes a second or two, and the box queues
-        a request beside a running chat instead of refusing it (seen 2026-11-08)."""
+        a request beside a running chat instead of refusing it (seen 2026-11-08); `image`, which
+        takes ten seconds and more, holds the gate itself around this."""
         box = read_boxes().get(name)
         if box is None:
             return _error(404, f"no box named {name!r} in boxes.json", "box_unknown")
