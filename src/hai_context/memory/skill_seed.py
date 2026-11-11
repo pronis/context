@@ -6,10 +6,11 @@ a name, a location and a one-line description on disk — `~/.claude/skills/*/
 SKILL.md` and each installed plugin's own `skills/*/SKILL.md` — so recall can
 know about them from day one instead of only after they come up in a session.
 
-This is a *different* store from hai-research R8's agent skill library
-(`~/.agents/skills`): R8 lets an agent *run* a skill; this lets memoryfield
-*recall* that one exists and when it applies. Same source directories, no
-shared code, no page here ever runs as a skill.
+The seed also reads hai-research R8's agent skill library (`~/.agents/skills`,
+or the directory `HAI_AGENT_SKILLS` names), so recall knows those skills exist
+too and the learning chain does not draft one again. R8 lets an agent *run* a
+skill; this lets memoryfield *recall* that one exists and when it applies, and
+no page here ever runs as a skill.
 
 Every page this module writes carries `generated_by: skill_library_seed` in
 its frontmatter, which is also the idempotency key: re-running `seed()`
@@ -38,6 +39,13 @@ BODY_EXCERPT_LIMIT = 3000
 #: with the coding lane (`background/coder.py`), so a separate Claude Code profile
 #: (CLAUDE_CONFIG_DIR, e.g. ~/.claude-hai) seeds the same pages the lane searches.
 CLAUDE_CONFIG_DIR_ENV = "HAI_CLAUDE_CONFIG_DIR"
+
+#: The agents' skill library (the coding lane's `AGENT_SKILLS`); read when called.
+AGENT_SKILLS_ENV = "HAI_AGENT_SKILLS"
+
+
+def default_agent_skills_dir() -> Path:
+    return Path(os.environ.get(AGENT_SKILLS_ENV) or Path.home() / ".agents" / "skills").expanduser()
 
 
 def default_claude_dir() -> Path:
@@ -171,8 +179,10 @@ def _plugin_skill_dirs(claude_dir: Path) -> list[tuple[Path, str]]:
 
 
 def discover_skills(claude_dir: Path | None = None) -> tuple[list[SkillDoc], list[Path]]:
-    """Every skill under `claude_dir/skills` and each installed plugin's own
-    `skills/` dir. Returns `(docs, skipped)` — `skipped` is a SKILL.md that
+    """Every skill under `claude_dir/skills`, each installed plugin's own
+    `skills/` dir, then the agents' skill library. A library skill whose name an
+    earlier source already carries is left out (the first source wins, as in the
+    coding lane's catalogue). Returns `(docs, skipped)` — `skipped` is a SKILL.md that
     parsed with no `name` or `description`, never silently invented.
     """
     claude_dir = claude_dir or default_claude_dir()
@@ -186,14 +196,22 @@ def discover_skills(claude_dir: Path | None = None) -> tuple[list[SkillDoc], lis
             candidates.append((skill_md, f"skill:{plugin_key}:{skill_md.parent.name}",
                                plugin_key.partition("@")[0]))
 
+    agent_dir = default_agent_skills_dir()
+    first_agent = len(candidates)
+    if agent_dir.is_dir():
+        for skill_md in sorted(agent_dir.glob("*/SKILL.md")):
+            candidates.append((skill_md, f"skill:agents:{skill_md.parent.name}", "agents"))
+
     docs: list[SkillDoc] = []
     skipped: list[Path] = []
-    for skill_md, source, package in candidates:
+    for index, (skill_md, source, package) in enumerate(candidates):
         frontmatter, body = _parse_frontmatter(skill_md.read_text())
         name = frontmatter.get("name", "").strip()
         description = frontmatter.get("description", "").strip()
         if not name or not description:
             skipped.append(skill_md)
+            continue
+        if index >= first_agent and any(doc.name == name for doc in docs):
             continue
         docs.append(
             SkillDoc(name=name, description=description, body=body, source=source,

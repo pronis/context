@@ -28,6 +28,24 @@ def _write_skill(
     )
 
 
+@pytest.fixture(autouse=True)
+def agent_skills(tmp_path, monkeypatch):
+    """The agents' skill library, empty and in tmp: never the real `~/.agents/skills`."""
+    library = tmp_path / "agent_skills"
+    monkeypatch.setenv("HAI_AGENT_SKILLS", str(library))
+    return library
+
+
+def _write_agent_skill(
+    library, name: str, description: str, *, dir_name: str | None = None
+) -> None:
+    skill_dir = library / (dir_name or name)
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        f'---\nname: {name}\ndescription: "{description}"\n---\n\nSteps.\n'
+    )
+
+
 @pytest.fixture
 def claude_dir(tmp_path):
     root = tmp_path / "claude_home"
@@ -222,3 +240,38 @@ def test_each_skill_page_is_filed_under_its_package(field, claude_dir, tmp_path)
     }
     page = next(p for p in result.written if p.frontmatter["skill_name"] == "writing-code")
     assert page.path.parent == tmp_path / "memoryfield" / "pages" / "skills" / "hai-dev"
+
+
+def test_an_agent_library_skill_gets_a_page_under_skills_agents(field, claude_dir, agent_skills):
+    _write_agent_skill(agent_skills, "pdf-extract", "Use when text must come out of a PDF")
+
+    result = skill_seed.seed(field, claude_dir)
+
+    page = next(p for p in result.written if p.frontmatter["skill_name"] == "pdf-extract")
+    assert page.frontmatter["category"] == "skills/agents"
+    assert page.frontmatter["source"] == "skill:agents:pdf-extract"
+    assert len(result.written) == 3
+
+
+def test_an_agent_library_skill_an_earlier_source_has_is_not_seeded_twice(
+    field, claude_dir, agent_skills
+):
+    _write_agent_skill(
+        agent_skills, "systematic-debugging", "A copy in the library", dir_name="debug-copy"
+    )
+
+    docs, _ = skill_seed.discover_skills(claude_dir)
+    result = skill_seed.seed(field, claude_dir)
+
+    [kept] = [d for d in docs if d.name == "systematic-debugging"]
+    assert kept.package == "personal"
+    assert len(result.written) == 2
+
+
+def test_a_missing_agent_library_changes_nothing(claude_dir, agent_skills):
+    assert not agent_skills.exists()
+
+    docs, skipped = skill_seed.discover_skills(claude_dir)
+
+    assert {doc.name for doc in docs} == {"systematic-debugging", "verification-before-completion"}
+    assert skipped == []
