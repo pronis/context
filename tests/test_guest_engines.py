@@ -330,3 +330,22 @@ async def test_a_guest_writes_only_chat_and_a_web_page_never_calls(make_door, sh
     assert {r.json()["error"]["type"] for r in denied.values()} == {"owner_only"}
     assert (page.status_code, owner_page.status_code) == (403, 403)
     assert page.json()["error"]["type"] == "bad_origin"
+
+
+async def test_the_owners_phone_engine_gets_his_research_whatever_he_lends_guests(
+    make_door, sharing
+):
+    # His phone's engine calls back as him; `OwnerDoor` alone answered /mcp with a 404, and Deep
+    # Research said "the tool 'research' is not available right now" (2026-11-11).
+    sharing(research=False)
+    app = make_door()
+    await agent(app, login="boss@github")  # starts the owner's engine
+    key = app.state.engines._engines["boss@github"].key
+    listing = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
+    async with talk(app) as client:
+        tools = await client.post(f"/as/{key}/mcp", json=listing)
+        chat = await client.get(f"/as/{key}/v1/models")
+
+    assert tools.status_code == 200
+    assert "research" in [t["name"] for t in tools.json()["result"]["tools"]]
+    assert chat.json() == {"owned": "boss@github"}  # the rest still goes to OwnerDoor

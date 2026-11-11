@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import sqlite3
+import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
@@ -81,6 +82,8 @@ MAX_QUERY_CHARS = 500
 SEARCH_PAGES = 10
 # One JSON-RPC message to the pages tools; a search query or a page id, never a document.
 MAX_MCP_BYTES = 64 * 1024
+# Guest routes the owner's own phone engine needs too; `OwnerDoor` has none of them.
+OWNER_LENT = frozenset({("POST", "/mcp"), ("GET", "/v1/search"), ("POST", "/v1/audio/speech")})
 _LANGUAGE = re.compile(r"all|auto|[a-z]{2,3}(-[a-z]{2,4})?", re.IGNORECASE)
 
 # Everything else a llama-server body can carry (id_slot, lora, cache_prompt, grammar,
@@ -769,6 +772,20 @@ def create_guest_app(
                                     "not_a_guest")  # fmt: skip
         return settings, None
 
+    async def owner_lent(request: Request, login: str) -> Response | None:
+        """What the door lends a guest, for the owner's phone engine calling back as him: his
+        pages and research (`/mcp`), web search and spoken replies, every switch on and no cap.
+        `OwnerDoor` answers everything else; None hands the request to it."""
+        if (request.method, request.url.path) not in OWNER_LENT:
+            return None
+        own = replace(read_sharing(), research=True, speech=True, boxes=(config.speech_box,),
+                      guests={login: sys.maxsize}, daily_searches=sys.maxsize)  # fmt: skip
+        if request.url.path == "/mcp":
+            return await pages(request, own, login)
+        if request.url.path == "/v1/search":
+            return await search(request, own, login)
+        return await speech(request, own, login)
+
     async def agent_call(request: Request, path: str) -> Response:
         who = request.headers.get(LOGIN_HEADER, "").strip().lower()
         if not (owner is not None and who and await owner.is_owner(who)):
@@ -878,7 +895,7 @@ def create_guest_app(
             # The owner's own phone app updates from here too; he is on no guest list.
             return app_readable(request, update_file(request, login))
         if owner is not None and login and await owner.is_owner(login):
-            response = await owner.handle(request, login)
+            response = await owner_lent(request, login) or await owner.handle(request, login)
             if page:
                 response.headers["access-control-allow-origin"] = page
                 response.headers["vary"] = "Origin"
