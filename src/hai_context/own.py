@@ -174,19 +174,42 @@ async def _once(raw: bytes):
     yield raw
 
 
+#: What another box's door answers when its model box is gone (404), unreachable (502) or busy
+#: (503): `any-local` and the phone's `local` fall through to this card instead.
+FALL_THROUGH = (404, 502, 503)
+
+
+async def any_local(boxes: BoxLane | None, own: OwnLane | None) -> tuple[str, str, str] | None:
+    """Where "whichever local model" goes: ("box", box, model) for a box plugged in here, ("own",
+    node, `box/<box>/<model>`) for one another of the owner's boxes holds, None for this card.
+    A box running a chat model first, here then elsewhere (D.120); then an idle box's last
+    model, here then elsewhere, which its lane starts (the owner, 2026-11-11). The engine's
+    `any-local` and the phone's `local` both go here."""
+    if boxes is not None and read_boxes() and (found := await boxes.running()):
+        return "box", *found
+    if own is not None and (found := await own.running()):
+        return "own", *found
+    if boxes is not None and read_boxes() and (found := await boxes.idle()):
+        return "box", *found
+    if own is not None and (found := await own.idle()):
+        return "own", *found
+    return None
+
+
 class OwnerDoor:
     """The guest door's answer to the owner coming from another of his boxes: this card's model
     and every box plugged in here, as if he sat at this box."""
 
     def __init__(
         self, config: Config, gate: Gate, client: httpx.AsyncClient, boxes: BoxLane | None,
-        tailnet: Tailnet,
+        tailnet: Tailnet, own: OwnLane | None = None,
     ) -> None:  # fmt: skip
         self._config = config
         self._gate = gate
         self._client = client
         self._boxes = boxes
         self._tailnet = tailnet
+        self._own = own
 
     async def is_owner(self, login: str) -> bool:
         own = await self._tailnet.own_login()
@@ -220,8 +243,10 @@ class OwnerDoor:
     async def models(self) -> JSONResponse:
         """This card's model, named by its file when it is loaded (never woken to say so), and
         every chat model installed on each box plugged in here."""
-        # `local` is named for what would answer it now: a running box model, else the card.
-        on_box = await self._boxes.running() if self._boxes is not None and read_boxes() else None
+        # `local` is named for what would answer it now: a box model here, running or the one
+        # an idle box would start, else the card. Another box's is not asked for a label.
+        on_box = (await self._boxes.running() or await self._boxes.idle()) \
+            if self._boxes is not None and read_boxes() else None  # fmt: skip
         name = guest_name(on_box[1]) if on_box else await self._card_name()
         listed: list[dict] = [{"id": LOCAL, "object": "model", "hai_own": {"name": name}}]
         if self._boxes is not None and read_boxes():
@@ -251,15 +276,20 @@ class OwnerDoor:
             return await self._boxes.chat(name=target[0], model=target[1], payload=body,
                                           path=CHAT, who=who,
                                           background=background)  # fmt: skip
-        # The phone's `local` goes to a box's running chat model first (the one resolver
-        # `any-local` uses), and to this card when none runs. Only this door: the engine's own
-        # `local` on :18701 stays on the card.
-        if body.get("model") == LOCAL and self._boxes is not None and read_boxes() and (
-            on_box := await self._boxes.running()
-        ):
-            return await self._boxes.chat(name=on_box[0], model=on_box[1], payload=body,
-                                          path=CHAT, who=who, shown=guest_name(on_box[1]),
-                                          background=background)  # fmt: skip
+        # The phone's `local` goes where the engine's `any-local` does (`any_local`), and to
+        # this card when no box anywhere can answer. Only this door: the engine's own `local`
+        # on :18701 stays on the card.
+        if body.get("model") == LOCAL and (found := await any_local(self._boxes, self._own)):
+            lane, name, model = found
+            if lane == "own" and self._own is not None:
+                answer = await self._own.chat(name=name, model=model, payload=body, path=CHAT,
+                                              who=who, background=background)  # fmt: skip
+                if answer.status_code not in FALL_THROUGH:
+                    return answer
+            elif self._boxes is not None:
+                return await self._boxes.chat(name=name, model=model, payload=body, path=CHAT,
+                                              who=who, shown=guest_name(model),
+                                              background=background)  # fmt: skip
         # This card's model, held as any owner request holds it: guests wait.
         if background:
             release_owner = await self._gate.background_start()

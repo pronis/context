@@ -84,7 +84,7 @@ def their_door(theirs):
         s.gate,
         s.client,
         boxes=s.boxes,
-        owner=OwnerDoor(s.config, s.gate, s.client, s.boxes, s.tailnet),
+        owner=OwnerDoor(s.config, s.gate, s.client, s.boxes, s.tailnet, s.own),
     )
 
 
@@ -186,6 +186,51 @@ async def test_the_phones_local_goes_to_the_card_when_no_box_runs_a_chat_model(
     assert whole.json()["model"] == "model-a"
     assert stream_models(streamed.content) == {"model-a"}
     assert {m["id"]: m for m in listed}["local"]["hai_own"] == {"name": "model-a"}
+
+
+async def test_the_phones_local_starts_the_idle_tiinys_last_model_rather_than_the_card(
+    their_door, their_model, tiiny, monkeypatch
+):
+    monkeypatch.setattr(boxes, "LOAD_POLL_S", 0.0)
+    async with talk(their_door) as c:
+        await within(c.get("/v1/models", headers=OWNER_LOGIN))  # the box runs Ornith: remembered
+        only_card(tiiny)
+        listed = (await within(c.get("/v1/models", headers=OWNER_LOGIN))).json()["data"]
+        whole = await within(c.post(CHAT, json=chat(model="local", stream=False),
+                                    headers=OWNER_LOGIN))  # fmt: skip
+    assert whole.status_code == 200, whole.text
+    assert whole.json()["model"] == "Ornith-1.0-35B" and their_model.chats == []
+    assert any(r.url.path.endswith("/Ornith-1.0-35B/launch") for r in tiiny.seen)
+    assert {m["id"]: m for m in listed}["local"]["hai_own"] == {"name": "Ornith-1.0-35B"}
+
+
+@pytest.fixture
+def my_door(config, net, mine):
+    """This laptop's door, the one the phone reaches; the Tiiny hangs off `hai`."""
+    s = mine.state
+    return create_guest_app(s.config, s.gate, s.client, boxes=s.boxes,
+                            owner=OwnerDoor(s.config, s.gate, s.client, s.boxes, s.tailnet, s.own))
+
+
+@pytest.mark.parametrize("idle", [False, True])
+async def test_the_phones_local_reaches_the_tiiny_on_another_of_the_owners_boxes(
+    my_door, mine, net, their_model, tiiny, monkeypatch, idle
+):
+    monkeypatch.setattr(boxes, "LOAD_POLL_S", 0.0)
+    tiiny_not_here(net)
+    if idle:
+        async with talk(mine) as c:
+            await within(c.get("/v1/models?shared=only", headers=OWNER))  # `hai` sees Ornith run
+        only_card(tiiny)
+        mine.state.own._running_at = float("-inf")  # past STATUS_TTL_S
+    async with talk(my_door) as c:
+        response = await within(c.post(CHAT, json=chat(model="local", stream=False),
+                                       headers=OWNER_LOGIN))  # fmt: skip
+    assert response.status_code == 200, response.text
+    sent = [json.loads(r.content) for r in tiiny.seen if r.url.path == CHAT]
+    assert sent and sent[-1]["model"] == "Ornith-1.0-35B"
+    assert net.local.chats == [] and their_model.chats == []
+    assert any(r.url.path.endswith("/launch") for r in tiiny.seen) == idle
 
 
 async def test_another_name_on_the_owners_door_still_goes_to_the_card(

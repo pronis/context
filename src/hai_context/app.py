@@ -74,7 +74,7 @@ from hai_context.ledger import (
     Ledger,
     local_today,
 )
-from hai_context.own import OwnLane, Tailnet
+from hai_context.own import FALL_THROUGH, OwnLane, Tailnet, any_local
 from hai_context.policy import HISTORY, RETRIEVED
 from hai_context.refine import CloudRefiner, Refiner
 from hai_context.remotes import RemoteLane, read_remotes, shared_target
@@ -1249,29 +1249,22 @@ def create_app(
             # A model on the owner's own box (boxes.py): local, so no fence and no ledger row.
             # "Whichever local model is loaded": the box's when one runs there, since it is the
             # larger model; else on to this box's llama-server, which answers any name.
-            target = await box_lane.running() if model == ANY_LOCAL else box_target(model)
-            # No box of this one runs a model: a box another of the owner's boxes holds does,
-            # before this box's card (D.120). Gone, unreachable or busy there: this card answers.
-            if target is None and model == ANY_LOCAL and isinstance(payload, dict) and (
-                other := await own_lane.running()
+            target = box_target(model)
+            # "Whichever local model": a box's, running or else started, here or on another of
+            # the owner's boxes (`own.any_local`), before this box's card. Gone, unreachable or
+            # busy on another box: this card answers.
+            if model == ANY_LOCAL and isinstance(payload, dict) and (
+                found := await any_local(box_lane, own_lane)
             ):
-                answer = await own_lane.chat(
-                    name=other[0], model=other[1], payload=payload, path=path, who=who,
-                    background=background,
-                )
-                if answer.status_code not in (404, 502, 503):
-                    return answer
-            # No box anywhere runs one: an idle box starts the model it last ran, this box's
-            # first, rather than the job falling to the card (the owner, 2026-11-11).
-            if target is None and model == ANY_LOCAL and isinstance(payload, dict):
-                target = await box_lane.idle()
-                if target is None and (other := await own_lane.idle()):
+                if found[0] == "own":
                     answer = await own_lane.chat(
-                        name=other[0], model=other[1], payload=payload, path=path, who=who,
+                        name=found[1], model=found[2], payload=payload, path=path, who=who,
                         background=background,
                     )
-                    if answer.status_code not in (404, 502, 503):
+                    if answer.status_code not in FALL_THROUGH:
                         return answer
+                else:
+                    target = found[1], found[2]
             if target is not None and isinstance(payload, dict):
                 return await box_lane.chat(
                     name=target[0], model=target[1], payload=payload, path=path, who=who,

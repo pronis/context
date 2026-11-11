@@ -67,7 +67,7 @@ async def serve(config: Config) -> None:
             create_guest_app(
                 config, app.state.gate, app.state.client, boxes=app.state.boxes,
                 owner=OwnerDoor(config, app.state.gate, app.state.client, app.state.boxes,
-                                app.state.tailnet),
+                                app.state.tailnet, app.state.own),
             ),
             config.guest_port,
             config.door_drain_s,
