@@ -16,6 +16,7 @@ DEFAULT_PORT = 18701
 # The guest door (guests.py): always loopback, so the Tailscale-User-Login header it trusts can
 # only come from `tailscale serve` or a process on this box.
 DEFAULT_GUEST_PORT = 18710
+DEFAULT_DOOR_DRAIN_S = 60.0
 # Not 8080: that's the conventional llama.cpp port, and a backend listening there gets
 # picked up by jarvis serve's engine auto-discovery under the same model id this proxy
 # advertises, which silently bypasses the proxy instead of routing through it.
@@ -64,6 +65,9 @@ class Config:
     host: str = "127.0.0.1"
     port: int = DEFAULT_PORT
     guest_port: int = DEFAULT_GUEST_PORT
+    # Seconds a stop lets a guest's chat in flight finish before cutting it (hai-context.service's
+    # TimeoutStopSec must stay above it); the owner's own server waits only GRACE_S.
+    door_drain_s: float = DEFAULT_DOOR_DRAIN_S
     # llama-server's own address behind the socket-activated `upstream`, which loads the model
     # on any connection. The guest door asks it only when this port answers, so a friend's
     # listing never wakes a model unloaded until needed; "" asks the upstream every time.
@@ -158,6 +162,7 @@ class Config:
             host=env.get("HAI_CONTEXT_HOST", "127.0.0.1"),
             port=int(env.get("HAI_CONTEXT_PORT", DEFAULT_PORT)),
             guest_port=int(env.get("HAI_GUEST_PORT", DEFAULT_GUEST_PORT)),
+            door_drain_s=float(env.get("HAI_GUEST_DRAIN_S", DEFAULT_DOOR_DRAIN_S)),
             llama_backend=env.get("HAI_LLAMA_BACKEND", "127.0.0.1:18713"),
             searxng=env.get("HAI_SEARXNG_URL", "http://127.0.0.1:18711").rstrip("/"),
             research_sources=int(env.get("HAI_GUEST_RESEARCH_SOURCES", "6")),
