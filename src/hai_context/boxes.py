@@ -111,6 +111,22 @@ class Box:
     name: str
     url: str
     host: str = ""  # a Host header the box routes on, when its gateway needs one
+    # The rest after each request (`Pace.take`): at least `pause_s` seconds, and `rest_ratio`
+    # times as long as the box worked. hai-surface writes both into a box it finds.
+    pause_s: float = 0.0
+    rest_ratio: float = 0.0
+
+
+MAX_PAUSE_S = 600.0
+MAX_REST_RATIO = 10.0
+
+
+def _rest(entry: dict, key: str, most: float) -> float | None:
+    """A rest setting as a number in range; None when it is wrong, which removes the box."""
+    value = entry.get(key, 0.0)
+    if isinstance(value, bool) or not isinstance(value, int | float) or not 0 <= value <= most:
+        return None
+    return float(value)
 
 
 def boxes_path() -> Path:
@@ -192,8 +208,10 @@ def read_boxes(path: Path | None = None) -> dict[str, Box]:
             continue
         url = usb_url(entry.get("url"))
         host = entry["host"] if isinstance(entry.get("host"), str) else ""
-        if url and (not host or _HOST.match(host)):
-            found[name] = Box(name, url, host)
+        pause = _rest(entry, "pause_s", MAX_PAUSE_S)
+        ratio = _rest(entry, "rest_ratio", MAX_REST_RATIO)
+        if url and (not host or _HOST.match(host)) and pause is not None and ratio is not None:
+            found[name] = Box(name, url, host, pause, ratio)
     return found
 
 
@@ -375,6 +393,11 @@ class BoxLane:
         """The box's own gate, shared with the guest door."""
         return self._gates.setdefault(name, Gate())
 
+    async def slot(self, box: Box) -> Callable[[], None]:
+        """Wait for the box to be free and rested, then hold it (`Pace`): every request that
+        makes the box work takes this, whoever sent it; status reads do not."""
+        return await self.gate(box.name).pace.take(box.pause_s, box.rest_ratio)
+
     @staticmethod
     def headers(box: Box) -> dict[str, str]:
         """The key goes to its own box only; a box with none saved gets no Authorization."""
@@ -458,7 +481,17 @@ class BoxLane:
         if not box_key(name):
             return _error(503, f"{name} has no key yet; paste it in Setup", "box_key")
         gate = self.gate(name)
-        release_owner = await gate.background_start() if background else gate.owner_start()
+        mark = await gate.background_start() if background else gate.owner_start()
+        try:
+            free = await self.slot(box)
+        except BaseException:
+            mark()
+            raise
+
+        def release_owner() -> None:
+            free()
+            mark()
+
         try:
             payload = await self.one_image_each(box, model, payload)
         except ImageError as exc:
@@ -630,7 +663,7 @@ class BoxLane:
         if running:
             return _error(503, f"{box.name} now runs another model; ask for the list again",
                           "model_not_found")  # fmt: skip
-        loaded = await self.load(box.name, model)
+        loaded = await self.load(box.name, model, paced=False)  # the guest holds the slot
         return None if loaded.status_code == 200 else loaded
 
     def window(self, box: str, model: str) -> int | None:
@@ -748,9 +781,11 @@ class BoxLane:
                              **({"last": True} if m == last else {})}}
                 for m in ids]
 
-    async def load(self, name: str, model: str, *, sleep: Callable = asyncio.sleep) -> Response:
+    async def load(self, name: str, model: str, *, sleep: Callable = asyncio.sleep,
+                   paced: bool = True) -> Response:  # fmt: skip
         """Make `model` the chat model running on the box: stop the other chat models running
-        there, start this one, wait for it to run and prove it with a one-token answer.
+        there, start this one, wait for it to run and prove it with a one-token answer. Holds
+        the box's slot throughout unless the caller already holds it (`paced=False`).
 
         tiiny: a start that does not fit the NPU answers like any other and then never runs,
         so only the answer proves the load."""
@@ -759,6 +794,15 @@ class BoxLane:
             return _error(404, f"no box named {name!r} in boxes.json", "box_unknown")
         if not box_key(name):
             return _error(503, f"{name} has no key yet; paste it in Setup", "box_key")
+        free = await self.slot(box) if paced else None
+        try:
+            return await self._load(box, model, sleep)
+        finally:
+            if free is not None:
+                free()
+
+    async def _load(self, box: Box, model: str, sleep: Callable) -> Response:
+        name = box.name
         try:
             running = await self._get(box, "/api/v1/models/running")
             running.raise_for_status()
@@ -965,12 +1009,21 @@ class BoxLane:
         """One speech call to the box, starting its model first when the box says it is not
         running. Not behind the box's gate: a clip takes a second or two, and the box queues
         a request beside a running chat instead of refusing it (seen 2026-11-08); `image`, which
-        takes ten seconds and more, holds the gate itself around this."""
+        takes ten seconds and more, holds the gate itself around this. It does wait for the
+        box's slot, as every request that makes the box work does."""
         box = read_boxes().get(name)
         if box is None:
             return _error(404, f"no box named {name!r} in boxes.json", "box_unknown")
         if not box_key(name):
             return _error(503, f"{name} has no key yet; paste it in Setup", "box_key")
+        free = await self.slot(box)
+        try:
+            return await self._voice_once(box, model, send)
+        finally:
+            free()
+
+    async def _voice_once(self, box: Box, model: str, send: Callable) -> Response:
+        name = box.name
         deadline: float | None = None
         try:
             while True:

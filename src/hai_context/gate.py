@@ -16,12 +16,19 @@ running one is never cut, so an owner request arriving meanwhile waits behind on
 A lease (`lease`) takes the whole card for work that needs the model unloaded: it waits for
 every request in flight to end, holds back new ones (`clear` for the owner's, the queue for
 guests') while it is held, and lets them go on release.
+
+A box's gate also holds its `Pace`: whoever the marks above let through, the box itself
+answers one request at a time, then rests (`Pace.take`). The Tiiny dropped off USB twice on
+2026-11-12, each time after about 15 minutes of two to four owner requests in flight with no
+gap between them, and was hot to the touch.
 """
 
 from __future__ import annotations
 
 import asyncio
 import itertools
+import time
+from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -46,6 +53,78 @@ def _guests():
     from hai_context import guests
 
     return guests
+
+
+class Pace:
+    """One request at a time on a box, in arrival order, and a rest after each one.
+
+    The rest is `pause_s`, or `rest_ratio` times as long as the box worked when that is
+    longer: at 1.0 the box rests as long as it worked, so it is busy at most half the time.
+    Owner, background, guest and voice requests all take it, so no caller's load adds to
+    another's. Release never awaits, as the gate's do.
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._busy = False
+        self._free_at = 0.0
+        self._waiting: deque[asyncio.Future[float]] = deque()
+        self._timer: asyncio.TimerHandle | None = None
+
+    def _next(self) -> None:
+        if self._busy:
+            return
+        while self._waiting and self._waiting[0].done():  # left while waiting
+            self._waiting.popleft()
+        if not self._waiting:
+            return
+        rest = self._free_at - self._clock()
+        if rest > 0:
+            if self._timer is None:
+                self._timer = asyncio.get_running_loop().call_later(rest, self._wake)
+            return
+        self._busy = True
+        self._waiting.popleft().set_result(self._clock())
+
+    def _wake(self) -> None:
+        self._timer = None
+        self._next()
+
+    async def take(self, pause_s: float = 0.0, rest_ratio: float = 0.0) -> Callable[[], None]:
+        """Wait for the box, then hold it; the returned release is idempotent and starts the
+        rest. Settings come from the caller per request, so an edit applies to the next one."""
+        waiter: asyncio.Future[float] = asyncio.get_running_loop().create_future()
+        self._waiting.append(waiter)
+        self._next()
+        try:
+            started = await waiter
+        except BaseException:
+            if waiter.done() and not waiter.cancelled():
+                started = waiter.result()  # let in just as it left: give the box back
+                self._release(started, pause_s, rest_ratio)
+            else:
+                waiter.cancel()
+                self._next()
+            raise
+        released = False
+
+        def release() -> None:
+            nonlocal released
+            if not released:
+                released = True
+                self._release(started, pause_s, rest_ratio)
+
+        return release
+
+    def _release(self, started: float, pause_s: float, rest_ratio: float) -> None:
+        now = self._clock()
+        self._free_at = now + max(pause_s, (now - started) * rest_ratio)
+        self._busy = False
+        self._next()
+
+    def snapshot(self) -> dict:
+        return {"busy": self._busy, "waiting": sum(not w.done() for w in self._waiting),
+                "rest_s": max(0.0, round(self._free_at - self._clock(), 1))}  # fmt: skip
 
 
 @dataclass(eq=False)
@@ -78,6 +157,7 @@ class Gate:
         self._watch: asyncio.Task[None] | None = None
         self._leased = False
         self._waiters: list[asyncio.Future[None]] = []  # woken at every change, they re-check
+        self.pace = Pace()
 
     @property
     def _cancel(self) -> asyncio.Event | None:

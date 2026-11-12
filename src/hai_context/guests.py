@@ -1174,8 +1174,21 @@ def create_guest_app(
                 del busy[login]
 
         async def answer(cancel: asyncio.Event) -> Response:
-            """The model's answer once the guest holds it. A `ReleasingStream` takes over
-            the hold and the login's mark; any other response leaves both to the caller."""
+            """The model's answer once the guest holds it, and the box's slot (`Pace`) while
+            the box works on it. A `ReleasingStream` takes over the hold, the slot and the
+            login's mark; any other response leaves the hold and the mark to the caller."""
+            if on_box is None or boxes is None:
+                return await answer_held(cancel, lambda: None)
+            free = await boxes.slot(on_box[0])
+            reply: Response | None = None
+            try:
+                reply = await answer_held(cancel, free)
+                return reply
+            finally:
+                if not isinstance(reply, ReleasingStream):
+                    free()
+
+        async def answer_held(cancel: asyncio.Event, free: Callable[[], None]) -> Response:
             if on_box is not None and boxes is not None:
                 # An idle box lends the model it last ran; the guest's turn starts it.
                 refused = await boxes.wake(on_box[0], body["model"])
@@ -1212,6 +1225,7 @@ def create_guest_app(
             held = cancel
 
             def release() -> None:
+                free()
                 holder.release_guest(held)
                 unmark()
                 # Never started, the generator never closes the upstream answer either; a

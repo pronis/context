@@ -1,0 +1,191 @@
+"""A box answers one request at a time and rests after each (`gate.Pace`, `BoxLane.slot`).
+
+The Tiiny dropped off USB twice on 2026-11-12, each time after about 15 minutes of two to four
+owner requests in flight with no gap between them (hai-context's own exchange log).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+
+import httpx
+
+import tests.test_box_lane as lane
+from hai_context.boxes import read_boxes
+from hai_context.gate import Pace
+from tests.test_box_lane import BOX_URL, OWNER, QWEN, Tiiny, box_chat
+from tests.test_guest_door import CHAT, LOGIN, SHARING, chat, talk, within
+
+box_on, door, llama, owner, tiiny = lane.box_on, lane.door, lane.llama, lane.owner, lane.tiiny
+
+# -- Pace on its own -----------------------------------------------------------
+
+
+async def test_a_second_take_waits_for_the_first_release_and_its_pause():
+    pace = Pace()
+    first = await pace.take(pause_s=0.2)
+    second = asyncio.ensure_future(pace.take(pause_s=0.2))
+    await asyncio.sleep(0.05)
+    assert not second.done()
+    freed = time.monotonic()
+    first()
+    release = await within(second)
+    assert time.monotonic() - freed >= 0.19
+    release()
+    release()  # idempotent: the rest is not restarted, nothing is freed twice
+    assert pace.snapshot()["busy"] is False
+
+
+async def test_the_rest_grows_with_the_time_the_box_worked():
+    pace = Pace()
+    first = await pace.take(pause_s=0.0, rest_ratio=1.0)
+    await asyncio.sleep(0.2)  # the box works 0.2 s, so it rests 0.2 s
+    first()
+    freed = time.monotonic()
+    (await within(pace.take()))()
+    assert time.monotonic() - freed >= 0.19
+
+
+async def test_a_waiter_that_leaves_does_not_hold_the_box_from_the_next():
+    pace = Pace()
+    first = await pace.take()
+    gone = asyncio.ensure_future(pace.take())
+    after = asyncio.ensure_future(pace.take())
+    await asyncio.sleep(0.01)
+    gone.cancel()
+    first()
+    (await within(after))()
+    assert pace.snapshot() == {"busy": False, "waiting": 0, "rest_s": 0.0}
+
+
+async def test_takes_are_served_in_arrival_order():
+    pace = Pace()
+    held = await pace.take()
+    served: list[int] = []
+
+    async def one(n: int) -> None:
+        (await pace.take())()
+        served.append(n)
+
+    waiting = [asyncio.ensure_future(one(n)) for n in range(4)]
+    await asyncio.sleep(0.01)
+    held()
+    await within(asyncio.gather(*waiting))
+    assert served == [0, 1, 2, 3]
+
+
+# -- boxes.json ------------------------------------------------------------------
+
+
+def test_the_rest_comes_from_boxes_json_and_a_wrong_value_removes_the_box(boxes_file):
+    boxes_file.write_text(json.dumps({"boxes": {"tiiny": {"url": BOX_URL, "pause_s": 5,
+                                                          "rest_ratio": 1.0}}}))  # fmt: skip
+    box = read_boxes()["tiiny"]
+    assert (box.pause_s, box.rest_ratio) == (5.0, 1.0)
+    for wrong in ({"pause_s": -1}, {"pause_s": "5"}, {"rest_ratio": True}, {"rest_ratio": 11}):
+        boxes_file.write_text(json.dumps({"boxes": {"tiiny": {"url": BOX_URL, **wrong}}}))
+        assert read_boxes() == {}, wrong
+    boxes_file.write_text(json.dumps({"boxes": {"tiiny": {"url": BOX_URL}}}))
+    assert (read_boxes()["tiiny"].pause_s, read_boxes()["tiiny"].rest_ratio) == (0.0, 0.0)
+
+
+# -- the box lane ----------------------------------------------------------------
+
+
+class CountingTiiny(Tiiny):
+    """The fake Tiiny, counting the chats it works on at once and when each one arrives."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.now = 0
+        self.most = 0
+        self.arrived: list[float] = []
+        self.ended: list[float] = []
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path != CHAT:
+            return await super().handle_async_request(request)
+        self.arrived.append(time.monotonic())
+        self.now += 1
+        self.most = max(self.most, self.now)
+        response = await super().handle_async_request(request)
+        inner = response.stream
+
+        async def counted():
+            try:
+                async for chunk in inner:
+                    yield chunk
+            finally:
+                self.now -= 1
+                self.ended.append(time.monotonic())
+
+        return httpx.Response(response.status_code, headers=response.headers, content=counted())
+
+
+async def test_two_owner_chats_reach_the_box_one_after_the_other(config, llama, box_on):
+    """The defect behind both drops: requests reached the box together."""
+    from dataclasses import replace
+
+    from hai_context.app import create_app
+    from hai_context.auth import GATEWAY, SURFACE
+    from tests.conftest import TOKEN
+    from tests.test_box_lane import SURFACE_TOKEN, Net
+
+    box = CountingTiiny()
+    box.run(QWEN)
+    app = create_app(replace(config, tokens={GATEWAY: TOKEN, SURFACE: SURFACE_TOKEN}),
+                     httpx.AsyncClient(transport=Net(llama, box)))  # fmt: skip
+    async with talk(app) as c:
+        first = asyncio.ensure_future(c.post(CHAT, json=box_chat("slow"), headers=OWNER))
+        await asyncio.sleep(0.05)
+        second = asyncio.ensure_future(c.post(CHAT, json=box_chat("slow"), headers=OWNER))
+        await asyncio.sleep(0.1)
+        assert len(box.arrived) == 1  # the second waits here, not on the box
+        box.go.set()
+        assert (await within(first)).status_code == 200
+        assert (await within(second)).status_code == 200
+    assert box.most == 1 and len(box.arrived) == 2
+
+
+async def test_the_next_request_waits_out_the_rest_the_box_names(config, llama, box_on):
+    from dataclasses import replace
+
+    from hai_context.app import create_app
+    from hai_context.auth import GATEWAY, SURFACE
+    from tests.conftest import TOKEN
+    from tests.test_box_lane import SURFACE_TOKEN, Net
+
+    box_on(pause_s=0.3)
+    box = CountingTiiny()
+    box.run(QWEN)
+    box.go.set()
+    app = create_app(replace(config, tokens={GATEWAY: TOKEN, SURFACE: SURFACE_TOKEN}),
+                     httpx.AsyncClient(transport=Net(llama, box)))  # fmt: skip
+    async with talk(app) as c:
+        for _ in range(2):
+            assert (await within(c.post(CHAT, json=box_chat(), headers=OWNER))).status_code == 200
+    assert box.arrived[1] - box.ended[0] >= 0.29
+
+
+async def test_a_guest_on_the_box_waits_for_the_owners_request_on_the_box(
+    owner, door, tiiny, box_on, sharing_file
+):
+    """A guest admitted by the gate still waits for the box's slot: the owner's background
+    request (no owner mark) and the guest's reached the box together before."""
+    sharing_file.write_text(json.dumps({**SHARING, "boxes": ["tiiny"]}))
+    tiiny.run(QWEN)
+    background = {**OWNER, "x-hai-priority": "background"}
+    async with talk(owner) as o, talk(door) as g:
+        first = asyncio.ensure_future(o.post(CHAT, json=box_chat("slow"), headers=background))
+        await asyncio.sleep(0.05)
+        guest = asyncio.ensure_future(g.post(CHAT, json=chat(model="Qwen3-8B"), headers=LOGIN))
+        await asyncio.sleep(0.1)
+        chats = [r for r in tiiny.seen if r.url.path == CHAT]
+        assert len(chats) == 1
+        tiiny.go.set()
+        assert (await within(first)).status_code == 200
+        assert (await within(guest)).status_code == 200
+    pace = owner.state.boxes.gate("tiiny").pace.snapshot()
+    assert pace["busy"] is False and pace["waiting"] == 0
