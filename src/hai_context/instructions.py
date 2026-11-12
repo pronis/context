@@ -16,6 +16,8 @@ blocks the caller already marked, at the tier the model resolves to.
 
 from __future__ import annotations
 
+from typing import Any
+
 from hai_context.modeltier import FULL, tier_for
 from hai_context.policy import SECTIONS
 
@@ -49,4 +51,27 @@ def compact_instructions(messages: list[dict] | None, model: str | None) -> list
     return out if changed else messages
 
 
-__all__ = ["compact_instructions"]
+def stamp_system(messages: Any, line: str) -> Any:
+    """`messages` with `line` at the end of the first system message (one is added when
+    there is none), so the cached start of the prompt stays the same. Never mutates."""
+    if not isinstance(messages, list) or not messages:
+        return messages
+    first = messages[0]
+    if isinstance(first, dict) and first.get("role") == "system":
+        content = first.get("content")
+        if isinstance(content, str):
+            return [{**first, "content": f"{content}\n\n{line}"}, *messages[1:]]
+        if isinstance(content, list):
+            return [{**first, "content": [*content, {"type": "text", "text": line}]},
+                    *messages[1:]]  # fmt: skip
+        return messages
+    return [{"role": "system", "content": line}, *messages]
+
+
+def owner_where_line(model: str, place: str) -> str:
+    """The line that tells the owner's chat model what it is and where this answer runs:
+    the engine cannot know, since hai-context picks the lane after the engine asks."""
+    return f"Where you run: your model is {model}, running on {place}."
+
+
+__all__ = ["compact_instructions", "owner_where_line", "stamp_system"]

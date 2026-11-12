@@ -43,6 +43,7 @@ from hai_context.gate import (
     Gate,
     Ticket,
 )
+from hai_context.instructions import stamp_system
 from hai_context.memory.memoryfield import MemoryField, field_from_env
 from hai_context.reviews import Reviews, valid
 
@@ -646,21 +647,8 @@ def where_line(model: str, on_box: bool) -> str:
 
 
 def stamp_where(messages: Any, model: str, on_box: bool) -> Any:
-    """`messages` with the where-line at the end of the first system message (one is added
-    when there is none), so the cached start of the prompt stays the same."""
-    if not isinstance(messages, list) or not messages:
-        return messages
-    line = where_line(model, on_box)
-    first = messages[0]
-    if isinstance(first, dict) and first.get("role") == "system":
-        content = first.get("content")
-        if isinstance(content, str):
-            return [{**first, "content": f"{content}\n\n{line}"}, *messages[1:]]
-        if isinstance(content, list):
-            return [{**first, "content": [*content, {"type": "text", "text": line}]},
-                    *messages[1:]]  # fmt: skip
-        return messages
-    return [{"role": "system", "content": line}, *messages]
+    """`messages` with the where-line at the end of the first system message."""
+    return stamp_system(messages, where_line(model, on_box))
 
 
 def _stem(name: str) -> str:

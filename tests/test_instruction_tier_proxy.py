@@ -15,7 +15,9 @@ from hai_context.app import create_app
 from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"
-HEADERS = {"x-hai-token": TOKEN, "x-hai-session": "s1"}
+# A named task: these are a script's instruction blocks, not the engine's chat, which is
+# told where it runs (test_owner_where.py).
+HEADERS = {"x-hai-token": TOKEN, "x-hai-session": "s1", "x-hai-task": "tiering"}
 TASK_BLOCK = "Ship the fix.\nCheck the other callers before patching one."
 
 

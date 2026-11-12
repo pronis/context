@@ -196,6 +196,18 @@ async def any_local(boxes: BoxLane | None, own: OwnLane | None) -> tuple[str, st
     return None
 
 
+async def card_name(client: httpx.AsyncClient, config: Config) -> str:
+    """The GGUF stem the card has loaded; "" when it sleeps (never woken to say so)."""
+    if await _asleep(config.llama_backend):
+        return ""
+    try:
+        props = await client.get(config.upstream + "/props")
+        path = props.json().get("model_path") if props.status_code == 200 else None
+        return _stem(path.rsplit("/", 1)[-1]) if isinstance(path, str) else ""
+    except (httpx.HTTPError, ValueError, AttributeError):
+        return ""
+
+
 class OwnerDoor:
     """The guest door's answer to the owner coming from another of his boxes: this card's model
     and every box plugged in here, as if he sat at this box."""
@@ -254,15 +266,7 @@ class OwnerDoor:
         return JSONResponse({"object": "list", "data": listed})
 
     async def _card_name(self) -> str:
-        """The GGUF stem the card has loaded; "" when it sleeps (never woken to say so)."""
-        if await _asleep(self._config.llama_backend):
-            return ""
-        try:
-            props = await self._client.get(self._config.upstream + "/props")
-            path = props.json().get("model_path") if props.status_code == 200 else None
-            return _stem(path.rsplit("/", 1)[-1]) if isinstance(path, str) else ""
-        except (httpx.HTTPError, ValueError, AttributeError):
-            return ""
+        return await card_name(self._client, self._config)
 
     async def chat(self, request: Request, login: str) -> Response:
         body = await _json_body(request)

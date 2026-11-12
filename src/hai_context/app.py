@@ -62,7 +62,7 @@ from hai_context.gate import is_background
 from hai_context.gpu_speech import GpuSpeech
 from hai_context.guests import USAGE_ZERO, Gate, GuestUsage, ReleasingStream, read_sharing
 from hai_context.identity import AUDIENCE_HEADER, KIND_HEADER, inject_identity, resolve_audience
-from hai_context.instructions import compact_instructions
+from hai_context.instructions import compact_instructions, owner_where_line, stamp_system
 from hai_context.ledger import (
     BLOCKED,
     ESTIMATE,
@@ -74,7 +74,7 @@ from hai_context.ledger import (
     Ledger,
     local_today,
 )
-from hai_context.own import FALL_THROUGH, OwnLane, Tailnet, any_local
+from hai_context.own import FALL_THROUGH, OwnLane, Tailnet, any_local, card_name
 from hai_context.policy import HISTORY, RETRIEVED
 from hai_context.refine import CloudRefiner, Refiner
 from hai_context.remotes import RemoteLane, read_remotes, shared_target
@@ -1233,24 +1233,42 @@ def create_app(
                 )
             ):
                 payload_changed = True
+            # The owner's chat is told which model answers and where (objective 3, 2026-11-12):
+            # the engine cannot know, since the lane is picked here, after it asked.
+            # A caller naming an audience is composed a persona here, so it is not the engine.
+            chat_lane = thinking.lane_of(who, request.headers.get(TASK_HEADER, "").strip()) \
+                == thinking.CHAT and not request.headers.get(AUDIENCE_HEADER)
+
+            def where(answering: str, place: str) -> Any:
+                # The engine's chat always opens on its system prompt; a bare body is a script's.
+                said = payload.get("messages") if isinstance(payload, dict) else None
+                if not chat_lane or not said or not isinstance(said, list) \
+                        or not isinstance(said[0], dict) or said[0].get("role") != "system":
+                    return payload
+                line = owner_where_line(answering, place)
+                return {**payload, "messages": stamp_system(payload.get("messages"), line)}
+
             # The metered cloud lane for an agent: a body naming one of the few
             # pass-through models leaves the box from here instead of going to the local
             # upstream, with the caps, the fence, the descriptor and the ledger on it.
             if cloud_config.passes_through(model) and isinstance(payload, dict):
-                return await cloud_passthrough(request, payload, key, who)
+                place = (f"a cloud service ({cloud_config.service}): this conversation leaves the"
+                         " owner's computers, and it is paid for")
+                return await cloud_passthrough(request, where(model, place), key, who)
             # A model a friend lends: `shared/<name>/<model>` goes to that remote's guest door
             # (remotes.py), under the same fence and ledger but no money cap.
             if (target := shared_target(model)) is not None and isinstance(payload, dict):
                 # One of the owner's own boxes (own.py): local, so no fence and no ledger row.
                 if target[0] in await own_lane.nodes():
                     return await own_lane.chat(
-                        name=target[0], model=target[1], payload=payload, path=path, who=who,
+                        name=target[0], model=target[1], path=path, who=who,
+                        payload=where(target[1], f"{target[0]}, another of the owner's computers"),
                         background=background,
                     )
                 return await remote_lane.chat(
                     name=target[0],
                     model=target[1],
-                    payload=payload,
+                    payload=where(target[1], f"{target[0]}, a computer a friend lends the owner"),
                     path=path,
                     key=key,
                     task=request.headers.get(TASK_HEADER, "").strip() or key,
@@ -1270,7 +1288,8 @@ def create_app(
             ):
                 if found[0] == "own":
                     answer = await own_lane.chat(
-                        name=found[1], model=found[2], payload=payload, path=path, who=who,
+                        name=found[1], model=found[2], path=path, who=who,
+                        payload=where(found[2], f"{found[1]}, another of the owner's computers"),
                         background=background,
                     )
                     if answer.status_code not in FALL_THROUGH:
@@ -1279,11 +1298,17 @@ def create_app(
                     target = found[1], found[2]
             if target is not None and isinstance(payload, dict):
                 return await box_lane.chat(
-                    name=target[0], model=target[1], payload=payload, path=path, who=who,
+                    name=target[0], model=target[1], path=path, who=who,
+                    payload=where(target[1], f"{target[0]}, an AI box on the owner's network"),
                     background=background,
                 )
             # Only here, on the way to this box's own llama-server: the switch is for its
             # model, and the lanes above never reach it.
+            if where("", "") is not payload:  # this request is one the line goes on
+                # Asleep, the card is not woken to say its name; llama-server answers any alias.
+                card = await card_name(client, config) or "the local model the owner loaded"
+                payload = where(card, "the owner's own computer, this one")
+                payload_changed = True
             if isinstance(payload, dict) and thinking.turn_on(
                 payload, who, request.headers.get(TASK_HEADER, "").strip()
             ):
