@@ -47,7 +47,12 @@ log = logging.getLogger(__name__)
 
 #: Tier order — both the construction order and the interleave order at equal
 #: rank. memoryfield first because its rank 0 is a real semantic match.
-TIERS = ("memoryfield", "anneal", "sqlite")
+TIERS = ("memoryfield", "docs", "anneal", "sqlite")
+
+#: Keyword tiers whose hits must share words with the question: both OR the
+#: question's words. `docs` is registered by hai-os (`machine/system/docs.py`):
+#: the pages a person reads, so a question about the system meets them first.
+WORD_FLOOR = frozenset({"sqlite", "docs"})
 
 #: Where a write with no tier hint goes: the document-chunk store, which is
 #: what the `MemoryBackend` ABC describes and the only tier that can delete.
@@ -157,7 +162,7 @@ def build_backend_class() -> type:
             for name, backend in self.tiers.items():
                 try:
                     hits = list(backend.retrieve(query, top_k=top_k, **kwargs))[:top_k]
-                    if name == "sqlite":
+                    if name in WORD_FLOOR:
                         hits = [h for h in hits if shares_enough(query, h.content)]
                 except Exception:
                     # A dead anneal subprocess degrades the answer; it never

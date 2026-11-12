@@ -156,6 +156,21 @@ def test_a_document_sharing_one_word_with_the_question_is_not_context(registry, 
     assert len(backend.retrieve("what is the sync situation?", top_k=5)) == 1
 
 
+def test_the_docs_tier_comes_second_and_needs_shared_words(registry, monkeypatch):
+    """hai-os registers `docs` (its pages, keyword search): it ranks after memoryfield's
+    real semantic match and before anneal, under the same word floor as sqlite."""
+    monkeypatch.delenv("HAI_SQLITE_MIN_WORDS", raising=False)
+    memoryfield = FakeTier("memoryfield", [_hit("mf best", 0.4)])
+    docs = FakeTier("docs", [_hit("The omp launcher opens a terminal tab.", 3.0)])
+    anneal = FakeTier("anneal", [_hit("an best", 1.0)])
+    backend = build(registry, anneal=anneal, docs=docs, memoryfield=memoryfield)
+
+    hits = backend.retrieve("how does the omp launcher work?", top_k=5)
+    assert [h.metadata["tier"] for h in hits] == ["memoryfield", "docs", "anneal"]
+    assert [h.metadata["tier"] for h in backend.retrieve("good morning", top_k=5)] == [
+        "memoryfield", "anneal"]
+
+
 def test_the_floor_leaves_the_other_tiers_alone(registry, monkeypatch):
     monkeypatch.delenv("HAI_SQLITE_MIN_WORDS", raising=False)
     memoryfield = FakeTier("memoryfield", [_hit("nothing in common", 0.7)])
