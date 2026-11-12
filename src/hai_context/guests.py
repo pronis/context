@@ -879,7 +879,7 @@ def create_guest_app(
         except ValueError:
             review = None
         if review is None:
-            return app_readable(request, _error(400, "expected the four review strings",
+            return app_readable(request, _error(400, "expected the four review strings or a chat",
                                                 "invalid_request"))  # fmt: skip
         if not opened_reviews:
             opened_reviews.append(Reviews(reviews_path(config)))

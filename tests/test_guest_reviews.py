@@ -13,7 +13,7 @@ import pytest
 
 from hai_context.guests import REVIEWS_PER_HOUR, Gate, create_guest_app
 from hai_context.own import OwnerDoor, Tailnet
-from hai_context.reviews import Reviews
+from hai_context.reviews import Reviews, valid
 from tests.conftest import TOKEN
 
 FRIEND = "friend@example"
@@ -163,7 +163,8 @@ def test_the_owner_read_orders_by_hour_then_shuffles_and_names_no_one(tmp_path):
 
     for read in seen:
         assert [r["question"] for r in read][-1] == "late"
-        assert set(read[0]) == {"question", "answer", "model", "app_version", "hour"}
+        assert set(read[0]) == {
+            "question", "answer", "model", "app_version", "conversation", "hour"}
         hours = [r["hour"] for r in read]
         assert hours == sorted(hours)
     # Thirty rows in one hour come back in insertion order every time only by a fluke.
@@ -226,3 +227,55 @@ def test_an_expired_text_is_gone_from_the_file_bytes(tmp_path):
     store.add(GOOD | {"question": "a-secret-question-" * 40}, now - timedelta(hours=30))
     store.add(GOOD, now)
     assert b"a-secret-question-" not in path.read_bytes()
+
+
+CHAT = {"conversation": [{"role": "user", "content": "find me a train"},
+                         {"role": "assistant", "content": "The 9:12 to Ghent"},
+                         {"role": "user", "content": "that one was cancelled"},
+                         {"role": "assistant", "content": "Then the 9:42"}],
+        "model": "m", "app_version": "1.0.18"}  # fmt: skip
+
+
+async def test_a_whole_chat_is_one_review_kept_in_order(door, tmp_path):
+    assert (await post(door, CHAT)).status_code == 204
+
+    stored = Reviews(tmp_path / "reviews.sqlite3").read()
+    assert len(stored) == 1
+    assert stored[0]["conversation"] == CHAT["conversation"]
+    assert (stored[0]["question"], stored[0]["answer"]) == ("", "")
+    assert (stored[0]["model"], stored[0]["app_version"]) == ("m", "1.0.18")
+    assert FRIEND.encode() not in (tmp_path / "reviews.sqlite3").read_bytes()
+
+
+async def test_a_question_and_answer_still_reads_with_an_empty_conversation(door, tmp_path):
+    assert (await post(door)).status_code == 204
+    assert Reviews(tmp_path / "reviews.sqlite3").read()[0]["conversation"] == []
+
+
+@pytest.mark.parametrize("body", [
+    CHAT | {"conversation": []},
+    CHAT | {"conversation": "text"},
+    CHAT | {"conversation": [{"role": "system", "content": "x"}]},
+    CHAT | {"conversation": [{"role": "user", "content": 3}]},
+    CHAT | {"conversation": [{"role": "user", "content": "x", "extra": 1}]},
+    CHAT | {"conversation": [{"role": "user", "content": "x" * 32001}]},
+    CHAT | {"conversation": [{"role": "user", "content": "x"}] * 401},
+    CHAT | {"question": "q"},
+    {k: v for k, v in CHAT.items() if k != "app_version"},
+])
+async def test_a_bad_chat_is_400_and_nothing_is_stored(door, tmp_path, body):
+    assert (await post(door, body)).status_code == 400
+    assert rows(tmp_path) == []
+
+
+def test_a_store_made_before_chats_gains_the_column_and_keeps_its_rows(tmp_path):
+    path = tmp_path / "r.sqlite3"
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE reviews (question TEXT NOT NULL, answer TEXT NOT NULL,"
+                   " model TEXT NOT NULL, app_version TEXT NOT NULL, hour TEXT NOT NULL)")
+        hour = datetime.now(UTC).replace(minute=0, second=0, microsecond=0).isoformat()
+        db.execute("INSERT INTO reviews VALUES ('q', 'a', 'm', 'v', ?)", (hour,))
+    store = Reviews(path)
+    assert store.read()[0]["question"] == "q"
+    store.add(valid(CHAT))
+    assert [r["conversation"] for r in store.read()].count(CHAT["conversation"]) == 1
