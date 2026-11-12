@@ -800,15 +800,18 @@ def create_guest_app(
                                  guest=None if is_owner else login,
                                  wait_s=settings.queue_wait_s)  # fmt: skip
 
-    def update_file(request: Request, login: str) -> Response:
+    def update_file(request: Request, login: str, is_owner: bool = False) -> Response:
         """The guest app's updater: `latest.json` and the signed installer it names, read from
-        the owner's updates folder. Only a file directly in that folder is served."""
+        the owner's updates folder. Only a file directly in that folder is served, and the
+        owner's own build (`-owner` in its name, as `guest-updates.py` writes it) only to him."""
         folder = Path(config.guest_updates).resolve() if config.guest_updates else None
         name = request.url.path.removeprefix("/updates/")
         if folder and name in STABLE_UPDATES:
             name = _current_installer(folder, name)
         path = folder / name if folder and name else None
         if path is None or path.resolve().parent != folder or not path.is_file():
+            return _error(404, "no such update", "not_found")
+        if "-owner" in path.name and not is_owner:
             return _error(404, "no such update", "not_found")
         if path.name == "latest.json":
             # The app sends its own version, so this line is how the owner sees an update land.
@@ -1025,7 +1028,7 @@ def create_guest_app(
         update = request.method == "GET" and request.url.path.startswith("/updates/")
         if update and owner is not None and login and await owner.is_owner(login):
             # The owner's own phone app updates from here too; he is on no guest list.
-            return app_readable(request, update_file(request, login))
+            return app_readable(request, update_file(request, login, is_owner=True))
         if owner is not None and login and await owner.is_owner(login):
             response = await owner_lent(request, login) or await owner.handle(request, login)
             if page:

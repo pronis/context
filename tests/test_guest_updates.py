@@ -111,6 +111,24 @@ async def test_the_owner_and_the_phone_app_read_android_json(config, sharing_fil
     assert site.status_code == 200 and "access-control-allow-origin" not in site.headers
 
 
+async def test_the_owner_build_reaches_only_the_owner(config, sharing_file, folder):
+    (folder / "android.json").write_text(json.dumps({"version": "1.0.9", "url": "u"}))
+    (folder / "android-owner.json").write_text(json.dumps({"version": "1.0.19", "url": "o"}))
+    (folder / "HAI-OS-owner_1.0.19.apk").write_bytes(b"PK owner")
+    sharing_file.write_text(json.dumps(SHARING))
+    app = create_guest_app(replace(config, guest_updates=str(folder)), Gate(),
+                           httpx.AsyncClient(), owner=Owner())  # fmt: skip
+    boss = {"tailscale-user-login": "boss@github"}
+    owners = ("android-owner.json", "HAI-OS-owner_1.0.19.apk")
+    async with talk(app) as phone:
+        guest = [(await phone.get(f"/updates/{n}", headers=LOGIN)).status_code
+                 for n in (*owners, "android.json")]  # fmt: skip
+        mine = [(await phone.get(f"/updates/{n}", headers=boss)).status_code for n in owners]
+
+    assert guest == [404, 404, 200]
+    assert mine == [200, 200]
+
+
 @pytest.mark.parametrize(
     ("stable", "served"),
     [("OpenJarvis_latest_amd64.AppImage", b"ELF linux 1.0.7"),
