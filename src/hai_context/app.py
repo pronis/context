@@ -19,7 +19,7 @@ from starlette.routing import Route
 
 from hai_context import thinking, toolcalls
 from hai_context.auth import CREDENTIAL_HEADERS, GATEWAY, SURFACE, principal, redact
-from hai_context.boxes import ANY_LOCAL, BoxLane, box_target, read_boxes
+from hai_context.boxes import ANY_LOCAL, BoxLane, box_target, read_boxes, read_last
 from hai_context.cloud import (
     PASSTHROUGH_PURPOSE,
     PASSTHROUGH_RESERVE_USD,
@@ -1122,6 +1122,21 @@ def create_app(
             if release is not None:
                 release()
 
+    def box_window(model: str | None) -> int | None:
+        """The window of the box model this chat goes to, as the box last listed it; None for
+        this card. `any-local` counts the largest box plugged in here: it goes to a box first,
+        and a card that is smaller answers a too-long prompt with the retry's compaction."""
+        if (target := box_target(model)) is not None:
+            return box_lane.window(*target)
+        if model != ANY_LOCAL or not (plugged := read_boxes()):
+            return None
+        try:
+            last = read_last()
+        except ValueError:
+            return None
+        known = [e.get("window") for name, e in last.items() if name in plugged]
+        return max((w for w in known if isinstance(w, int) and w > 0), default=None)
+
     async def forward(request: Request) -> StreamingResponse | JSONResponse:
         body = await request.body()
         path = request.url.path
@@ -1214,7 +1229,8 @@ def create_app(
                 # checkpoint a hybrid model keeps, so llama-server re-reads the whole prompt:
                 # compaction waits until the window needs it (D.112).
                 size = tracked_tokens + len(json.dumps(payload["tools"])) // 4
-                if size > scroll.window_tokens * config.tool_compact_share:
+                window = box_window(model) or scroll.window_tokens
+                if size > window * config.tool_compact_share:
                     payload["tools"] = compact_tools(payload["tools"], messages)
                     payload_changed = True
             if (

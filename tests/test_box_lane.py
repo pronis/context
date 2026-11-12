@@ -875,3 +875,45 @@ async def test_any_local_with_no_box_and_no_card_says_so(owner, tiiny, llama, bo
     assert message.startswith("no local model answers: no AI box is reachable")
     assert "this computer's own model is not running" in message
     assert named.json()["error"]["message"].startswith("upstream ")
+
+
+def _grep_tool() -> dict:
+    return {"type": "function", "function": {
+        "name": "grep", "description": "Search files.",
+        "parameters": {"type": "object", "properties": {"pattern": {"type": "string"}}}}}
+
+
+def _long_history_after_a_grep(model: str) -> dict:
+    # ~6000 tokens: past half of this card's 8192 window, a sliver of the box's 131072.
+    return {"model": model, "tools": [_grep_tool()], "messages": [
+        {"role": "user", "content": "find it " + "word " * 24000},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function",
+         "function": {"name": "grep", "arguments": '{"pattern": "x"}'}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "nothing"},
+        {"role": "user", "content": "again"}]}
+
+
+@pytest.mark.parametrize("model", [boxes.ANY_LOCAL, "box/tiiny/Ornith-1.0-35B"])
+async def test_a_chat_bound_for_a_box_keeps_its_tool_schemas_within_the_boxs_window(
+    owner, tiiny, llama, box_on, boxes_file, tmp_path, model
+):
+    # 2026-11-12: with this box's llama-server off, compaction measured every Tiiny request
+    # against the card's fallback window (8192), so a 16k-token lane step on a 131072-token
+    # Qwen lost grep's and read's parameters and the model called them with no arguments.
+    (tmp_path / "box-last.json").write_text(
+        json.dumps({"tiiny": {"model": "Ornith-1.0-35B", "window": 131072}}))
+    async with talk(owner) as c:
+        response = await within(c.post(CHAT, json=_long_history_after_a_grep(model), headers=OWNER))
+    assert response.status_code == 200
+    sent = [json.loads(r.content) for r in tiiny.seen if r.url.path == CHAT]
+    assert len(sent) == 1
+    grep = sent[0]["tools"][0]["function"]
+    assert grep["parameters"]["properties"] == {"pattern": {"type": "string"}}
+
+
+async def test_a_long_chat_for_this_card_still_compacts_its_tool_schemas(owner, llama, boxes_file):
+    async with talk(owner) as c:
+        long_chat = _long_history_after_a_grep("some-gguf")
+        response = await within(c.post(CHAT, json=long_chat, headers=OWNER))
+    assert response.status_code == 200
+    assert "properties" not in json.dumps(json.loads(llama.chats[-1].content)["tools"])
