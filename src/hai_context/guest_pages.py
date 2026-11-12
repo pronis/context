@@ -13,6 +13,7 @@ no session, no event stream. The JSON-RPC methods are the stdio server's (`memor
 
 from __future__ import annotations
 
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,21 @@ from hai_context.memory.memoryfield import MemoryField, Page, _category
 
 #: What a guest's app reads when the owner's `sharing.json` names no `pages`.
 DEFAULT_PAGES = ("skills/hai-write", "skills/hai-think", "skills/hai-research")
+
+#: The app's own guides, readable by every guest whatever `pages` lends: what the assistant
+#: reads before answering about the app, OpenJarvis or HAI OS. Page id to file in hai-os `docs/`.
+GUIDES = {
+    "guide-guest-app": "guest-guide.html",
+    "guide-borrowed-ai": "borrowed-ai.html",
+}
+DOCS = Path(__file__).resolve().parents[3] / "docs"
+
+READ_GUIDES = (
+    " Also reads this app's guides: page_id guide-guest-app (installing, using and fixing the "
+    "app, what it can do) and guide-borrowed-ai (how borrowing someone's model works, what "
+    "they can and cannot see). Read the right one before answering any question about this "
+    "app, OpenJarvis, HAI OS, or the model and where it runs."
+)
 
 TOOLS = [
     {
@@ -41,7 +57,8 @@ TOOLS = [
     },
     {
         "name": "pages_read",
-        "description": "Read one shared page in full, by the page_id a search returned.",
+        "description": "Read one shared page in full, by the page_id a search returned."
+        + READ_GUIDES,
         "inputSchema": {
             "type": "object",
             "properties": {"page_id": {"type": "string"}},
@@ -49,6 +66,58 @@ TOOLS = [
         },
     },
 ]
+
+
+class _GuideText(HTMLParser):
+    """A guide page as plain text: English only (the guides carry French twins in
+    `lang="fr"` elements), no script or style, headings marked, one block per line."""
+
+    SKIP = {"script", "style", "svg", "template", "button"}
+    VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
+            "source", "track", "wbr"}  # fmt: skip
+    BLOCKS = {"p", "li", "tr", "h1", "h2", "h3", "h4", "div", "section", "pre", "td", "th"}
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.out: list[str] = []
+        self.stack: list[bool] = []  # per open element: does it hide its content
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in self.VOID:
+            return
+        lang = dict(attrs).get("lang") or ""
+        hidden = tag in self.SKIP or bool(lang and not lang.startswith("en"))
+        self.stack.append(hidden)
+        if tag in self.BLOCKS:
+            self.out.append("\n")
+        if tag in {"h1", "h2", "h3", "h4"} and not any(self.stack):
+            self.out.append("#" * int(tag[1]) + " ")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in self.VOID or not self.stack:
+            return
+        self.stack.pop()
+        if tag in self.BLOCKS:
+            self.out.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if not any(self.stack):
+            self.out.append(data)
+
+    def text(self) -> str:
+        lines = (" ".join(line.split()) for line in "".join(self.out).split("\n"))
+        return "\n".join(line for line in lines if line)
+
+
+def guide(page_id: str, docs: Path = DOCS) -> str | None:
+    """A guide's English text, or None for an id that names no guide."""
+    name = GUIDES.get(page_id)
+    if name is None:
+        return None
+    parser = _GuideText()
+    parser.feed((docs / name).read_text(encoding="utf-8"))
+    parser.close()
+    return parser.text()
 
 
 def lent(page: Page, categories: tuple[str, ...]) -> bool:
@@ -120,11 +189,14 @@ def handle(
     elif method == "tools/call":
         name, args = params.get("name"), params.get("arguments") or {}
         try:
-            if field is None:
-                raise ValueError("the owner shares no pages right now")
             if not isinstance(args, dict):
                 raise ValueError("arguments must be an object")
-            if name == "pages_search":
+            guide_text = guide(str(args.get("page_id", ""))) if name == "pages_read" else None
+            if guide_text is not None:
+                text = guide_text
+            elif field is None or not categories:
+                raise ValueError("the owner shares no pages right now")
+            elif name == "pages_search":
                 text = search(field, categories, args)
             elif name == "pages_read":
                 text = read(field, categories, plugins, args)

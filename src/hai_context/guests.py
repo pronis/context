@@ -22,7 +22,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import httpx
 from starlette.applications import Starlette
@@ -632,6 +632,37 @@ def _shared_loaded(
     return Loaded(Path(file).stem if file else upstream_id, upstream_id)
 
 
+def where_line(model: str, on_box: bool) -> str:
+    """The line that tells a guest's model what it is and where it runs."""
+    host = "a separate AI box the host owns" if on_box else "the host's computer"
+    return (
+        f"Where you run: your model is {model}, running on {host}, not a cloud service. "
+        "The app reaches it over the host's private network (Tailscale); your tools, files "
+        "and conversations stay on the person's own device. Before answering any question "
+        "about this app, OpenJarvis, HAI OS, or the model and where it runs, read the guide "
+        "with pages_read (page_id guide-guest-app, or guide-borrowed-ai for how borrowing a "
+        "model works) and answer from it."
+    )
+
+
+def stamp_where(messages: Any, model: str, on_box: bool) -> Any:
+    """`messages` with the where-line at the end of the first system message (one is added
+    when there is none), so the cached start of the prompt stays the same."""
+    if not isinstance(messages, list) or not messages:
+        return messages
+    line = where_line(model, on_box)
+    first = messages[0]
+    if isinstance(first, dict) and first.get("role") == "system":
+        content = first.get("content")
+        if isinstance(content, str):
+            return [{**first, "content": f"{content}\n\n{line}"}, *messages[1:]]
+        if isinstance(content, list):
+            return [{**first, "content": [*content, {"type": "text", "text": line}]},
+                    *messages[1:]]  # fmt: skip
+        return messages
+    return [{"role": "system", "content": line}, *messages]
+
+
 def _stem(name: str) -> str:
     return name[: -len(".gguf")] if name.lower().endswith(".gguf") else name
 
@@ -1066,6 +1097,8 @@ def create_guest_app(
             marks: set[object] = set()
         else:
             marks = busy.setdefault(login, set())
+            # The guest's own assistant asked "what are you running on?" answered OpenRouter.
+            body["messages"] = stamp_where(body["messages"], model, on_box is not None)
         if len(marks) >= settings.requests_per_login:
             return _error(
                 429,
@@ -1233,9 +1266,8 @@ def create_guest_app(
 
     async def pages(request: Request, settings: Sharing, login: str) -> Response:
         """The owner's pages, read-only (`guest_pages`), and his research (`guest_research`).
-        The pages are not the model: no gate, no tally. A research run's model calls are."""
-        if not settings.pages and not settings.research:
-            return _error(403, "the owner shares no pages", "pages_off")
+        The pages are not the model: no gate, no tally. A research run's model calls are.
+        The app's guides are always readable, so nothing lent is no refusal."""
         try:
             raw = await _read_capped(request, MAX_MCP_BYTES)
         except ClientDisconnect:
@@ -1270,7 +1302,9 @@ def create_guest_app(
         if reply is None:  # a notification
             return Response(status_code=202)
         if message.get("method") == "tools/list" and "result" in reply:
-            lent = reply["result"]["tools"] if settings.pages else []
+            # With no pages lent, reading still serves the app's guides.
+            tools = reply["result"]["tools"]
+            lent = [t for t in tools if settings.pages or t["name"] == "pages_read"]
             reply["result"]["tools"] = lent + ([guest_research.TOOL] if settings.research else [])
         return JSONResponse(reply)
 

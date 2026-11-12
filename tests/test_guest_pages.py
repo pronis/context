@@ -148,7 +148,8 @@ async def test_the_door_checks_come_first(door, sharing, field):
         closed = await guest.post(MCP, headers=LOGIN, json=rpc(1, "tools/list"))
     assert (stranger.status_code, anonymous.status_code) == (403, 401)
     assert listing.status_code == 404
-    assert off.status_code == 403 and off.json()["error"]["type"] == "pages_off"
+    # Nothing lent still lists the reader, for the app's guides.
+    assert [t["name"] for t in off.json()["result"]["tools"]] == ["pages_read"]
     assert closed.status_code == 503
 
 
@@ -167,3 +168,28 @@ def test_the_lent_categories_default_to_the_skills_and_fail_closed(sharing_file)
     assert categories_of(["skills/hai-write", 3, "", "../seams"]) == ("skills/hai-write", "seams")
     sharing_file.write_text(json.dumps({**SHARING, "pages": ["skills/hai-think"]}))
     assert read_sharing().pages == ("skills/hai-think",)
+
+
+async def test_a_guest_reads_the_app_guides_in_english_text_even_with_no_pages_lent(
+    door, sharing, field
+):
+    sharing(pages=[])
+    async with talk(door) as guest:
+
+        async def read(page: str) -> httpx.Response:
+            return await guest.post(MCP, headers=LOGIN, json=call(1, "pages_read", page_id=page))
+
+        tools = await guest.post(MCP, headers=LOGIN, json=rpc(1, "tools/list"))
+        guide = await read("guide-guest-app")
+        borrowed = await read("guide-borrowed-ai")
+        skill = await read(page_id(field, "skills/hai-write"))
+    listed = {t["name"]: t for t in tools.json()["result"]["tools"]}
+    # With no pages lent, reading still serves the guides, and its description names them.
+    assert "pages_search" not in listed
+    assert "guide-guest-app" in listed["pages_read"]["description"]
+    text = guide.json()["result"]["content"][0]["text"]
+    assert guide.json()["result"]["isError"] is False
+    assert "When something goes wrong" in text and "Quand ça ne marche pas" not in text
+    assert "<span" not in text and "<div" not in text and "function(" not in text
+    assert len(borrowed.json()["result"]["content"][0]["text"]) > 1000
+    assert skill.json()["result"]["isError"] is True  # the lent pages stay off

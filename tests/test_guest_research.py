@@ -107,9 +107,9 @@ async def test_research_is_listed_beside_the_pages_and_follows_both_switches(
         sharing(research=False)
         assert await names(guest) == ["pages_search", "pages_read"]
         sharing(pages=[])
-        assert await names(guest) == ["research"]
+        assert await names(guest) == ["pages_read", "research"]
         sharing(pages=[], research=False)
-        assert (await guest.post(MCP, headers=LOGIN, json=listing(2))).status_code == 403
+        assert await names(guest) == ["pages_read"]  # the app's guides
 
 
 async def test_a_run_is_web_only_unsaved_without_critic_and_calls_the_model_as_the_guest(

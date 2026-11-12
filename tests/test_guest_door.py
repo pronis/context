@@ -1036,3 +1036,23 @@ async def test_a_lent_researchs_own_calls_do_not_count_against_the_login(
 
     assert [a.status_code for a in answers] == [200, 200, 200, 200]
     assert (refused.status_code, refused.json()["error"]["code"]) == (429, "busy")
+
+
+async def test_the_model_learns_what_it_is_and_where_it_runs(door, sharing, model):
+    plain = chat()
+    with_system = chat()
+    system = {"role": "system", "content": "You are OpenJarvis."}
+    with_system["messages"] = [system, *plain["messages"]]
+    async with talk(door) as guest:
+        await within(guest.post(CHAT, headers=LOGIN, json=plain))
+        await within(guest.post(CHAT, headers=LOGIN, json=with_system))
+
+    first, second = (json.loads(r.content)["messages"] for r in model.chats)
+    # A conversation with no system prompt gets one; one that has it gets the line at its end,
+    # so it stays one system message and the prompt's start (the cached prefix) is unchanged.
+    assert first[0]["role"] == "system" and first[1:] == plain["messages"]
+    assert second[0]["content"].startswith("You are OpenJarvis.\n\n")
+    assert [m["role"] for m in second].count("system") == 1
+    for stamp in (first[0]["content"], second[0]["content"]):
+        assert "model-a" in stamp and "host's computer" in stamp
+        assert "guide-guest-app" in stamp and "not a cloud service" in stamp
