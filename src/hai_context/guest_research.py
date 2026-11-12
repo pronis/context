@@ -73,6 +73,10 @@ PROGRESS_PREFIX = "progress: "
 Progress = Callable[[str], Awaitable[None]]
 
 BUSY = "Another research is running for someone right now; try again in a few minutes."
+# Said after every failed run. "Try again later" alone made an agent start a second
+# 10-minute run on its own (owner's phone, 2026-11-11).
+REPORT = ("Tell the person the research failed and why; do not run the research again"
+          " unless they ask.")  # fmt: skip
 
 
 def command(repo_root: Path | None = None) -> list[str]:
@@ -142,12 +146,14 @@ def failure(error: str) -> str:
     """What the guest is told when a run fails: never the CLI's text, which can name a path
     or this box's addresses."""
     if "503" in error:
-        return "The owner's model is busy right now; try the research again later."
-    if "429" in error:
-        return "Today's allowance on the owner's model is used up; the research stopped."
-    if "nothing readable" in error or "no claim" in error:
-        return "The research found no page it could cite for this question; try other words."
-    return "The research did not finish; try again later."
+        why = "The owner's model was busy, so the research stopped."
+    elif "429" in error:
+        why = "Today's allowance on the owner's model is used up; the research stopped."
+    elif "nothing readable" in error or "no claim" in error:
+        why = "The research found no page it could cite for this question; other words may work."
+    else:
+        why = "The research did not finish."
+    return f"{why} {REPORT}"
 
 
 async def _stop(proc: asyncio.subprocess.Process) -> None:
@@ -258,7 +264,8 @@ class Researcher:
             out, err = await asyncio.wait_for(finish(), timeout)
         except TimeoutError:
             await _stop(proc)
-            return f"The research ran past {timeout / 60:.0f} minutes and was stopped.", True
+            minutes = f"{timeout / 60:.0f}"
+            return f"The research ran past {minutes} minutes and was stopped. {REPORT}", True
         except asyncio.CancelledError:
             # The guest left: the model must not keep working for nobody.
             await asyncio.shield(_stop(proc))

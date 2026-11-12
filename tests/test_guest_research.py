@@ -224,7 +224,7 @@ async def test_a_failure_is_told_without_the_clis_text(config, sharing, fake_cli
         reply = (await guest.post(MCP, headers=LOGIN, json=call(1, question="bees"))).json()
     text = reply["result"]["content"][0]["text"]
     assert reply["result"]["isError"] is True
-    assert text == "The owner's model is busy right now; try the research again later."
+    assert text == f"The owner's model was busy, so the research stopped. {guest_research.REPORT}"
     assert "127.0.0.1" not in text
 
 
@@ -256,3 +256,19 @@ async def test_a_caller_with_a_progress_token_gets_each_step_then_the_result(
     assert events[-1]["id"] == 2
     assert events[-1]["result"] == plain.json()["result"]
     assert not events[-1]["result"]["isError"]
+
+
+@pytest.mark.parametrize(
+    "error", ["HTTP 503", "HTTP 429", "nothing readable", "presenter reply was not JSON"])
+def test_every_failed_run_tells_the_agent_to_report_it_not_to_run_again(error):
+    # 2026-11-11: "try again later" made the owner's phone agent start a second 10-minute run
+    text = guest_research.failure(error)
+    assert text.endswith(guest_research.REPORT)
+    assert "try again later" not in text
+
+
+async def test_a_stopped_run_tells_the_agent_to_report_it(config, sharing, fake_cli, monkeypatch):
+    monkeypatch.setitem(guest_research.TIMEOUT_S, "normal", 0.5)
+    async with talk(door(config, fake_cli("slow"))) as guest:
+        reply = (await guest.post(MCP, headers=LOGIN, json=call(1, question="bees"))).json()
+    assert reply["result"]["content"][0]["text"].endswith(guest_research.REPORT)
