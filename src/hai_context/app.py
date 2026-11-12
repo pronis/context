@@ -1403,6 +1403,12 @@ def create_app(
                 response = await (cuttable(sending) if gathering else sending)
             except httpx.HTTPError as exc:
                 store.finish(exchange_id, status=None, error=f"{type(exc).__name__}: {exc}")
+                if model == ANY_LOCAL:
+                    # Only here once every box was passed over: say that, not the card's port.
+                    return _error(502, (
+                        "no local model answers: no AI box is reachable (unplugged, locked or "
+                        "running nothing) and this computer's own model is not running "
+                        f"({config.upstream}: {exc})"), "upstream_error")
                 return _error(
                     502, f"upstream {config.upstream} unreachable: {exc}", "upstream_error"
                 )

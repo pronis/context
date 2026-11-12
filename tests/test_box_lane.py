@@ -857,3 +857,21 @@ async def test_the_plain_list_stays_an_error_with_no_box_to_answer(owner, llama,
     async with talk(owner) as c:
         answer = await within(c.get("/v1/models", headers=OWNER))
     assert answer.status_code >= 500
+
+
+async def test_any_local_with_no_box_and_no_card_says_so(owner, tiiny, llama, box_on, monkeypatch):
+    # The Tiiny dropped off USB with this box's llama-server switched off (2026-11-12): 2170
+    # chats came back "upstream http://127.0.0.1:... unreachable", naming a port, not the cause.
+    async def down(_request):
+        raise httpx.ConnectError("connection refused")
+
+    box_on(url="http://172.16.9.9")
+    monkeypatch.setattr(llama, "handle_async_request", down)
+    async with talk(owner) as c:
+        response = await within(c.post(CHAT, json=chat(model=boxes.ANY_LOCAL), headers=OWNER))
+        named = await within(c.post(CHAT, json=chat(model="some-gguf"), headers=OWNER))
+    assert response.status_code == 502
+    message = response.json()["error"]["message"]
+    assert message.startswith("no local model answers: no AI box is reachable")
+    assert "this computer's own model is not running" in message
+    assert named.json()["error"]["message"].startswith("upstream ")
