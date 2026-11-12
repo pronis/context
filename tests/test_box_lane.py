@@ -830,3 +830,30 @@ async def test_a_background_request_waits_for_the_owners_request_on_the_box(
         tiiny.go.set()
         assert (await within(first)).status_code == 200
         assert (await within(later)).status_code == 200
+
+
+async def test_the_plain_list_answers_any_local_while_this_box_runs_no_model(
+    owner, llama, tiiny, box_on, monkeypatch
+):
+    # The engine's health probe is this list; with this box's llama-server switched off and a
+    # box plugged in, `any-local` still answers there, so the engine must still start (2026-11-12).
+    async def down(_request):
+        raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(llama, "handle_async_request", down)
+    async with talk(owner) as c:
+        answer = await within(c.get("/v1/models", headers=OWNER))
+        stranger = await within(c.get("/v1/models"))
+    assert answer.status_code == 200
+    assert [m["id"] for m in answer.json()["data"]] == ["any-local"]
+    assert stranger.status_code == 401
+
+
+async def test_the_plain_list_stays_an_error_with_no_box_to_answer(owner, llama, monkeypatch):
+    async def down(_request):
+        raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(llama, "handle_async_request", down)
+    async with talk(owner) as c:
+        answer = await within(c.get("/v1/models", headers=OWNER))
+    assert answer.status_code >= 500

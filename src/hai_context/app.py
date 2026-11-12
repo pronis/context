@@ -1625,7 +1625,14 @@ def create_app(
         dot: a friend's box or another own box is asked only when a menu opens."""
         shared = request.query_params.get("shared")
         if shared not in ("only", "boxes"):
-            return await proxy(request)
+            answer = await proxy(request)
+            # This box's llama-server off (a box that loads no model of its own) with a box
+            # plugged in: `any-local` still answers there, so the engine's probe must not fail.
+            if (answer.status_code >= 500 and read_boxes()
+                    and principal(request.headers, config.tokens) is not None):
+                return JSONResponse({"object": "list", "data": [
+                    {"id": ANY_LOCAL, "object": "model", "owned_by": "hai-context"}]})
+            return answer
         if principal(request.headers, config.tokens) is None:
             return _error(401, "local token missing or wrong", "invalid_api_key")
         if shared == "boxes":
