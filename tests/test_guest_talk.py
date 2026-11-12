@@ -135,12 +135,16 @@ def test_a_missing_origin_is_allowed(door, surface):
 
 def test_only_the_talk_kinds_leave_the_door(door, surface):
     with open_talk(door) as phone:
-        phone.send_text(json.dumps({"type": "approval", "id": "x"}))
+        phone.send_text(json.dumps({"type": "terminal.spawn", "key": "x"}))
         phone.send_text("not json at all")
         phone.send_text(json.dumps(["chat"]))
+        phone.send_text(json.dumps({"type": "approval", "id": "x", "decision": "deny"}))
         phone.send_text(json.dumps({"type": "chat.stop"}))
-        surface.wait_for(2)
-    assert [json.loads(f) for f in surface.got[1:]] == [{"type": "chat.stop"}]
+        surface.wait_for(3)
+    assert [json.loads(f) for f in surface.got[1:]] == [
+        {"type": "approval", "id": "x", "decision": "deny"},
+        {"type": "chat.stop"},
+    ]
 
 
 def within(seconds: float, fn):

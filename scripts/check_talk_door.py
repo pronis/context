@@ -77,7 +77,8 @@ async def main():
         url, additional_headers={"Origin": "http://tauri.localhost", LOGIN_HEADER: OWNER}
     ) as ws:
         print("owner first frame", json.loads(await ws.recv())["type"])
-        await ws.send(json.dumps({"type": "approval", "id": "x"}))
+        await ws.send(json.dumps({"type": "terminal.spawn", "key": "x"}))
+        await ws.send(json.dumps({"type": "approval", "id": "x", "decision": "deny"}))
         await ws.send(json.dumps({"type": "chat.stop"}))
         await asyncio.sleep(0.5)
     print("surface got kinds", [g.get("type", "token" if "token" in g else "?") for g in got])
