@@ -28,8 +28,11 @@ import httpx
 from starlette.applications import Starlette
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
-from starlette.routing import Route
+from starlette.routing import Route, WebSocketRoute
 from starlette.types import Receive, Scope, Send
+from starlette.websockets import WebSocket, WebSocketDisconnect
+from websockets.asyncio.client import connect as surface_connect
+from websockets.exceptions import ConnectionClosed
 
 from hai_context import guest_engines, guest_pages, guest_research
 from hai_context.cloud import usage_of, usage_of_answer
@@ -55,6 +58,10 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_SHARING_FILE = "~/.config/hai/sharing.json"
 LOGIN_HEADER = "tailscale-user-login"
+# What the owner's phone may send to hai-surface through `/talk`; hai-surface's `phone`
+# principal enforces the same list, and the door drops the rest before they leave.
+TALK_KINDS = frozenset({"chat", "chat.stop", "resync", "talk.list", "talk.new", "talk.open"})
+TALK_FRAME_BYTES = 256 * 1024
 POLICY_FINISH = "finish"
 POLICY_STOP = "stop"
 # A client that must get the model it named (a box using this one through its shared lane)
@@ -858,6 +865,70 @@ def create_guest_app(
                               "owner_only")  # fmt: skip
         return await engines.proxy(request, who)
 
+    async def talk(phone: WebSocket) -> None:
+        """The owner's phone, relayed to the cockpit's Talk socket. Refused before the socket is
+        accepted: a web page would carry the viewer's identity, and a guest never gets Talk.
+        Nothing here logs a frame's content or the login."""
+        origin = phone.headers.get("origin")
+        who = phone.headers.get(LOGIN_HEADER, "").strip().lower()
+        if (origin is not None and origin not in guest_engines.APP_ORIGINS) or not (
+            owner is not None and who and await owner.is_owner(who)
+        ):
+            await phone.close(1008)
+            return
+        await phone.accept()
+        token = config.tokens.get("phone")
+        if not token:
+            await phone.close(1011, "the phone token is not set up; re-run install.sh")
+            return
+        logger.info("talk: phone connected")
+        try:
+            async with surface_connect(config.surface_url, max_size=None) as surface:
+                await surface.send(json.dumps({"token": token}))
+
+                async def down() -> None:
+                    async for frame in surface:
+                        if isinstance(frame, bytes):
+                            await phone.send_bytes(frame)
+                        else:
+                            await phone.send_text(frame)
+
+                async def up() -> None:
+                    while True:
+                        message = await phone.receive()
+                        if message["type"] == "websocket.disconnect":
+                            return
+                        raw = message.get("text")
+                        if raw is None:
+                            raw = (message.get("bytes") or b"").decode("utf-8", "replace")
+                        if len(raw.encode()) > TALK_FRAME_BYTES:
+                            await phone.close(1009)
+                            return
+                        try:
+                            frame = json.loads(raw)
+                        except ValueError:
+                            frame = None
+                        kind = frame.get("type") if isinstance(frame, dict) else None
+                        if kind in TALK_KINDS:
+                            await surface.send(raw)
+                        else:
+                            logger.debug("talk: dropped a phone frame of kind %r", str(kind)[:40])
+
+                tasks = [asyncio.ensure_future(down()), asyncio.ensure_future(up())]
+                try:
+                    await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    for task in tasks:
+                        task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
+        except (OSError, ConnectionClosed, WebSocketDisconnect, RuntimeError) as exc:
+            logger.info("talk: relay ended (%s)", type(exc).__name__)
+        try:
+            await phone.close()
+        except (RuntimeError, WebSocketDisconnect):
+            pass  # already closed by either side
+        logger.info("talk: phone disconnected")
+
     # login -> (hour, POSTs this hour). Memory only: never written, gone with the process.
     posted: dict[str, tuple[str, int]] = {}
     opened_reviews: list[Reviews] = []
@@ -1445,6 +1516,7 @@ def create_guest_app(
     app = Starlette(
         # One catch-all, so a wrong method or path is a 404 and not a 405 that names a route.
         routes=[
+            WebSocketRoute("/talk", talk),
             Route(
                 "/{rest:path}",
                 door,

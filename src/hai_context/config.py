@@ -129,6 +129,8 @@ class Config:
     # below it they cross whole, so the prompt prefix llama-server caches stays the same
     # from one step to the next (D.112).
     tool_compact_share: float = 0.5
+    # hai-surface's AG-UI socket, which the door's `/talk` relays the owner's phone to.
+    surface_url: str = "ws://127.0.0.1:18700/"
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.tool_compact_share <= 1.0:
@@ -201,6 +203,7 @@ class Config:
                 s.strip() for s in env.get("HAI_CONCEPT_SOURCES", "").split(",") if s.strip()
             ),
             tool_compact_share=float(env.get("HAI_TOOL_COMPACT_SHARE", "0.5")),
+            surface_url=env.get("HAI_SURFACE_URL", "ws://127.0.0.1:18700/"),
         )
 
 
