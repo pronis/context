@@ -1,0 +1,2 @@
+# pytest writes its own README here; git ignores it from inside, which prettier never reads.
+.pytest_cache/
