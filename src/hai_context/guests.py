@@ -93,6 +93,7 @@ MAX_QUERY_CHARS = 500
 # each resolves to the installer the current manifest names (manifest, platform or None).
 STABLE_UPDATES = {
     "OpenJarvis_latest_amd64.AppImage": ("latest.json", "linux-x86_64"),
+    "OpenJarvis_latest_amd64.deb": ("latest.json", "linux-x86_64-deb"),
     "OpenJarvis_latest_x64-setup.exe": ("latest.json", "windows-x86_64"),
     "HAI-OS_latest.apk": ("android.json", None),
 }

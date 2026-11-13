@@ -132,12 +132,14 @@ async def test_the_owner_build_reaches_only_the_owner(config, sharing_file, fold
 @pytest.mark.parametrize(
     ("stable", "served"),
     [("OpenJarvis_latest_amd64.AppImage", b"ELF linux 1.0.7"),
+     ("OpenJarvis_latest_amd64.deb", b"!<arch> deb 1.0.7"),
      ("OpenJarvis_latest_x64-setup.exe", b"MZ windows 1.0.7"),
      ("HAI-OS_latest.apk", b"PK android 1.0.7")],
 )  # fmt: skip
 async def test_a_stable_name_serves_what_the_manifest_names(door, folder, stable, served):
     # A link mailed to a guest outlives the release it was written in.
     files = {"linux-x86_64": "OpenJarvis_1.0.7_amd64.AppImage",
+             "linux-x86_64-deb": "OpenJarvis_1.0.7_amd64.deb",
              "windows-x86_64": "OpenJarvis_1.0.7_x64-setup.exe"}  # fmt: skip
     url = "https://door.example:18710/updates/"
     platforms = {key: {"signature": "s", "url": url + name} for key, name in files.items()}
@@ -146,6 +148,7 @@ async def test_a_stable_name_serves_what_the_manifest_names(door, folder, stable
     (folder / "android.json").write_text(json.dumps(android))
     (folder / files["linux-x86_64"]).write_bytes(b"ELF linux 1.0.7")
     (folder / files["windows-x86_64"]).write_bytes(b"MZ windows 1.0.7")
+    (folder / files["linux-x86_64-deb"]).write_bytes(b"!<arch> deb 1.0.7")
     (folder / "HAI-OS_1.0.7.apk").write_bytes(b"PK android 1.0.7")
     async with talk(door) as guest:
         answer = await guest.get(f"/updates/{stable}", headers=LOGIN)
