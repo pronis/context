@@ -382,6 +382,16 @@ class Gate:
             "waiting": [t.login for t in self.order()],
         }
 
+    def counts(self, ticket: Ticket | None = None) -> dict:
+        """What a waiting friend may be told: numbers and one flag, never a login. With a
+        ticket, `friends_ahead` is the friends in front of it; without, all those waiting."""
+        waiting = self.order()
+        return {
+            "owner_requests": self._owners,
+            "friend_answered": self._running is not None,
+            "friends_ahead": waiting.index(ticket) if ticket in waiting else len(waiting),
+        }
+
     @asynccontextmanager
     async def guest(self, login: str = "") -> AsyncIterator[asyncio.Event]:
         cancel = await self.admit_guest(login)

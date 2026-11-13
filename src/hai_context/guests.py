@@ -188,6 +188,8 @@ class Sharing:
     speech: bool = True
     # Image generation (`POST /v1/images/generations`) on `image_box`; off unless he asks.
     images: bool = False
+    # A picture sent where no box is lent goes to the card's model; off, 4xx `no_vision`.
+    card_reads_images: bool = False
     # When a guest goes while the owner works (`gate.py`): `strict`, or `turns`.
     priority: str = PRIORITY_STRICT
     guest_turn_after: int = DEFAULT_GUEST_TURN_AFTER
@@ -282,6 +284,7 @@ def read_sharing(path: Path | None = None) -> Sharing:
         research=raw.get("research") is not False,
         speech=raw.get("speech") is not False,
         images=raw.get("images") is True,
+        card_reads_images=raw.get("card_reads_images") is True,
         gpu_yield=raw.get("gpu_yield") is not False,
         gpu_unload=raw.get("gpu_unload") is not False,
         gpu_ignore=tuple(
@@ -660,6 +663,18 @@ def stamp_where(messages: Any, model: str, on_box: bool) -> Any:
     return stamp_system(messages, where_line(model, on_box))
 
 
+def pick_box(offers: dict, settings: Sharing, wanted: str, strict: bool, image: bool = False):
+    """The lent box a chat for `wanted` is served on, or None for the card. A placeholder name
+    (not one the owner lists for this card, and not asked strictly) goes to the box lent to
+    this guest when it runs a chat model; a picture goes there whatever the name, because the
+    card's model may not see it. The card is the fallback."""
+    on_box = offers.get(wanted)
+    listed = {m.lower() for m in settings.models} | {_stem(m).lower() for m in settings.models}
+    if on_box is None and offers and (image or (not strict and wanted not in listed)):
+        on_box = next(iter(offers.values()))
+    return on_box
+
+
 def _stem(name: str) -> str:
     return name[: -len(".gguf")] if name.lower().endswith(".gguf") else name
 
@@ -981,6 +996,33 @@ def create_guest_app(
         opened_reviews[0].add(review)
         return app_readable(request, Response(status_code=204))
 
+    async def queue_call(request: Request) -> Response:
+        """`GET /queue?model=<id>`, for the guest app: how busy the lane that model is served
+        on is, as counts. Same identity check as a review; nothing here logs or names a login."""
+        origin = request.headers.get("origin")
+        if origin is not None and origin not in guest_engines.APP_ORIGINS:
+            return _error(403, "only the HAI app may ask", "bad_origin")
+        if request.method == "OPTIONS":
+            return engines.preflight(request)
+        if request.method != "GET":
+            return app_readable(request, _error(404, "not found", "not_found"))
+        who = request.headers.get(LOGIN_HEADER, "").strip().lower()
+        settings, refusal = refused(who)
+        if refusal is not None and not (owner is not None and who and await owner.is_owner(who)):
+            return app_readable(request, refusal)
+        offers = await boxes.offered(settings.boxes) if boxes is not None and settings.boxes \
+            else {}  # fmt: skip
+        strict = request.headers.get(STRICT_HEADER, "").strip() == "1"
+        on_box = pick_box(offers, settings, request.query_params.get("model", "").lower(), strict)
+        lane = boxes.gate(on_box[0].name) if on_box is not None and boxes is not None else gate
+        seen = lane.counts()
+        return app_readable(request, JSONResponse({
+            "busy": bool(seen["owner_requests"] or seen["friend_answered"]
+                         or seen["friends_ahead"]),  # fmt: skip
+            "owner_requests": seen["owner_requests"],
+            "friend_answered": seen["friend_answered"],
+            "friends_waiting": seen["friends_ahead"]}))
+
     async def door(request: Request) -> Response:
         path = request.url.path
         if path.startswith("/as/"):
@@ -1012,6 +1054,8 @@ def create_guest_app(
             return response
         if path in ("/reviews", "/reviews/owner"):
             return await review_call(request)
+        if path == "/queue":
+            return await queue_call(request)
         # Tailscale Serve sets this header and strips a client's copy; the listener is loopback
         # only, so nothing else can. The guest's Authorization header is never read.
         login = request.headers.get(LOGIN_HEADER, "").strip().lower()
@@ -1107,14 +1151,13 @@ def create_guest_app(
         if body is None:
             return _error(400, "expected a JSON chat body with messages", "invalid_request")
         wanted = str(body.get("model", "")).lower()
-        listed_names = {m.lower() for m in settings.models} | {
-            _stem(m).lower() for m in settings.models}
         strict = request.headers.get(STRICT_HEADER, "").strip() == "1"
-        on_box = offers.get(wanted)
-        # A placeholder name (not one the owner lists for this card, and not asked strictly)
-        # goes to the box lent to this guest when it runs a chat model; the card is the fallback.
-        if on_box is None and offers and not strict and wanted not in listed_names:
-            on_box = next(iter(offers.values()))
+        from hai_context.boxes import image_count  # boxes.py imports this module
+
+        pictured = image_count(body) > 0
+        on_box = pick_box(offers, settings, wanted, strict, pictured)
+        if on_box is None and pictured and not settings.card_reads_images:
+            return _error(400, "this model cannot read pictures", "no_vision")
         if on_box is None:
             # Before anything asks the model server, which could load the model onto the card.
             # The program is not named: what the owner runs is not the guest's to know.
@@ -1299,6 +1342,7 @@ def create_guest_app(
                 if left <= 0:
                     yield f"data: {json.dumps(QUEUE_TIMEOUT_ERROR)}\n\ndata: [DONE]\n\n".encode()
                     return
+                yield f": queue-detail {json.dumps(holder.counts(ticket))}\n\n".encode()
                 yield f": queued {holder.ahead(ticket)}\n\n".encode()
                 await asyncio.wait({ticket.ready}, timeout=min(QUEUED_EVERY_S, left))
             inner = held["inner"] = await answer(ticket.cancel)

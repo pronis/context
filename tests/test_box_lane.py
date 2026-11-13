@@ -917,3 +917,39 @@ async def test_a_long_chat_for_this_card_still_compacts_its_tool_schemas(owner, 
         response = await within(c.post(CHAT, json=long_chat, headers=OWNER))
     assert response.status_code == 200
     assert "properties" not in json.dumps(json.loads(llama.chats[-1].content)["tools"])
+
+
+# -- a picture goes where it can be read -------------------------------------------------
+
+
+async def test_a_picture_goes_to_the_lent_box_whatever_model_it_names(door, lent, tiiny, llama):
+    body = chat(model="model-a", stream=False)  # the card's own, text-only model
+    body["messages"] = photos_chat("data:a")
+    async with talk(door) as g:
+        response = await within(g.post(CHAT, json=body, headers=LOGIN))
+    assert response.status_code == 200, response.text
+    assert [images_in(b) for b in chats_sent(tiiny)] == [1]
+    assert llama.chats == []
+
+
+async def test_a_picture_with_no_lent_box_is_no_vision_and_never_reaches_the_card(
+    door, tiiny, llama, sharing_file
+):
+    sharing_file.write_text(json.dumps(SHARING))  # no box lent
+    body = chat(model="model-a", stream=False)
+    body["messages"] = photos_chat("data:a")
+    async with talk(door) as g:
+        response = await within(g.post(CHAT, json=body, headers=LOGIN))
+    assert response.status_code == 400
+    assert response.json()["error"] == {"message": "this model cannot read pictures",
+                                        "type": "no_vision", "code": "no_vision"}  # fmt: skip
+    assert llama.chats == [] and chats_sent(tiiny) == []
+
+
+async def test_the_owner_may_say_the_card_reads_pictures(door, llama, sharing_file):
+    sharing_file.write_text(json.dumps({**SHARING, "card_reads_images": True}))
+    body = chat(model="model-a", stream=False)
+    body["messages"] = photos_chat("data:a")
+    async with talk(door) as g:
+        response = await within(g.post(CHAT, json=body, headers=LOGIN))
+    assert response.status_code == 200 and len(llama.chats) == 1

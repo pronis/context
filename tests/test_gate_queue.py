@@ -141,7 +141,8 @@ async def test_a_waiting_streaming_guest_hears_its_place_then_gets_the_answer(
         answer = await within(guest_call)
 
     assert answer.status_code == 200
-    assert answer.content.startswith(b": queued 1\n\n")
+    detail = b': queue-detail {"owner_requests": 1, "friend_answered": false, "friends_ahead": 0}'
+    assert answer.content.startswith(detail + b"\n\n: queued 1\n\n")  # detail comes first
     assert b'"content":"hi"' in answer.content and answer.content.endswith(b"data: [DONE]\n\n")
     assert len(model.chats) == 2
     assert owner_app.state.gate.snapshot() == {"owner_requests": 0, "running": None,
@@ -223,3 +224,41 @@ async def test_an_owner_request_holds_this_card_before_its_own_work_ends(owner_a
     sent = [json.loads(r.content)["messages"][-1]["content"] for r in model.chats]
     assert sent == ["owner", "job"]
     assert gate._owners == 0
+
+
+APP = {"origin": "https://tauri.localhost"}
+
+
+async def test_the_queue_route_counts_the_lane_and_never_names_a_login(
+    door, owner_app, sharing, model
+):
+    async with talk(owner_app) as owner, talk(door) as guest:
+        idle = await guest.get("/queue?model=model-a", headers=ANA | APP)
+        owner_call = owner_chat(owner, "slow")
+        await settle()
+        waiting = asyncio.ensure_future(guest.post(CHAT, headers=ANA, json=chat()))
+        await settle()
+        ben = {"tailscale-user-login": "ben@example"}
+        seen = await guest.get("/queue?model=model-a", headers=ben | APP)
+        model.go.set()
+        await within(owner_call)
+        await within(waiting)
+
+    assert idle.status_code == 200
+    assert idle.json() == {"busy": False, "owner_requests": 0, "friend_answered": False,
+                           "friends_waiting": 0}  # fmt: skip
+    assert seen.json() == {"busy": True, "owner_requests": 1, "friend_answered": False,
+                           "friends_waiting": 1}  # fmt: skip
+    assert idle.headers["access-control-allow-origin"] == APP["origin"]
+    assert "ana" not in seen.text
+
+
+async def test_the_queue_route_refuses_without_a_guest_identity(door, sharing):
+    async with talk(door) as guest:
+        none = await guest.get("/queue?model=model-a", headers=APP)
+        stranger = await guest.get("/queue?model=model-a",
+                                   headers={"tailscale-user-login": "eve@example"} | APP)
+        foreign = await guest.get("/queue?model=model-a",
+                                  headers=ANA | {"origin": "https://evil.example"})
+    assert (none.status_code, stranger.status_code, foreign.status_code) == (401, 403, 403)
+    assert none.json()["error"]["code"] == "unauthenticated"

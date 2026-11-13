@@ -164,7 +164,8 @@ def test_the_owner_read_orders_by_hour_then_shuffles_and_names_no_one(tmp_path):
     for read in seen:
         assert [r["question"] for r in read][-1] == "late"
         assert set(read[0]) == {
-            "question", "answer", "model", "app_version", "conversation", "hour"}
+            "question", "answer", "model", "app_version", "conversation", "hour", "note",
+            "flagged"}
         hours = [r["hour"] for r in read]
         assert hours == sorted(hours)
     # Thirty rows in one hour come back in insertion order every time only by a fluke.
@@ -186,6 +187,7 @@ async def test_the_owner_route_needs_the_surface_token(config, tmp_path):
     assert (none.status_code, gateway.status_code, cockpit.status_code) == (401, 403, 200)
     got = cockpit.json()["reviews"]
     assert len(got) == 1
+    assert (got[0]["note"], got[0]["flagged"]) == ("", None)
     assert "login" not in json.dumps(got).lower()
 
 
@@ -279,3 +281,53 @@ def test_a_store_made_before_chats_gains_the_column_and_keeps_its_rows(tmp_path)
     assert store.read()[0]["question"] == "q"
     store.add(valid(CHAT))
     assert [r["conversation"] for r in store.read()].count(CHAT["conversation"]) == 1
+
+
+CHAT_BODY = {"conversation": [{"role": "user", "content": "q"},
+                              {"role": "assistant", "content": "a"}],
+             "model": "m", "app_version": "1.0.19"}  # fmt: skip
+
+
+def test_an_old_1_0_18_chat_body_is_still_valid_and_has_no_note():
+    old = {k: v for k, v in CHAT_BODY.items() if k != "app_version"} | {"app_version": "1.0.18"}
+    row = valid(old)
+    assert row is not None and row["note"] == "" and row["flagged"] is None
+    assert valid(GOOD) is not None  # the question and answer form too
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"note": "x" * 2001}, {"note": 5}, {"flagged": 0}, {"flagged": 2}, {"flagged": -1},
+     {"flagged": True}, {"flagged": "1"}, {"flagged": None}],
+)  # fmt: skip
+def test_a_note_or_flag_that_breaks_the_contract_is_refused(extra):
+    # flagged 0 is the user turn, 2 is past the end
+    assert valid(CHAT_BODY | extra) is None
+
+
+def test_a_note_and_a_flag_on_an_answer_are_valid_and_the_question_form_takes_neither():
+    assert valid(CHAT_BODY | {"note": "x" * 2000, "flagged": 1}) is not None
+    assert valid(CHAT_BODY | {"note": ""}) is not None
+    assert valid(GOOD | {"note": "n"}) is None
+
+
+def test_the_note_and_the_flag_are_stored_and_read_and_old_rows_read_empty(tmp_path):
+    path = tmp_path / "reviews.sqlite3"
+    with sqlite3.connect(path) as db:  # a file made by 1.0.18: no note, no flagged
+        db.execute("CREATE TABLE reviews (question TEXT NOT NULL, answer TEXT NOT NULL,"
+                   " model TEXT NOT NULL, app_version TEXT NOT NULL, hour TEXT NOT NULL,"
+                   " conversation TEXT NOT NULL DEFAULT '')")  # fmt: skip
+        db.execute("INSERT INTO reviews VALUES ('q', 'a', 'm', 'v', ?, '')",
+                   (datetime.now(UTC).replace(minute=0, second=0, microsecond=0).isoformat(),))
+    store = Reviews(path)
+    store.add(valid(CHAT_BODY | {"note": "wrong", "flagged": 1}))
+    by_note = {r["note"]: r["flagged"] for r in store.read()}
+    assert by_note == {"": None, "wrong": 1}
+
+
+async def test_the_door_stores_a_noted_chat_and_the_owner_route_returns_it(door, tmp_path):
+    answer = await post(door, CHAT_BODY | {"note": "it lied", "flagged": 1})
+    assert answer.status_code == 204
+    (stored,) = Reviews(tmp_path / "reviews.sqlite3").read()
+    assert (stored["note"], stored["flagged"]) == ("it lied", 1)
+    assert (await post(door, CHAT_BODY | {"flagged": 0})).status_code == 400
