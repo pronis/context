@@ -140,10 +140,12 @@ def test_only_the_talk_kinds_leave_the_door(door, surface):
         phone.send_text(json.dumps(["chat"]))
         phone.send_text(json.dumps({"type": "approval", "id": "x", "decision": "deny"}))
         phone.send_text(json.dumps({"type": "chat.stop"}))
-        surface.wait_for(3)
+        phone.send_text(json.dumps({"type": "talk.delete", "id": "t1"}))
+        surface.wait_for(4)
     assert [json.loads(f) for f in surface.got[1:]] == [
         {"type": "approval", "id": "x", "decision": "deny"},
         {"type": "chat.stop"},
+        {"type": "talk.delete", "id": "t1"},
     ]
 
 

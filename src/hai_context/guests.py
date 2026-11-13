@@ -61,7 +61,7 @@ LOGIN_HEADER = "tailscale-user-login"
 # What the owner's phone may send to hai-surface through `/talk`; hai-surface's `phone`
 # principal enforces the same list, and the door drops the rest before they leave.
 TALK_KINDS = frozenset(
-    {"approval", "chat", "chat.stop", "resync", "talk.list", "talk.new", "talk.open"}
+    {"approval", "chat", "chat.stop", "resync", "talk.delete", "talk.list", "talk.new", "talk.open"}
 )
 TALK_FRAME_BYTES = 256 * 1024
 POLICY_FINISH = "finish"
