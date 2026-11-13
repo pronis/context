@@ -393,10 +393,11 @@ class BoxLane:
         """The box's own gate, shared with the guest door."""
         return self._gates.setdefault(name, Gate())
 
-    async def slot(self, box: Box) -> Callable[[], None]:
+    async def slot(self, box: Box, front: bool = False) -> Callable[[], None]:
         """Wait for the box to be free and rested, then hold it (`Pace`): every request that
-        makes the box work takes this, whoever sent it; status reads do not."""
-        return await self.gate(box.name).pace.take(box.pause_s, box.rest_ratio)
+        makes the box work takes this, whoever sent it; status reads do not. A guest the gate
+        admitted takes it `front`, so the gate's order holds on the box too."""
+        return await self.gate(box.name).pace.take(box.pause_s, box.rest_ratio, front)
 
     @staticmethod
     def headers(box: Box) -> dict[str, str]:
@@ -925,7 +926,7 @@ class BoxLane:
         try:
             answer = await self._voice(name, model, lambda box: self._client.post(
                 box.url + IMAGE_PATH, json=body, headers=self.headers(box),
-                timeout=IMAGE_TIMEOUT, auth=None))  # fmt: skip
+                timeout=IMAGE_TIMEOUT, auth=None), front=guest is not None)  # fmt: skip
         finally:
             release()
         if answer.status_code != 200:
@@ -1005,7 +1006,7 @@ class BoxLane:
         return Response(response.content, status_code=response.status_code,
                         media_type=response.headers.get("content-type"))  # fmt: skip
 
-    async def _voice(self, name: str, model: str, send: Callable) -> Response:
+    async def _voice(self, name: str, model: str, send: Callable, front: bool = False) -> Response:
         """One speech call to the box, starting its model first when the box says it is not
         running. Not behind the box's gate: a clip takes a second or two, and the box queues
         a request beside a running chat instead of refusing it (seen 2026-11-08); `image`, which
@@ -1016,7 +1017,7 @@ class BoxLane:
             return _error(404, f"no box named {name!r} in boxes.json", "box_unknown")
         if not box_key(name):
             return _error(503, f"{name} has no key yet; paste it in Setup", "box_key")
-        free = await self.slot(box)
+        free = await self.slot(box, front)
         try:
             return await self._voice_once(box, model, send)
         finally:

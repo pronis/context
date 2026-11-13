@@ -90,11 +90,18 @@ class Pace:
         self._timer = None
         self._next()
 
-    async def take(self, pause_s: float = 0.0, rest_ratio: float = 0.0) -> Callable[[], None]:
+    async def take(
+        self, pause_s: float = 0.0, rest_ratio: float = 0.0, front: bool = False
+    ) -> Callable[[], None]:
         """Wait for the box, then hold it; the returned release is idempotent and starts the
-        rest. Settings come from the caller per request, so an edit applies to the next one."""
+        rest. Settings come from the caller per request, so an edit applies to the next one.
+        `front` goes ahead of those already waiting: a guest the gate let in, whose turn the
+        owner requests queued here would otherwise take back."""
         waiter: asyncio.Future[float] = asyncio.get_running_loop().create_future()
-        self._waiting.append(waiter)
+        if front:
+            self._waiting.appendleft(waiter)
+        else:
+            self._waiting.append(waiter)
         self._next()
         try:
             started = await waiter

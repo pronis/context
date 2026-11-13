@@ -189,3 +189,45 @@ async def test_a_guest_on_the_box_waits_for_the_owners_request_on_the_box(
         assert (await within(guest)).status_code == 200
     pace = owner.state.boxes.gate("tiiny").pace.snapshot()
     assert pace["busy"] is False and pace["waiting"] == 0
+
+
+async def test_a_front_take_is_served_before_those_already_waiting():
+    pace = Pace()
+    held = await pace.take()
+    served: list[str] = []
+
+    async def one(name: str, front: bool = False) -> None:
+        (await pace.take(front=front))()
+        served.append(name)
+
+    owner = asyncio.ensure_future(one("owner"))
+    await asyncio.sleep(0.01)
+    guest = asyncio.ensure_future(one("guest", front=True))
+    await asyncio.sleep(0.01)
+    held()
+    await within(asyncio.gather(owner, guest))
+    assert served == ["guest", "owner"]
+
+
+async def test_a_guest_given_its_turn_goes_before_the_owner_request_that_gave_it(
+    owner, door, tiiny, box_on, sharing_file
+):
+    """`turns` lets a guest in after `guest_turn_after` owner requests, but the box's own line
+    (`Pace`) served arrivals in order, so the owner request that opened the turn reached the
+    box first. Seen 2026-11-13: a friend waited about 3 min behind a bench on the Tiiny."""
+    sharing_file.write_text(json.dumps({**SHARING, "boxes": ["tiiny"], "priority": "turns",
+                                        "guest_turn_after": 1}))  # fmt: skip
+    tiiny.run(QWEN)
+    async with talk(owner) as o, talk(door) as g:
+        first = asyncio.ensure_future(o.post(CHAT, json=box_chat("slow"), headers=OWNER))
+        await asyncio.sleep(0.05)
+        guest = asyncio.ensure_future(g.post(CHAT, json=chat(model="Qwen3-8B"), headers=LOGIN))
+        await asyncio.sleep(0.05)
+        second = asyncio.ensure_future(o.post(CHAT, json=box_chat("second"), headers=OWNER))
+        await asyncio.sleep(0.1)
+        tiiny.go.set()
+        for request in (first, guest, second):
+            assert (await within(request)).status_code == 200
+    chats = [json.loads(r.content)["messages"][-1]["content"] for r in tiiny.seen
+             if r.url.path == CHAT]  # fmt: skip
+    assert chats == ["slow", "hello", "second"]
