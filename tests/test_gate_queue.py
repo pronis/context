@@ -14,6 +14,7 @@ from hai_context.app import create_app
 from hai_context.auth import GATEWAY, SURFACE
 from hai_context.gate import Gate
 from hai_context.guests import create_guest_app
+from hai_context.ledger import Caps
 from tests.conftest import TOKEN
 from tests.test_guest_door import CHAT, SHARING, ModelServer, chat, owner_chat, settle, within
 
@@ -145,8 +146,8 @@ async def test_a_waiting_streaming_guest_hears_its_place_then_gets_the_answer(
     assert answer.content.startswith(detail + b"\n\n: queued 1\n\n")  # detail comes first
     assert b'"content":"hi"' in answer.content and answer.content.endswith(b"data: [DONE]\n\n")
     assert len(model.chats) == 2
-    assert owner_app.state.gate.snapshot() == {"owner_requests": 0, "running": None,
-                                               "waiting": []}  # fmt: skip
+    assert owner_app.state.gate.snapshot() == {"owner_requests": 0, "background": False,
+                                               "running": None, "waiting": []}  # fmt: skip
 
 
 async def test_a_streaming_guest_past_the_limit_gets_an_error_frame(
@@ -179,8 +180,9 @@ async def test_the_cockpit_reads_the_queue_and_nobody_else_does(config, model, s
         gateway = await owner.get("/v1/guests/queue", headers={"authorization": f"Bearer {TOKEN}"})
         stranger = await owner.get("/v1/guests/queue")
     assert seen.status_code == 200
-    assert seen.json() == {"card": {"owner_requests": 1, "running": None,
-                                    "waiting": ["ana@example"]}, "boxes": {}}  # fmt: skip
+    assert seen.json() == {"card": {"owner_requests": 1, "background": False, "running": None,
+                                    "waiting": ["ana@example"]}, "boxes": {},
+                           "cloud_in_flight": 0}  # fmt: skip
     assert (gateway.status_code, stranger.status_code) == (403, 401)
 
 
@@ -262,3 +264,18 @@ async def test_the_queue_route_refuses_without_a_guest_identity(door, sharing):
                                   headers=ANA | {"origin": "https://evil.example"})
     assert (none.status_code, stranger.status_code, foreign.status_code) == (401, 403, 403)
     assert none.json()["error"]["code"] == "unauthenticated"
+
+
+async def test_the_queue_shows_a_background_request_and_a_held_cloud_call(config, model):
+    tokens = {GATEWAY: TOKEN, SURFACE: "surface-only-secret"}
+    app = create_app(replace(config, tokens=tokens), httpx.AsyncClient(transport=model))
+    auth = {"authorization": "Bearer surface-only-secret"}
+    release = await app.state.gate.background_start()
+    app.state.ledger.over_cap(Caps(10, 10, 10), "t", 0.01, hold=True)
+    async with talk(app) as c:
+        busy = (await c.get("/v1/guests/queue", headers=auth)).json()
+        release()
+        app.state.ledger.release("t", 0.01)
+        idle = (await c.get("/v1/guests/queue", headers=auth)).json()
+    assert (busy["card"]["background"], busy["cloud_in_flight"]) == (True, 1)
+    assert (idle["card"]["background"], idle["cloud_in_flight"]) == (False, 0)

@@ -672,7 +672,10 @@ def create_app(
                 "principal_forbidden",
             )
         boxes = {name: box_lane.gate(name).snapshot() for name in read_boxes()}
-        return JSONResponse({"card": gate.snapshot(), "boxes": boxes})
+        # cloud passthrough skips every gate, so only the ledger's held reservations show it
+        return JSONResponse(
+            {"card": gate.snapshot(), "boxes": boxes, "cloud_in_flight": ledger.in_flight()}
+        )
 
     async def guests_usage(request: Request) -> JSONResponse:
         """What the owner's guests used, from the door's token counts: per login today and over

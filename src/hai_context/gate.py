@@ -378,6 +378,7 @@ class Gate:
         """Who holds the model and who waits, by login; never what they asked."""
         return {
             "owner_requests": self._owners,
+            "background": self._background,
             "running": self._running.login if self._running is not None else None,
             "waiting": [t.login for t in self.order()],
         }

@@ -404,6 +404,11 @@ class Ledger:
         with self._held_lock:
             self._held.remove((task, estimate))
 
+    def in_flight(self) -> int:
+        """Cloud calls reserved and not yet written or released: what a restart would cut."""
+        with self._held_lock:
+            return len(self._held)
+
     def _stop(self, caps: Caps, task: str, estimate: float) -> str | None:
         held = sum(amount for _, amount in self._held)
         day = self.spent_today() + held
