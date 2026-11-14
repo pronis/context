@@ -455,11 +455,12 @@ async def test_without_the_header_a_placeholder_model_is_still_served(
 
 
 @pytest.mark.parametrize("with_remotes", [False, True])
-async def test_the_plain_list_is_exactly_what_the_local_server_said(
+async def test_the_plain_list_is_the_local_server_and_any_local(
     owner, remotes_file, net, with_remotes
 ):
     # A remote is never asked here: the engine's 2-second health probe reads this list,
     # and an offline friend took 3 seconds to give up on, so the engine never started.
+    # `any-local` is this proxy's own name, so it is added without asking anyone.
     if with_remotes:
         remotes_file.write_text(json.dumps(REMOTES))
         net.peers[PEER] = Peer(body={"data": []}, delay=5)
@@ -468,8 +469,10 @@ async def test_the_plain_list_is_exactly_what_the_local_server_said(
     async with httpx.AsyncClient(transport=net.local) as direct:
         expected = await direct.get("http://upstream.invalid:8080/v1/models")
 
-    assert expected.content and answer.status_code == 200
-    assert answer.content == expected.content
+    local = expected.json()["data"]
+    assert local and answer.status_code == 200
+    assert answer.json()["data"] == [*local, {"id": "any-local", "object": "model",
+                                              "owned_by": "hai-context"}]
     assert net.seen == []
 
 

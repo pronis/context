@@ -849,6 +849,16 @@ async def test_the_plain_list_answers_any_local_while_this_box_runs_no_model(
     assert stranger.status_code == 401
 
 
+async def test_the_plain_list_names_any_local_beside_the_card(owner, llama):
+    # The engine keeps its configured model only if this list names it; with `hai-local` alone
+    # it served that, and the owner's Tiiny on his other box never answered (2026-11-14).
+    async with talk(owner) as c:
+        answer = await within(c.get("/v1/models", headers=OWNER))
+    ids = [m["id"] for m in answer.json()["data"]]
+    assert answer.status_code == 200
+    assert len(ids) >= 2 and ids[-1] == "any-local" and ids.count("any-local") == 1
+
+
 async def test_the_plain_list_stays_an_error_with_no_box_to_answer(owner, llama, monkeypatch):
     async def down(_request):
         raise httpx.ConnectError("connection refused")

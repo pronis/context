@@ -61,7 +61,13 @@ class ModelServer(httpx.AsyncBaseTransport):
         request.read()
         if request.url.path == "/v1/models":
             self.listed += 1
-            return httpx.Response(200, json={"data": [{"id": self.alias}]})
+
+            # Streamed as a real server's is: the proxy passes it on with `aiter_raw`.
+            async def listing():
+                yield json.dumps({"data": [{"id": self.alias}]}).encode()
+
+            return httpx.Response(200, headers={"content-type": "application/json"},
+                                  content=listing())  # fmt: skip
         if request.url.path == "/props" and self.file:
             props: dict = {"model_path": f"/models/{self.file}"}
             if self.n_ctx:

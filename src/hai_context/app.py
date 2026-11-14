@@ -321,6 +321,23 @@ class ChatStopped(Exception):
     """The owner pressed Stop on the call being awaited."""
 
 
+async def _with_any_local(answer: StreamingResponse) -> Response:
+    """llama-server's model list with `any-local` added: this proxy serves that name, so
+    unlisted, the engine swapped its configured `any-local` for `hai-local` at startup and
+    every chat skipped the owner's box (2026-11-14). Draining the stream runs its release."""
+    raw = b"".join([chunk async for chunk in answer.body_iterator])  # type: ignore[misc]
+    try:
+        listed = json.loads(raw)
+    except ValueError:
+        return Response(raw, status_code=200, media_type=answer.media_type)
+    rows = listed.get("data") if isinstance(listed, dict) else None
+    if not isinstance(rows, list):
+        return Response(raw, status_code=200, media_type=answer.media_type)
+    if ANY_LOCAL not in [r.get("id") for r in rows if isinstance(r, dict)]:
+        rows.append({"id": ANY_LOCAL, "object": "model", "owned_by": "hai-context"})
+    return JSONResponse(listed)
+
+
 def _error(status: int, message: str, code: str) -> JSONResponse:
     return JSONResponse(
         {"error": {"message": message, "type": "invalid_request_error", "code": code}},
@@ -1654,6 +1671,9 @@ def create_app(
                     and principal(request.headers, config.tokens) is not None):
                 return JSONResponse({"object": "list", "data": [
                     {"id": ANY_LOCAL, "object": "model", "owned_by": "hai-context"}]})
+            if answer.status_code == 200 and isinstance(answer, StreamingResponse) \
+                    and principal(request.headers, config.tokens) is not None:  # fmt: skip
+                return await _with_any_local(answer)
             return answer
         if principal(request.headers, config.tokens) is None:
             return _error(401, "local token missing or wrong", "invalid_api_key")
