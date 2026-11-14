@@ -1718,6 +1718,18 @@ def create_app(
                                          model=config.transcribe_model,
                                          gpu=config.transcribe_box == "gpu")  # fmt: skip
 
+    async def image(request: Request) -> Response:
+        """A picture for a local service (the owner's engine): the box plugged in here
+        (`image_box`), else one another of his nodes holds, as `any-local` finds a chat model."""
+        if principal(request.headers, config.tokens) is None:
+            return _error(401, "local token missing or wrong", "invalid_api_key")
+        if config.image_box in read_boxes():
+            answer = await box_lane.image(request, name=config.image_box,
+                                          model=config.image_model)  # fmt: skip
+            if answer.status_code not in FALL_THROUGH:
+                return answer
+        return await own_lane.image(request, config.image_box)
+
     async def remote_load(request: Request) -> Response:
         """Make a model on one of the owner's other boxes the one running there. The cockpit's
         backend alone, as for a box plugged in here."""
@@ -1770,6 +1782,7 @@ def create_app(
             Route("/v1/boxes/{name}/load", box_load, methods=["POST"]),
             Route("/v1/audio/speech", speech, methods=["POST"]),
             Route("/v1/audio/transcriptions", speech, methods=["POST"]),
+            Route("/v1/images/generations", image, methods=["POST"]),
             Route("/v1/remotes/{name}/load", remote_load, methods=["POST"]),
             Route("/v1/{rest:path}", proxy, methods=["GET", "POST", "DELETE"]),
         ],

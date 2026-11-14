@@ -200,3 +200,15 @@ async def test_a_stranger_gets_no_image(door, images_lent, tiiny):
         nobody = await within(g.post(IMAGES, json={"prompt": "x"}))
     assert nobody.status_code == 401
     assert not drawn(tiiny)
+
+
+async def test_the_owners_engine_gets_a_png_from_the_box_plugged_in_here(owner, tiiny, box_on):
+    # The desktop engine's image_generate posts to this proxy, not to a door (2026-11-14).
+    tiiny.run(ZIMAGE)
+    async with talk(owner) as c:
+        response = await within(c.post(IMAGES, headers=OWNER, json={"prompt": "a cat"}))
+        stranger = await within(c.post(IMAGES, json={"prompt": "a cat"}))
+    assert response.status_code == 200, response.text
+    assert base64.b64decode(response.json()["data"][0]["b64_json"]) == PNG
+    assert len(drawn(tiiny)) == 1
+    assert stranger.status_code == 401

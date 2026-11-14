@@ -22,7 +22,7 @@ import httpx
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response
 
-from hai_context.boxes import box_target, guest_name, read_boxes
+from hai_context.boxes import MAX_IMAGE_BODY, box_target, guest_name, read_boxes
 from hai_context.gate import BACKGROUND, PRIORITY_HEADER, is_background
 from hai_context.guests import (
     ReleasingStream,
@@ -42,6 +42,7 @@ if TYPE_CHECKING:
 CHAT = "/v1/chat/completions"
 LOAD = "/v1/load"
 TRANSCRIBE = "/v1/audio/transcriptions"
+IMAGES = "/v1/images/generations"
 # An Android app's bundled assets (WebViewAssetLoader's domain) or a server on the machine itself.
 LOCAL_PAGE = re.compile(
     r"https://appassets\.androidplatform\.net|http://(localhost|127\.0\.0\.1)(:\d+)?"
@@ -59,6 +60,8 @@ MAX_OWNER_BODY = 64 * 1024 * 1024
 CALL_TIMEOUT = httpx.Timeout(None, connect=5.0)
 # Past the box lane's own wait for a model to start (boxes.LOAD_SECONDS).
 LOAD_TIMEOUT = httpx.Timeout(300.0, connect=5.0)
+# Past the door's own wait for its box to draw (boxes.IMAGE_TIMEOUT).
+IMAGE_TIMEOUT = httpx.Timeout(210.0, connect=5.0)
 
 
 async def tailscale_status() -> dict:
@@ -531,6 +534,35 @@ class OwnLane:
             message, code = _refusal_of(response.content, response.status_code)
             return _error(response.status_code, f"{name}: {message}", code)
         return JSONResponse({"remote": name, "loaded": model})
+
+    async def image(self, request: Request, box: str) -> Response:
+        """A picture drawn by model box `box` on another of the owner's nodes, through that
+        node's door, which draws for him first (`owner_lent`). The body goes as it came and the
+        door's answer comes back whole; not stored, as `BoxLane.image` stores none."""
+        if int(request.headers.get("content-length") or 0) > MAX_IMAGE_BODY:
+            return _error(413, f"the request is over {MAX_IMAGE_BODY} bytes", "too_large")
+        raw = await request.body()
+        if len(raw) > MAX_IMAGE_BODY:
+            return _error(413, f"the request is over {MAX_IMAGE_BODY} bytes", "too_large")
+        holder = next((e["owned_by"] for e in await self.models()
+                       if e["hai_shared"].get("available") and e["id"].startswith(
+                           f"{PREFIX}{e['owned_by']}/box/{box}/")), None)  # fmt: skip
+        url = (await self.nodes()).get(holder) if holder else None
+        if url is None:
+            return _error(404, f"no AI box that draws pictures is reachable: {box} is not "
+                          "plugged in here or in another of your computers online", "no_image_box")
+        try:
+            response = await self._client.post(
+                url + IMAGES, content=raw, headers={"content-type": "application/json"},
+                timeout=IMAGE_TIMEOUT, auth=None,
+            )  # fmt: skip
+        except httpx.HTTPError as exc:
+            return _error(502, f"{holder}: not reachable ({type(exc).__name__})",
+                          "remote_unreachable")  # fmt: skip
+        if response.status_code != 200:
+            message, code = _refusal_of(response.content, response.status_code)
+            return _error(response.status_code, f"{holder}: {message}", code)
+        return Response(response.content, status_code=200, media_type="application/json")
 
 
 __all__ = ["LOCAL", "OwnLane", "OwnerDoor", "Tailnet", "tailscale_status"]
