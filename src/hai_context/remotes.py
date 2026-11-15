@@ -37,6 +37,9 @@ from hai_context.guests import STRICT_HEADER, ReleasingStream
 
 DEFAULT_REMOTES_FILE = "~/.config/hai/remotes.json"
 PREFIX = "shared/"
+#: The first model any remote lends right now, resolved per call (`RemoteLane.first`): a
+#: name a tier can carry without naming a friend (background/tiers.toml `any-shared`).
+ANY_SHARED = "any-shared"
 SHARED_PURPOSE = "shared"
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 # A remote is a node on a tailnet: a lowercase DNS name under .ts.net, nothing else.
@@ -261,6 +264,14 @@ class RemoteLane:
         remotes = read_remotes()
         groups = await asyncio.gather(*(self._listing(n, u) for n, u in remotes.items()))
         return [entry for group in groups for entry in group]
+
+    async def first(self) -> str | None:
+        """`any-shared`: the first model a remote lends now, as `shared/<name>/<model>`, in
+        `remotes.json` order; None when none answers with one."""
+        for entry in await self.models():
+            if entry["hai_shared"]["available"]:
+                return entry["id"]
+        return None
 
     async def _listing(self, name: str, url: str) -> list[dict]:
         try:

@@ -77,7 +77,7 @@ from hai_context.ledger import (
 from hai_context.own import FALL_THROUGH, OwnLane, Tailnet, any_local, card_name
 from hai_context.policy import HISTORY, RETRIEVED
 from hai_context.refine import CloudRefiner, Refiner
-from hai_context.remotes import RemoteLane, read_remotes, shared_target
+from hai_context.remotes import ANY_SHARED, RemoteLane, read_remotes, shared_target
 from hai_context.retry import CONTEXT_LENGTH_STATUSES, compact_body, is_context_length_error
 from hai_context.reviews import Reviews
 from hai_context.scroll import ScrollStore, Turn, message_text, session_key
@@ -1132,6 +1132,7 @@ def create_app(
                 and request.url.path.endswith("/chat/completions")
                 and ESCALATE_HEADER not in request.headers
                 and model != ANY_LOCAL  # resolved later, to a box or to this card
+                and model != ANY_SHARED  # resolved later, to a friend's door
                 and shared_target(model) is None
                 and not cloud_config.passes_through(model)
             ):
@@ -1291,6 +1292,12 @@ def create_app(
                 place = (f"a cloud service ({cloud_config.service}): this conversation leaves the"
                          " owner's computers, and it is paid for")
                 return await cloud_passthrough(request, where(model, place), key, who)
+            # `any-shared` is whichever model a remote lends right now, so a tier can carry it
+            # without a friend's name (a bench-only tier, D.141).
+            if model == ANY_SHARED and isinstance(payload, dict):
+                if (lent := await remote_lane.first()) is None:
+                    return _error(503, "no remote lends a model right now", "model_not_found")
+                model = lent
             # A model a friend lends: `shared/<name>/<model>` goes to that remote's guest door
             # (remotes.py), under the same fence and ledger but no money cap.
             if (target := shared_target(model)) is not None and isinstance(payload, dict):

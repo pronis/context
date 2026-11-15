@@ -280,6 +280,25 @@ async def test_a_plain_model_still_goes_to_the_local_llama_server(owner, remotes
 # --- failures ---------------------------------------------------------------------------------
 
 
+async def test_any_shared_goes_to_the_first_model_a_remote_lends(
+    owner, remotes_on, net, friend_model
+):
+    response = await post(owner, asked(model="any-shared"))
+
+    assert response.status_code == 200
+    assert len(friend_model.chats) == 1 and net.local.chats == []
+    chats = [json.loads(body) for m, p, _, body in net.seen if p == CHAT]
+    assert [c["model"] for c in chats] == ["model-a"]
+
+
+async def test_any_shared_with_no_remote_lending_is_a_503_with_nothing_sent(owner, config, net):
+    response = await post(owner, asked(model="any-shared"))
+
+    assert response.status_code == 503
+    assert response.json()["error"]["message"] == "no remote lends a model right now"
+    assert net.local.chats == [] and owner.state.ledger.egress_entries() == []
+
+
 async def test_an_unknown_remote_is_a_404_with_nothing_sent(owner, remotes_on, net):
     response = await post(owner, asked(model="shared/nobody/model-a"))
 
