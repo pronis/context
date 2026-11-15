@@ -217,6 +217,8 @@ def test_malformed_guest_entries_are_absent_not_unlimited(sharing_file):
                     "bool@x": {"daily_tokens": True},
                     "zero@x": {"daily_tokens": 0},
                     "bare@x": 5,
+                    "nocap@x": {},
+                    "unlimited@x": {"daily_tokens": None},
                 },
             }
         )
@@ -224,7 +226,8 @@ def test_malformed_guest_entries_are_absent_not_unlimited(sharing_file):
 
     settings = read_sharing()
 
-    assert settings.guests == {"ok@x": 5}
+    # Only an explicit null is unlimited: a guest entry with no cap at all stays out.
+    assert settings.guests == {"ok@x": 5, "unlimited@x": None}
     assert settings.models == ("a",)
     assert settings.policy == "finish"
 
@@ -666,6 +669,16 @@ async def test_the_last_answer_of_the_day_stops_at_the_cap(door, sharing, model)
         await within(guest.post(CHAT, headers=LOGIN, json=chat(max_tokens=1000)))
 
     assert json.loads(model.chats[0].content)["max_tokens"] == 40
+
+
+async def test_a_guest_with_no_daily_cap_is_served_past_any_spend(door, sharing, model):
+    sharing(max_tokens=50, guests={"friend@github": {"daily_tokens": None}})
+    door.state.usage.add("friend@github", "model-a", 10**9, 0)
+    async with talk(door) as guest:
+        answer = await within(guest.post(CHAT, headers=LOGIN, json=chat(max_tokens=1000)))
+
+    assert answer.status_code == 200
+    assert json.loads(model.chats[0].content)["max_tokens"] == 50
 
 
 async def test_a_guest_gone_while_queued_gets_no_generation(door, owner_app, sharing, model):

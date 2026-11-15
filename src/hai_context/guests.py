@@ -172,7 +172,8 @@ class Sharing:
     models: tuple[str, ...] = ()
     # The owner's boxes (boxes.py) whose loaded model is lent too, beside this card's.
     boxes: tuple[str, ...] = ()
-    guests: dict[str, int] = field(default_factory=dict)  # lowercased login -> daily tokens
+    # lowercased login -> daily tokens; None is the owner's explicit `null`: no daily cap
+    guests: dict[str, int | None] = field(default_factory=dict)
     max_tokens: int = DEFAULT_MAX_TOKENS  # per answer, whatever the guest asked for
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES
     requests_per_login: int = DEFAULT_REQUESTS_PER_LOGIN
@@ -246,6 +247,12 @@ async def unload_model(units: tuple[str, ...] = MODEL_UNITS) -> None:
         logger.info("another program took the card; the model is unloaded")
 
 
+def left_today(settings: Sharing, login: str, spent: int) -> int | None:
+    """Tokens `login` may still use today; None when the owner set no daily cap."""
+    cap = settings.guests[login]
+    return None if cap is None else cap - spent
+
+
 def sharing_path() -> Path:
     return Path(os.environ.get("HAI_SHARING_FILE", DEFAULT_SHARING_FILE)).expanduser()
 
@@ -264,11 +271,14 @@ def read_sharing(path: Path | None = None) -> Sharing:
     if not isinstance(raw, dict):
         return Sharing()
     models = raw.get("models")
-    guests: dict[str, int] = {}
+    guests: dict[str, int | None] = {}
     if isinstance(raw.get("guests"), dict):
         for login, entry in raw["guests"].items():
-            cap = entry.get("daily_tokens") if isinstance(entry, dict) else None
-            if isinstance(cap, int) and not isinstance(cap, bool) and cap > 0:
+            if not isinstance(entry, dict) or "daily_tokens" not in entry:
+                continue
+            cap = entry["daily_tokens"]
+            # Only an explicit null is unlimited; a missing or malformed cap leaves the guest out.
+            if cap is None or (isinstance(cap, int) and not isinstance(cap, bool) and cap > 0):
                 guests[str(login).strip().lower()] = cap
     return Sharing(
         on=raw.get("on") is True,
@@ -796,7 +806,8 @@ def create_guest_app(
         gpu = hearing and settings.speech and config.transcribe_box == "gpu"
         if not (lent_box or gpu) or (hearing and not settings.speech):
             return _error(403, "the owner does not lend speech", "speech_not_shared")
-        if settings.guests[login] - usage.spent_today(login) <= 0:
+        left = left_today(settings, login, usage.spent_today(login))
+        if left is not None and left <= 0:
             return _error(429, "daily token cap reached", "daily_cap")
         if request.url.path == "/v1/audio/speech":
             return await boxes.speak(request, name=config.speech_box, model=config.speech_model,
@@ -812,7 +823,8 @@ def create_guest_app(
         model. The box's gate is held for the whole image (`BoxLane.image`)."""
         if boxes is None or not settings.images or config.image_box not in settings.boxes:
             return _error(403, "the owner does not lend images", "images_not_shared")
-        if settings.guests[login] - usage.spent_today(login) <= 0:
+        left = left_today(settings, login, usage.spent_today(login))
+        if left is not None and left <= 0:
             return _error(429, "daily token cap reached", "daily_cap")
         return await boxes.image(request, name=config.image_box, model=config.image_model,
                                  guest=None if is_owner else login,
@@ -1135,8 +1147,8 @@ def create_guest_app(
                 {"id": n, "object": "model", **({"context_length": windows[n]}
                                                 if windows.get(n) else {})}
                 for n in names]})  # fmt: skip
-        left_today = settings.guests[login] - usage.spent_today(login)
-        if left_today <= 0:
+        left = left_today(settings, login, usage.spent_today(login))
+        if left is not None and left <= 0:
             return _error(429, "daily token cap reached", "daily_cap")
         try:
             raw = await _read_capped(request, settings.max_body_bytes)
@@ -1147,7 +1159,8 @@ def create_guest_app(
                 413, f"the request is over {settings.max_body_bytes} bytes", "too_large"
             )
         # The answer may not run past what is left of the day; the prompt still can, once.
-        body = guest_body(raw, min(settings.max_tokens, left_today))
+        cap = settings.max_tokens if left is None else min(settings.max_tokens, left)
+        body = guest_body(raw, cap)
         forward_usage = asked_usage(raw)
         if body is None:
             return _error(400, "expected a JSON chat body with messages", "invalid_request")
