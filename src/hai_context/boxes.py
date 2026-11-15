@@ -51,6 +51,9 @@ DEFAULT_BOXES_FILE = "~/.config/hai/boxes.json"
 DEFAULT_KEY_DIR = "~/.config/hai/credentials"
 # The chat model each box last ran, so the guest door still lends it while the box is idle.
 DEFAULT_LAST_FILE = "~/.local/state/hai/box-last.json"
+# What each box ran before a guest allowed to pick its model swapped it (`wake`), put back after.
+DEFAULT_SWAP_FILE = "~/.local/state/hai/box-swapped.json"
+RESTORE_POLL_S = 30.0
 PREFIX = "box/"
 #: A chat naming this answers on the model running on the owner's box, else on this box's own
 #: model: "whichever local model is loaded", for a caller that does not mind which (a job).
@@ -151,6 +154,31 @@ def read_last() -> dict[str, dict]:
     return {k: v for k, v in raw.items()
             if isinstance(v, dict) and isinstance(v.get("model"), str)} \
         if isinstance(raw, dict) else {}  # fmt: skip
+
+
+def swap_path() -> Path:
+    return Path(os.environ.get("HAI_BOX_SWAP_FILE", DEFAULT_SWAP_FILE)).expanduser()
+
+
+def read_swapped() -> dict[str, dict]:
+    """box name -> {"before": [{"id", "chat"}], "restore_s"} for each box a guest swapped; a
+    file that is missing or unreadable is none (the box then keeps what it runs)."""
+    try:
+        raw = json.loads(swap_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {k: v for k, v in raw.items()
+            if isinstance(v, dict) and isinstance(v.get("before"), list)}  # fmt: skip
+
+
+def _write_swapped(swapped: dict[str, dict]) -> None:
+    path = swap_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(swapped), encoding="utf-8")
+    tmp.replace(path)
 
 
 def _write_last(last: dict[str, dict]) -> None:
@@ -383,6 +411,13 @@ class BoxLane:
         # (box, model) -> the tokens the box says the model holds: its `/v1/models` row's
         # `context_window`, kept from the last listing so the door can say it without asking again.
         self._windows: dict[tuple[str, str], int] = {}
+        # When the owner (his chats, jobs and loads) and a swapping guest last used each box;
+        # a box never used since this process started counts from its start.
+        self._started = time.monotonic()
+        self._owner_at: dict[str, float] = {}
+        self._guest_at: dict[str, float] = {}
+        self._swapped = read_swapped()
+        self._restorer: asyncio.Task | None = None
 
     # For the guest door, which cannot import this module (it imports the door's Gate).
     guest_name = staticmethod(guest_name)
@@ -459,6 +494,8 @@ class BoxLane:
         and the owner's request answered "not loaded" while a guest's started it (2026-11-11).
         A model another chat runs is never stopped for it. A `background` request waits its
         turn at the box's gate (`Gate.background_start`)."""
+        if name in self._swapped and (box := read_boxes().get(name)) is not None:
+            await self.restore(box)  # the owner's request gets his models back first
         send = functools.partial(self._chat_once, name=name, model=model, payload=payload,
                                  path=path, who=who, shown=shown,
                                  background=background)  # fmt: skip
@@ -482,6 +519,7 @@ class BoxLane:
         if not box_key(name):
             return _error(503, f"{name} has no key yet; paste it in Setup", "box_key")
         gate = self.gate(name)
+        self._owner_at[name] = time.monotonic()
         mark = await gate.background_start() if background else gate.owner_start()
         try:
             free = await self.slot(box)
@@ -652,20 +690,123 @@ class BoxLane:
         if last.get(box) != entry:
             _write_last({**last, box: entry})
 
-    async def wake(self, box: Box, model: str) -> Response | None:
+    async def wake(self, box: Box, model: str, swap: tuple[int, int] | None = None
+                   ) -> Response | None:  # fmt: skip
         """Starts `model`, the one the door lends while `box` idles, before a guest's request
-        goes to it: None once it runs, else the refusal. Never stops a model the owner runs."""
+        goes to it: None once it runs, else the refusal. Never stops a model the owner runs,
+        unless `swap` = (idle_s, restore_s) lets this guest pick any installed model: then the
+        box swaps once the owner has left it alone `idle_s` seconds with nothing of his queued,
+        and what ran before is put back after the guest's `restore_s` quiet seconds (`restore`)."""
         try:
             running = await self.loaded(box)
         except (httpx.HTTPError, ValueError, AttributeError):
             return _error(502, f"{box.name} did not answer; is it plugged in?", "box_unreachable")
+        if swap is not None:
+            self._guest_at[box.name] = time.monotonic()
         if model in running:
             return None
-        if running:
+        if running and swap is None:
             return _error(503, f"{box.name} now runs another model; ask for the list again",
                           "model_not_found")  # fmt: skip
+        if running and not self.owner_idle(box.name, swap[0]):
+            return _error(503, f"the owner is using {box.name}; its loaded model "
+                          f"{guest_name(running[0])} answers meanwhile", "owner_busy")  # fmt: skip
+        try:
+            last = (read_last().get(box.name) or {}).get("model")
+        except ValueError:
+            last = None
+        # An idle box starting another model than its last may evict speech models too.
+        if swap is not None and (running or model != last) and box.name not in self._swapped:
+            try:
+                before = await self._instances(box)
+            except (httpx.HTTPError, ValueError, AttributeError):
+                return _error(502, f"{box.name} did not answer; is it plugged in?",
+                              "box_unreachable")  # fmt: skip
+            self._swapped[box.name] = {"before": before, "restore_s": swap[1]}
+            _write_swapped(self._swapped)
         loaded = await self.load(box.name, model, paced=False)  # the guest holds the slot
+        if box.name in self._swapped:
+            self._guest_at[box.name] = time.monotonic()
+            self._watch_restore()
         return None if loaded.status_code == 200 else loaded
+
+    async def restore_all(self) -> None:
+        """Puts back every box a guest swapped, before an owner's `any-local` is routed."""
+        for name in list(self._swapped):
+            if (box := read_boxes().get(name)) is not None:
+                await self.restore(box)
+
+    def owner_idle(self, name: str, idle_s: float) -> bool:
+        """Nothing of the owner's runs or waits on box `name`, and he last used it `idle_s`
+        seconds ago or more."""
+        last = self._owner_at.get(name, self._started)
+        return self.gate(name).counts()["owner_requests"] == 0 and \
+            time.monotonic() - last >= idle_s  # fmt: skip
+
+    async def _instances(self, box: Box) -> list[dict]:
+        """Every model running on the box now (speech and image ones too), as {"id", "chat"}."""
+        running = await self._get(box, "/api/v1/models/running")
+        running.raise_for_status()
+        rows = (running.json().get("instances") or {}).get("running") or []
+        return [{"id": r["model_id"], "chat": _chats(r)} for r in rows
+                if isinstance(r, dict) and isinstance(r.get("model_id"), str)]
+
+    async def restore(self, box: Box) -> None:
+        """Put back what ran on `box` before a guest swapped it: its chat model through `load`,
+        then each other model it ran (a big load evicts the small ones). The record is dropped
+        once tried, so a box that refuses is not retried forever; the outcome is logged."""
+        entry = self._swapped.get(box.name)
+        if entry is None:
+            return
+        free = await self.slot(box)
+        try:
+            if box.name not in self._swapped:  # another caller restored it while this waited
+                return
+            before = [r for r in entry["before"]
+                      if isinstance(r, dict) and isinstance(r.get("id"), str)]  # fmt: skip
+            chat = next((r["id"] for r in before if r.get("chat")), None)
+            if chat is not None:
+                answer = await self._load(box, chat, asyncio.sleep)
+                if answer.status_code != 200:
+                    logger.warning("%s: putting %s back failed: %s", box.name, chat,
+                                   answer.body[:200])  # fmt: skip
+            try:
+                if chat is None:  # the box ran no chat model: stop the guest's
+                    for row in await self._instances(box):
+                        if row["chat"]:
+                            quoted = quote(row["id"], safe="")
+                            await self._post(box, f"/api/v1/models/{quoted}/stop", {})
+                now = {r["id"] for r in await self._instances(box)}
+                for row in before:
+                    if row["id"] not in now and not row.get("chat"):
+                        await self._start(box, row["id"])
+            except (httpx.HTTPError, ValueError, AttributeError) as exc:
+                logger.warning("%s: putting its other models back failed: %s", box.name, exc)
+            logger.info("%s: put back %s after a guest's swap", box.name,
+                        [r["id"] for r in before])  # fmt: skip
+        finally:
+            self._swapped.pop(box.name, None)
+            self._guest_at.pop(box.name, None)
+            _write_swapped(self._swapped)
+            free()
+
+    def _watch_restore(self) -> None:
+        if self._restorer is None or self._restorer.done():
+            self._restorer = asyncio.get_running_loop().create_task(self._restore_when_quiet())
+
+    async def _restore_when_quiet(self, sleep: Callable = asyncio.sleep) -> None:
+        """Puts each swapped box back once its guest has been quiet its `restore_s`."""
+        while self._swapped:
+            await sleep(RESTORE_POLL_S)
+            for name, entry in list(self._swapped.items()):
+                box = read_boxes().get(name)
+                quiet = time.monotonic() - self._guest_at.get(name, self._started)
+                if box is None:
+                    self._swapped.pop(name, None)
+                    _write_swapped(self._swapped)
+                elif quiet >= float(entry.get("restore_s") or 0) and \
+                        not self.gate(name).counts()["friend_answered"]:  # fmt: skip
+                    await self.restore(box)
 
     def window(self, box: str, model: str) -> int | None:
         """The tokens `model` on `box` holds, as the box last listed it; None when it never said."""
@@ -712,10 +853,12 @@ class BoxLane:
             return box.name, model
         return None
 
-    async def offered(self, names: tuple[str, ...]) -> dict[str, tuple[Box, str]]:
+    async def offered(self, names: tuple[str, ...], every: bool = False
+                      ) -> dict[str, tuple[Box, str]]:  # fmt: skip
         """For the guest door: guest name -> (box, model id) of each model loaded on a box the
-        owner shares, or, while it runs none, the one it last ran (`wake` starts it). A box that
-        is unplugged or locked lends nothing; it never fails the door."""
+        owner shares, or, while it runs none, the one it last ran (`wake` starts it); with
+        `every`, a guest allowed to pick also gets each chat model installed there, after the
+        loaded ones. A box that is unplugged or locked lends nothing; it never fails the door."""
         boxes = read_boxes()
         picked = [boxes[n] for n in names if n in boxes]
         try:
@@ -732,6 +875,11 @@ class BoxLane:
                 return []
             if not running and box.name in last:
                 running = [last[box.name]["model"]]
+            if every:
+                try:
+                    running = list(dict.fromkeys([*running, *await self.installed(box)]))
+                except (httpx.HTTPError, ValueError, AttributeError):
+                    pass
             return [(box, m) for m in running]
 
         groups = await asyncio.gather(*(one(b) for b in picked))
@@ -766,9 +914,7 @@ class BoxLane:
             return gone("not answering; is it plugged in?")
         except (ValueError, AttributeError):
             return gone("answered with something that is not a model list")
-        installed = [r for r in rows if isinstance(r, dict) and isinstance(r.get("id"), str)] \
-            if isinstance(rows, list) else []
-        chat = [r["id"] for r in installed if _chats(r)] or [r["id"] for r in installed]
+        chat = _installed_chat(rows)
         ids = list(dict.fromkeys([*chat, *sorted(running)]))
         if not ids:
             return gone("has no chat model installed")
@@ -781,6 +927,12 @@ class BoxLane:
                  "hai_box": {"box": box.name, "available": True, "loaded": m in running,
                              **({"last": True} if m == last else {})}}
                 for m in ids]
+
+    async def installed(self, box: Box) -> list[str]:
+        """The chat models installed on the box, from its catalogue."""
+        catalogue = await self._get(box, "/api/v1/models/?including_downloading=false")
+        catalogue.raise_for_status()
+        return _installed_chat(catalogue.json().get("data"))
 
     async def load(self, name: str, model: str, *, sleep: Callable = asyncio.sleep,
                    paced: bool = True) -> Response:  # fmt: skip
@@ -1049,6 +1201,13 @@ class BoxLane:
     async def _post(self, box: Box, path: str, body: dict) -> httpx.Response:
         return await self._client.post(box.url + path, json=body, headers=self.headers(box),
                                        timeout=LIST_TIMEOUT, auth=None)  # fmt: skip
+
+
+def _installed_chat(rows: object) -> list[str]:
+    """tiiny: the catalogue's chat models, or every model when none says it chats."""
+    installed = [r for r in rows if isinstance(r, dict) and isinstance(r.get("id"), str)] \
+        if isinstance(rows, list) else []
+    return [r["id"] for r in installed if _chats(r)] or [r["id"] for r in installed]
 
 
 def _chats(row: dict) -> bool:

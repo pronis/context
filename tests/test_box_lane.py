@@ -963,3 +963,96 @@ async def test_the_owner_may_say_the_card_reads_pictures(door, llama, sharing_fi
     async with talk(door) as g:
         response = await within(g.post(CHAT, json=body, headers=LOGIN))
     assert response.status_code == 200 and len(llama.chats) == 1
+
+
+@pytest.fixture
+def picker(sharing_file, box_on, tiiny):
+    """The friend may pick any installed model; the box runs Ornith and an image model."""
+    guests = {"friend@github": {"daily_tokens": None, "pick_models": True}}
+    sharing_file.write_text(json.dumps({**SHARING, "boxes": ["tiiny"], "guests": guests}))
+
+
+def owner_away(app, seconds: float = 3600.0) -> None:
+    app.state.boxes._started -= seconds
+
+
+async def test_a_picker_is_offered_every_installed_chat_model_others_only_the_loaded(
+    door, picker, tiiny, sharing_file
+):
+    async with talk(door) as g:
+        answer = await within(g.get("/v1/models", headers=LOGIN))
+        listed = [m["id"] for m in answer.json()["data"]]
+    assert listed[:2] == ["Ornith-1.0-35B", "Qwen3-8B"] and "Qwen-Image" not in listed
+    guests = {"friend@github": {"daily_tokens": None}}
+    sharing_file.write_text(json.dumps({**SHARING, "boxes": ["tiiny"], "guests": guests}))
+    async with talk(door) as g:
+        answer = await within(g.get("/v1/models", headers=LOGIN))
+        listed = [m["id"] for m in answer.json()["data"]]
+    assert "Qwen3-8B" not in listed
+
+
+async def test_a_picker_swaps_an_idle_box_and_the_owner_gets_his_models_back(
+    owner, door, picker, tiiny, quick
+):
+    owner_away(owner)
+    async with talk(door) as g:
+        response = await within(g.post(CHAT, json=chat(model="Qwen3-8B", stream=False),
+                                       headers=LOGIN))  # fmt: skip
+    assert response.status_code == 200, response.text
+    assert [r["model_id"] for r in tiiny.running] == ["Qwen-Image", QWEN]
+    saved = json.loads(boxes.swap_path().read_text())
+    assert [r["id"] for r in saved["tiiny"]["before"]] == ["Ornith-1.0-35B", "Qwen-Image"]
+    tiiny.running = [r for r in tiiny.running if r["model_id"] != "Qwen-Image"]  # evicted
+    async with talk(owner) as c:
+        mine = await within(c.post(CHAT, json=box_chat(model="Ornith-1.0-35B", stream=False),
+                                   headers=OWNER))  # fmt: skip
+    assert mine.status_code == 200, mine.text
+    assert sorted(r["model_id"] for r in tiiny.running) == ["Ornith-1.0-35B", "Qwen-Image"]
+    assert json.loads(boxes.swap_path().read_text()) == {}
+
+
+async def test_a_picker_never_swaps_a_box_the_owner_used_lately(owner, door, picker, tiiny):
+    async with talk(door) as g:
+        response = await within(g.post(CHAT, json=chat(model="Qwen3-8B", stream=False),
+                                       headers=LOGIN))  # fmt: skip
+    assert response.status_code == 503 and response.json()["error"]["code"] == "owner_busy"
+    assert [r for r in tiiny.seen if r.url.path.endswith(("/stop", "/launch"))] == []
+
+
+async def test_a_quiet_picker_box_is_put_back_by_the_watcher(owner, door, picker, tiiny, quick):
+    owner_away(owner)
+    async with talk(door) as g:
+        await within(g.post(CHAT, json=chat(model="Qwen3-8B", stream=False), headers=LOGIN))
+        lane = owner.state.boxes
+        lane._guest_at["tiiny"] -= 3600
+        await within(lane._restore_when_quiet(sleep=lambda _s: asyncio.sleep(0)))
+    assert sorted(r["model_id"] for r in tiiny.running) == ["Ornith-1.0-35B", "Qwen-Image"]
+    assert lane._swapped == {}
+
+
+async def test_the_owners_any_local_gets_his_model_back_a_listing_does_not(
+    owner, door, picker, tiiny, quick
+):
+    owner_away(owner)
+    async with talk(door) as g:
+        await within(g.post(CHAT, json=chat(model="Qwen3-8B", stream=False), headers=LOGIN))
+    async with talk(owner) as c:
+        await within(c.get("/v1/models", headers=OWNER))
+        assert QWEN in [r["model_id"] for r in tiiny.running]  # a listing leaves the swap
+        mine = await within(c.post(CHAT, json=chat(model="any-local", stream=False),
+                                   headers=OWNER))  # fmt: skip
+    assert mine.status_code == 200, mine.text
+    assert sorted(r["model_id"] for r in tiiny.running) == ["Ornith-1.0-35B", "Qwen-Image"]
+
+
+async def test_a_picker_on_an_idle_box_gets_its_speech_models_back_and_no_chat_model(
+    owner, door, picker, tiiny, quick
+):
+    idle(tiiny)  # the box runs only its image model, and no chat model was seen there
+    async with talk(door) as g:
+        response = await within(g.post(CHAT, json=chat(model="Qwen3-8B", stream=False),
+                                       headers=LOGIN))  # fmt: skip
+        assert response.status_code == 200, response.text
+        tiiny.running = [r for r in tiiny.running if r["model_id"] != "Qwen-Image"]  # evicted
+        await owner.state.boxes.restore(read_boxes()["tiiny"])
+    assert [r["model_id"] for r in tiiny.running] == ["Qwen-Image"]

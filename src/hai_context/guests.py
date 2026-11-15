@@ -163,6 +163,10 @@ OWNER_PRIORITY_ERROR = {
 }
 
 
+DEFAULT_SWAP_IDLE_S = 600
+DEFAULT_SWAP_RESTORE_S = 300
+
+
 @dataclass(frozen=True)
 class Sharing:
     """The owner's switchboard. The default is the safe state: off, nobody named."""
@@ -174,6 +178,12 @@ class Sharing:
     boxes: tuple[str, ...] = ()
     # lowercased login -> daily tokens; None is the owner's explicit `null`: no daily cap
     guests: dict[str, int | None] = field(default_factory=dict)
+    # Guests the owner lets pick any chat model installed on a lent box (`"pick_models": true`
+    # on their entry); their pick swaps the box's model only while the owner leaves it alone
+    # `swap_idle_s`, and his models are put back after their `swap_restore_s` quiet seconds.
+    pickers: frozenset[str] = frozenset()
+    swap_idle_s: int = DEFAULT_SWAP_IDLE_S
+    swap_restore_s: int = DEFAULT_SWAP_RESTORE_S
     max_tokens: int = DEFAULT_MAX_TOKENS  # per answer, whatever the guest asked for
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES
     requests_per_login: int = DEFAULT_REQUESTS_PER_LOGIN
@@ -272,6 +282,7 @@ def read_sharing(path: Path | None = None) -> Sharing:
         return Sharing()
     models = raw.get("models")
     guests: dict[str, int | None] = {}
+    pickers: set[str] = set()
     if isinstance(raw.get("guests"), dict):
         for login, entry in raw["guests"].items():
             if not isinstance(entry, dict) or "daily_tokens" not in entry:
@@ -280,6 +291,8 @@ def read_sharing(path: Path | None = None) -> Sharing:
             # Only an explicit null is unlimited; a missing or malformed cap leaves the guest out.
             if cap is None or (isinstance(cap, int) and not isinstance(cap, bool) and cap > 0):
                 guests[str(login).strip().lower()] = cap
+                if entry.get("pick_models") is True:
+                    pickers.add(str(login).strip().lower())
     return Sharing(
         on=raw.get("on") is True,
         policy=POLICY_STOP if raw.get("policy") == POLICY_STOP else POLICY_FINISH,
@@ -287,6 +300,9 @@ def read_sharing(path: Path | None = None) -> Sharing:
         boxes=tuple(b for b in raw["boxes"] if isinstance(b, str))
         if isinstance(raw.get("boxes"), list) else (),
         guests=guests,
+        pickers=frozenset(pickers),
+        swap_idle_s=_positive(raw.get("swap_idle_s")) or DEFAULT_SWAP_IDLE_S,
+        swap_restore_s=_positive(raw.get("swap_restore_s")) or DEFAULT_SWAP_RESTORE_S,
         max_tokens=_positive(raw.get("max_tokens")) or DEFAULT_MAX_TOKENS,
         max_body_bytes=_positive(raw.get("max_body_bytes")) or DEFAULT_MAX_BODY_BYTES,
         requests_per_login=_positive(raw.get("requests_per_login")) or DEFAULT_REQUESTS_PER_LOGIN,
@@ -1023,8 +1039,8 @@ def create_guest_app(
         settings, refusal = refused(who)
         if refusal is not None and not (owner is not None and who and await owner.is_owner(who)):
             return app_readable(request, refusal)
-        offers = await boxes.offered(settings.boxes) if boxes is not None and settings.boxes \
-            else {}  # fmt: skip
+        offers = await boxes.offered(settings.boxes, who in settings.pickers) \
+            if boxes is not None and settings.boxes else {}  # fmt: skip
         strict = request.headers.get(STRICT_HEADER, "").strip() == "1"
         on_box = pick_box(offers, settings, request.query_params.get("model", "").lower(), strict)
         lane = boxes.gate(on_box[0].name) if on_box is not None and boxes is not None else gate
@@ -1115,8 +1131,8 @@ def create_guest_app(
         if request.url.path == "/v1/images/generations":
             return await images(request, settings, login)
         # A box the owner lends answers for itself; one unplugged or locked lends nothing.
-        offers = await boxes.offered(settings.boxes) if boxes is not None and settings.boxes \
-            else {}  # fmt: skip
+        offers = await boxes.offered(settings.boxes, login in settings.pickers) \
+            if boxes is not None and settings.boxes else {}  # fmt: skip
         if request.method == "GET":
             if await _asleep(config.llama_backend):
                 # Unloaded until needed: the owner's list names what the next request loads,
@@ -1253,7 +1269,9 @@ def create_guest_app(
         async def answer_held(cancel: asyncio.Event, free: Callable[[], None]) -> Response:
             if on_box is not None and boxes is not None:
                 # An idle box lends the model it last ran; the guest's turn starts it.
-                refused = await boxes.wake(on_box[0], body["model"])
+                refused = await boxes.wake(
+                    on_box[0], body["model"], (settings.swap_idle_s, settings.swap_restore_s)
+                    if login in settings.pickers else None)  # fmt: skip
                 if refused is not None:
                     return refused
                 try:

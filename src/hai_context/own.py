@@ -188,6 +188,8 @@ async def any_local(boxes: BoxLane | None, own: OwnLane | None) -> tuple[str, st
     A box running a chat model first, here then elsewhere (D.120); then an idle box's last
     model, here then elsewhere, which its lane starts (the owner, 2026-11-11). The engine's
     `any-local` and the phone's `local` both go here."""
+    if boxes is not None and read_boxes():
+        await boxes.restore_all()  # a guest's swap never serves the owner's job
     if boxes is not None and read_boxes() and (found := await boxes.running()):
         return "box", *found
     if own is not None and (found := await own.running()):
