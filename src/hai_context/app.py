@@ -1664,6 +1664,19 @@ def create_app(
             if not handed_off:
                 release_owner()
 
+    async def window_route(request: Request) -> Response:
+        """`?model=` -> the tokens the model that name reaches holds, for a caller that sizes
+        its own prompt (the coding lane's ctx runner). A box's model as the box last listed it;
+        otherwise this card's window as far as known, never asking llama-server, which would
+        load its model."""
+        if principal(request.headers, config.tokens) is None:
+            return _error(401, "local token missing or wrong", "invalid_api_key")
+        model = request.query_params.get("model", "")
+        if (size := box_window(model)) is not None:
+            return JSONResponse({"model": model, "window": size, "source": "box"})
+        size, source = window_probe.known()
+        return JSONResponse({"model": model, "window": size, "source": source})
+
     async def models_route(request: Request) -> Response:
         """`?shared=only` is what each configured remote lends, never asking llama-server,
         which on a box that loads its model when needed would load it: the cockpit's menu
@@ -1789,6 +1802,7 @@ def create_app(
             Route("/v1/guests/queue", guests_queue),
             Route("/v1/guests/reviews", guests_reviews),
             Route("/v1/models", models_route, methods=["GET"]),
+            Route("/v1/window", window_route, methods=["GET"]),
             Route("/v1/boxes/{name}/load", box_load, methods=["POST"]),
             Route("/v1/audio/speech", speech, methods=["POST"]),
             Route("/v1/audio/transcriptions", speech, methods=["POST"]),

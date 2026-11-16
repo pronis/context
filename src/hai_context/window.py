@@ -41,6 +41,11 @@ class WindowProbe:
                 return self._resolved
         return self._configured, CONFIGURED
 
+    def known(self) -> tuple[int, str]:
+        """The window as far as it is known without asking: `/props` is never called here,
+        because asking it starts a llama-server that loads its model when needed."""
+        return self._resolved or (self._configured, CONFIGURED)
+
     async def _probe(self) -> int | None:
         try:
             response = await self._client.get(f"{self._upstream}/props")

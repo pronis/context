@@ -921,6 +921,24 @@ async def test_a_chat_bound_for_a_box_keeps_its_tool_schemas_within_the_boxs_win
     assert grep["parameters"]["properties"] == {"pattern": {"type": "string"}}
 
 
+async def test_the_window_a_model_name_reaches_is_the_boxs_and_never_wakes_llama(
+    owner, llama, box_on, boxes_file, tmp_path, config
+):
+    # The coding lane's ctx runner sizes the files it shows by this (background/coder.py).
+    (tmp_path / "box-last.json").write_text(
+        json.dumps({"tiiny": {"model": "Ornith-1.0-35B", "window": 131072}}))
+    llama.file = None  # so a `/props` probe would land in `probed`
+    async with talk(owner) as c:
+        stranger = await c.get("/v1/window", params={"model": boxes.ANY_LOCAL})
+        found = {m: (await c.get("/v1/window", params={"model": m}, headers=OWNER)).json()
+                 for m in (boxes.ANY_LOCAL, "box/tiiny/Ornith-1.0-35B", "some-gguf")}
+    assert stranger.status_code == 401
+    assert found[boxes.ANY_LOCAL]["window"] == 131072 == found["box/tiiny/Ornith-1.0-35B"]["window"]
+    assert found["some-gguf"] == {"model": "some-gguf", "window": config.window_tokens,
+                                  "source": "configured"}
+    assert "/props" not in llama.probed and llama.listed == 0
+
+
 async def test_a_long_chat_for_this_card_still_compacts_its_tool_schemas(owner, llama, boxes_file):
     async with talk(owner) as c:
         long_chat = _long_history_after_a_grep("some-gguf")
