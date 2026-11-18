@@ -756,6 +756,34 @@ def create_app(
         finally:
             chat_calls.discard(step)
 
+    async def cut_off(items: AsyncIterator[Any]) -> AsyncIterator[Any]:
+        """A chat answer's stream, read in a task of its own so `/v1/chat/stop` can cut it: a
+        read cannot be cancelled from the task serving the response. A cut ends the stream;
+        the lane's own `finally` closes its upstream, and that is what frees the model."""
+        queue: asyncio.Queue = asyncio.Queue()
+        done = object()
+
+        async def pump() -> None:
+            try:
+                async for item in items:
+                    queue.put_nowait(item)
+            except Exception as exc:  # noqa: BLE001 - raised again in the reader below
+                queue.put_nowait(exc)
+            finally:
+                queue.put_nowait(done)
+
+        step = asyncio.ensure_future(pump())
+        chat_calls.add(step)
+        try:
+            while (item := await queue.get()) is not done:
+                if isinstance(item, Exception):
+                    raise item
+                yield item
+        finally:
+            chat_calls.discard(step)
+            step.cancel()
+            await asyncio.gather(step, return_exceptions=True)
+
     async def chat_stop(request: Request) -> Response:
         """Cut every chat call in flight, for the Stop button. The cockpit's backend alone."""
         who = principal(request.headers, config.tokens)
@@ -1138,10 +1166,18 @@ def create_app(
             ):
                 release = gate.owner_start(counted=False)
         try:
-            return await forward(request)
+            answer = await forward(request)
         finally:
             if release is not None:
                 release()
+        # Every lane's stream (this card, a box, another own box, a friend's door) hands its
+        # answer back here: the one place the chat's can be made cuttable whichever lane ran it.
+        if isinstance(answer, StreamingResponse) and thinking.lane_of(
+            principal(request.headers, config.tokens) or "",
+            request.headers.get(TASK_HEADER, "").strip(),
+        ) == thinking.CHAT:
+            answer.body_iterator = cut_off(answer.body_iterator)
+        return answer
 
     def box_window(model: str | None) -> int | None:
         """The window of the box model this chat goes to, as the box last listed it; None for

@@ -474,6 +474,24 @@ async def test_stop_cuts_a_call_mid_reply_and_frees_the_model(client, upstream, 
     assert (await asyncio.wait_for(ask(client, GATEWAY, body()), 2)).status_code == 200
 
 
+async def test_stop_cuts_a_streamed_reply_and_frees_the_model(client, upstream):
+    # The engine's agent asks with stream on, which no lane's stream read could be cut in:
+    # a Talk turn's call to the other box's Tiiny ran 74 s past Stop (2026-11-18).
+    held = HeldReply()
+    real = upstream.handle_async_request
+
+    async def writes_forever(request):
+        if request.url.path != CHAT:
+            return await real(request)
+        return httpx.Response(200, headers=SSE, stream=held)
+
+    upstream.handle_async_request = writes_forever
+    call = asyncio.create_task(ask(client, GATEWAY, body(stream=True)))
+    assert (await stop_once_held(client)) == {"stopped": 1}
+    await asyncio.wait_for(call, 2)
+    assert held.closed, "the cut never reached the model server"
+
+
 async def test_stop_leaves_the_other_lanes_running(client, upstream):
     release = asyncio.Event()
     real = upstream.handle_async_request
