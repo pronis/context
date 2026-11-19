@@ -11,6 +11,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import anyio
 import httpx
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -741,7 +742,8 @@ def create_app(
 
     # The chat lane's calls in flight, each its own task so one can be cut without touching
     # the request's: a cancelled request task would have to be told apart from a shutdown.
-    chat_calls: set[asyncio.Task] = set()
+    # A streamed answer's is held by its scope (`cut_off`), a step's by its task.
+    chat_calls: set[asyncio.Task | anyio.CancelScope] = set()
 
     async def cuttable(call: Awaitable[Any]) -> Any:
         """Await a step of a chat call so `/v1/chat/stop` can cut it."""
@@ -763,26 +765,36 @@ def create_app(
         queue: asyncio.Queue = asyncio.Queue()
         done = object()
 
+        # Cut through an anyio scope, never `Task.cancel()`: httpcore shields the close that hands
+        # a connection back to the pool from anyio cancellation only, and a plain task cancel
+        # landing mid-read left it checked out for good; 100 of them filled the client's pool and
+        # every model call waited forever (2026-11-19).
+        scope = anyio.CancelScope()
+
         async def pump() -> None:
             try:
-                async for item in items:
-                    queue.put_nowait(item)
+                with scope:
+                    async for item in items:
+                        queue.put_nowait(item)
             except Exception as exc:  # noqa: BLE001 - raised again in the reader below
                 queue.put_nowait(exc)
             finally:
                 queue.put_nowait(done)
 
         step = asyncio.ensure_future(pump())
-        chat_calls.add(step)
+        chat_calls.add(scope)
         try:
             while (item := await queue.get()) is not done:
                 if isinstance(item, Exception):
                     raise item
                 yield item
         finally:
-            chat_calls.discard(step)
-            step.cancel()
-            await asyncio.gather(step, return_exceptions=True)
+            chat_calls.discard(scope)
+            scope.cancel()
+            # Shielded: a reader that left cancels this wait, and a cancelled `gather` would
+            # pass a plain task cancel on to the pump.
+            with anyio.CancelScope(shield=True):
+                await asyncio.gather(step, return_exceptions=True)
 
     async def chat_stop(request: Request) -> Response:
         """Cut every chat call in flight, for the Stop button. The cockpit's backend alone."""
