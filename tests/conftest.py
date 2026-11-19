@@ -188,6 +188,8 @@ def memoryfield_elsewhere(tmp_path, monkeypatch) -> None:
     """
     monkeypatch.setenv("HAI_MEMORYFIELD_INDEX_ROOT", str(tmp_path / "memoryfield-index"))
     monkeypatch.setenv("HAI_MEMORYFIELD_SHARED_ROOT", str(tmp_path / "no-shared-memoryfield"))
+    # The owner's private-words list would otherwise decide which test pages may be shared.
+    monkeypatch.setenv("HAI_PRIVATE_WORDS", str(tmp_path / "no-private-words.txt"))
 
 
 @pytest.fixture(autouse=True)

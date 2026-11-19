@@ -109,6 +109,49 @@ class ExternalWriteRefused(Exception):
         self.staged = staged
 
 
+class PersonalPageRefused(ValueError):
+    """A shared page named this box or its owner; nothing was written."""
+
+
+#: Hostnames and usernames that are an OS default or a distro's name: a page about
+#: Ubuntu is not about a box called `ubuntu`. shortcut: a fixed list, grow it when a
+#: default hostname blocks a fair page.
+_GENERIC_NAMES = frozenset({
+    "localhost", "linux", "ubuntu", "debian", "fedora", "arch", "archlinux", "omarchy",
+    "manjaro", "pop-os", "mint", "raspberrypi", "user", "admin", "root",
+})
+
+
+def _private_words() -> list[tuple[str, str]]:
+    """(label, word) pairs a shared page must not carry, read on every write.
+
+    `HAI_PRIVATE_WORDS` (default `~/.config/hai/private-words.txt`) is the owner's own
+    list, one word or name per line, `#` for a comment: people, a bank, other boxes."""
+    path = Path(os.environ.get("HAI_PRIVATE_WORDS")
+                or Path.home() / ".config" / "hai" / "private-words.txt")
+    pairs = [("this box's hostname", os.uname().nodename),
+             ("this box's username", getpass.getuser())]
+    pairs = [(label, word) for label, word in pairs if word.lower() not in _GENERIC_NAMES]
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        lines = []
+    return pairs + [(f"{line.strip()!r} from {path.name}", line.strip())
+                    for line in lines if line.strip() and not line.lstrip().startswith("#")]
+
+
+def personal_mark(text: str) -> str | None:
+    """What in `text` names this box or its owner, or None. Mirrors hai-os
+    `machine/proposals.py` `_personal`, which guards a shared skill the same way."""
+    home = str(Path.home())
+    if home not in ("", "/") and home in text:
+        return "a home path"
+    for label, word in _private_words():
+        if word and re.search(rf"(?<![\w.-]){re.escape(word)}(?![\w-])", text, re.IGNORECASE):
+            return label
+    return None
+
+
 @dataclass(frozen=True)
 class StagedWrite:
     """A refused write, parked as JSON for the owner. Never a page, never indexed."""
@@ -466,6 +509,12 @@ class MemoryField:
             frontmatter["category"] = category
         frontmatter.update(metadata)
         shared = self.shared_dir is not None and "generated_by" not in frontmatter
+        if shared and (found := personal_mark("\n".join((title, content, source)))):
+            raise PersonalPageRefused(
+                f"this page holds {found}; a shared page reaches every HAI OS box, other "
+                "people's included, so write the fact as it holds on any box (or keep it in "
+                "private memory) and write again"
+            )
         # A page is filed under its category so a person browsing the pages
         # sees a tree rather than one flat directory; its id stays the stem.
         directory = (self.shared_dir if shared else self.pages_dir) / category

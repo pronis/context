@@ -267,3 +267,49 @@ def test_a_checkout_that_may_not_push_keeps_its_pages_committed_here(tmp_path):
         assert _git(checkout, "status", "--porcelain") == ""
     finally:
         mf.close()
+
+
+def _committed(shared):
+    has_head = (shared / ".git" / "refs" / "heads" / "main").exists()
+    return _git(shared, "log", "--oneline", "--all") if has_head else ""
+
+
+def test_a_shared_page_naming_this_box_is_refused_and_nothing_is_written(field, shared):
+    host = memoryfield.os.uname().nodename
+    with pytest.raises(memoryfield.PersonalPageRefused, match="hostname"):
+        field.write(f"Measured on {host}: 40 tokens/s.", provenance="tool_observed",
+                    metadata={"title": "decode speed"})
+    with pytest.raises(memoryfield.PersonalPageRefused, match="home path"):
+        field.write("The log sits in some folder.", provenance="tool_observed",
+                    source=f"{memoryfield.Path.home()}/notes.md", metadata={"title": "log"})
+
+    assert not (shared / "pages").exists() or not any((shared / "pages").rglob("*.md"))
+    assert _committed(shared) == ""
+
+
+def test_a_word_on_the_private_list_is_refused_in_any_case(field, shared, tmp_path, monkeypatch):
+    words = tmp_path / "private-words.txt"
+    words.write_text("# people and banks\nZorbank\n\n")
+    monkeypatch.setenv("HAI_PRIVATE_WORDS", str(words))
+
+    with pytest.raises(memoryfield.PersonalPageRefused, match="'Zorbank'"):
+        field.write("The importer reads ZORBANK exports.", provenance="tool_observed",
+                    metadata={"title": "importer"})
+    # A comment line is not a word, and a word inside a longer one is not a match.
+    page = field.write("Zorbanking people bank here.", provenance="tool_observed",
+                       metadata={"title": "people banks"})
+    assert page.path.parent == shared / "pages"
+
+
+def test_a_generated_page_may_name_its_own_box(field, tmp_path):
+    host = memoryfield.os.uname().nodename
+    page = field.write(f"skill seeded on {host}", provenance="tool_observed",
+                       metadata={"title": "skill: x", "generated_by": "skill_seed"})
+    assert page.path.parent == tmp_path / "local" / "pages"
+
+
+def test_a_distro_default_hostname_does_not_block_every_page_about_it(field, shared, monkeypatch):
+    monkeypatch.setattr(memoryfield.os, "uname", lambda: type("U", (), {"nodename": "ubuntu"})())
+    page = field.write("On Ubuntu 26.04 the unit needs linger.", provenance="tool_observed",
+                       metadata={"title": "linger on ubuntu"})
+    assert page.path.parent == shared / "pages"
