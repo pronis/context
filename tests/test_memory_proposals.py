@@ -27,7 +27,7 @@ def _records(folder):
 
 
 def test_an_ordinary_page_is_written_and_recorded_as_applied(field, proposals_elsewhere):
-    out = mcp_server.call_tool(field, "memory_write", {"content": "a fact", "title": "t"})
+    out = mcp_server.call_tool(field, "memory_write", {"why": "w", "content": "a fact", "title": "t"})
 
     [record] = _records(proposals_elsewhere)
     page_id = out["content"][0]["text"].split()[1]
@@ -38,8 +38,20 @@ def test_an_ordinary_page_is_written_and_recorded_as_applied(field, proposals_el
     assert record["id"] in out["content"][0]["text"]
 
 
+def test_a_write_carries_its_reason_into_the_review(field, proposals_elsewhere):
+    refused = mcp_server.call_tool(field, "memory_write", {"content": "a fact", "title": "t"})
+    assert refused["isError"] is True and "needs `why`" in refused["content"][0]["text"]
+    assert field.page_ids() == [] and _records(proposals_elsewhere) == []
+
+    mcp_server.call_tool(field, "memory_write", {
+        "content": "a fact", "title": "t", "why": "no page held the open time"})
+
+    [record] = _records(proposals_elsewhere)
+    assert record["why"] == "no page held the open time"
+
+
 def test_a_code_page_waits_for_approval_and_is_not_written(field, proposals_elsewhere):
-    args = {"content": "repo X passed", "title": "x", "category": "code/github-repo"}
+    args = {"content": "repo X passed", "title": "x", "category": "code/github-repo", "why": "w"}
     out = mcp_server.call_tool(field, "memory_write", args)
 
     [record] = _records(proposals_elsewhere)
@@ -53,7 +65,7 @@ def test_a_code_page_waits_for_approval_and_is_not_written(field, proposals_else
 @pytest.mark.parametrize("category", ["Code/x", "CODE/x", "./code/x", " code/x", "code//x"])
 def test_a_code_category_is_gated_however_it_is_spelled(field, proposals_elsewhere, category):
     out = mcp_server.call_tool(field, "memory_write", {
-        "content": "repo X passed", "title": "x", "category": category})
+        "why": "w", "content": "repo X passed", "title": "x", "category": category})
 
     [record] = _records(proposals_elsewhere)
     assert record["state"] == "pending"
@@ -63,7 +75,7 @@ def test_a_code_category_is_gated_however_it_is_spelled(field, proposals_elsewhe
 
 def test_an_untrusted_code_page_is_staged_not_proposed(field, proposals_elsewhere):
     out = mcp_server.call_tool(field, "memory_write", {
-        "content": "x", "title": "x", "category": "code/a", "provenance": "external_untrusted"})
+        "why": "w", "content": "x", "title": "x", "category": "code/a", "provenance": "external_untrusted"})
 
     assert out["isError"] is True
     assert _records(proposals_elsewhere) == []

@@ -148,8 +148,16 @@ TOOLS = [
                         "is written."
                     ),
                 },
+                "why": {
+                    "type": "string",
+                    "description": (
+                        "One or two sentences for the owner's evening review: what a later "
+                        "session gains from this page, and why no page a search showed "
+                        "already holds it."
+                    ),
+                },
             },
-            "required": ["content", "title"],
+            "required": ["content", "title", "why"],
         },
     },
 ]
@@ -226,6 +234,10 @@ def write_page(field: MemoryField, args: dict[str, Any]) -> tuple[Any, str]:
 
 def _write(field: MemoryField, args: dict[str, Any]) -> str:
     """An agent's write: every one shows in the owner's evening review (D.83)."""
+    # The review judges a page against the reason it was written; a schema's `required`
+    # is a hint a client may skip, so the refusal is here.
+    if not str(args.get("why", "")).strip():
+        raise ValueError("memory_write needs `why`: what a later session gains from this page")
     # The writer's own normaliser, so `Code/x` and `./code/x` meet the gate as `code/x`.
     if (f"{_category(args.get('category'))}/".startswith("code/")
             and args.get("provenance") not in REFUSED_PROVENANCE):

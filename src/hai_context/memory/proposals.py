@@ -46,7 +46,7 @@ def record(args: dict, state: str, page_id: str | None = None) -> dict:
         "kind": "page",
         "state": state,
         "title": title,
-        "why": "an agent wrote this through memory_write",
+        "why": str(args.get("why") or "an agent wrote this through memory_write"),
         "source": str(args.get("source", "")),
         "change": {**change, "page_id": page_id} if page_id else change,
         "diff": diff,
