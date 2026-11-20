@@ -27,7 +27,8 @@ def _records(folder):
 
 
 def test_an_ordinary_page_is_written_and_recorded_as_applied(field, proposals_elsewhere):
-    out = mcp_server.call_tool(field, "memory_write", {"why": "w", "content": "a fact", "title": "t"})
+    out = mcp_server.call_tool(
+        field, "memory_write", {"why": "w", "content": "a fact", "title": "t"})
 
     [record] = _records(proposals_elsewhere)
     page_id = out["content"][0]["text"].split()[1]
@@ -75,7 +76,8 @@ def test_a_code_category_is_gated_however_it_is_spelled(field, proposals_elsewhe
 
 def test_an_untrusted_code_page_is_staged_not_proposed(field, proposals_elsewhere):
     out = mcp_server.call_tool(field, "memory_write", {
-        "why": "w", "content": "x", "title": "x", "category": "code/a", "provenance": "external_untrusted"})
+        "why": "w", "content": "x", "title": "x", "category": "code/a",
+        "provenance": "external_untrusted"})
 
     assert out["isError"] is True
     assert _records(proposals_elsewhere) == []
