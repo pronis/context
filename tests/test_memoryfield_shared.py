@@ -29,6 +29,12 @@ def shared(tmp_path):
     _git(repo, "init", "-q", "-b", "main")
     _git(repo, "config", "user.name", "tester")
     _git(repo, "config", "user.email", "tester")
+    # The account a box pushes as, answered by a helper of this repository alone
+    # (the empty entry drops the user's own helpers), never a stored credential.
+    _git(repo, "remote", "add", "forgejo", "https://forgejo.invalid/hai/hai-memoryfield.git")
+    _git(repo, "config", "--add", "credential.helper", "")
+    _git(repo, "config", "--add", "credential.helper",
+         "!f() { echo username=tester-login; echo password=x; }; f")
     return repo
 
 
@@ -44,9 +50,24 @@ def test_a_learned_page_lands_in_the_shared_checkout_committed(field, shared):
                        provenance="tool_observed", metadata={"title": "omp gate ceiling"})
 
     assert page.path.parent == shared / "pages"
-    assert page.frontmatter["author"]
+    assert page.frontmatter["author"] == "tester-login"
+    assert "host" not in page.frontmatter
+    name, address = _git(shared, "log", "-1", "--format=%an%n%ae").split()
+    assert name == "tester-login"
+    assert address.partition("@") == ("tester-login", "@", "noreply.forgejo")
     assert _git(shared, "status", "--porcelain") == ""
     assert f"pages/{page.page_id}.md" in _git(shared, "show", "--name-only", "HEAD")
+
+
+def test_a_box_with_no_stored_credential_names_no_author(field, shared):
+    _git(shared, "config", "--unset-all", "credential.helper")
+    _git(shared, "config", "--add", "credential.helper", "")
+
+    page = field.write("A fact any box can use.", provenance="tool_observed",
+                       metadata={"title": "credential-less box"})
+
+    assert "author" not in page.frontmatter and "host" not in page.frontmatter
+    assert _git(shared, "log", "-1", "--format=%an") == "tester\n"
 
 
 def test_a_generated_page_stays_local_and_touches_no_repository(field, shared, tmp_path):

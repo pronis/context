@@ -140,6 +140,28 @@ def _private_words() -> list[tuple[str, str]]:
                     for line in lines if line.strip() and not line.lstrip().startswith("#")]
 
 
+def _forgejo_login(repo: Path) -> str:
+    """The account this box pushes the shared pages as, or "" when none is stored.
+
+    Read through `git credential fill` for the `forgejo` remote, so the token never
+    leaves git's own helper; prompts are off, so a box with no stored credential
+    gets "" rather than a password window."""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "true",
+           "SSH_ASKPASS": "true"}
+    try:
+        url = subprocess.run(["git", "-C", str(repo), "config", "--get", "remote.forgejo.url"],
+                             capture_output=True, text=True, timeout=10).stdout.strip()
+        if not url.startswith(("http://", "https://")):
+            return ""
+        filled = subprocess.run(["git", "-C", str(repo), "credential", "fill"],
+                                input=f"url={url}\n\n", capture_output=True, text=True,
+                                timeout=10, env=env).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return next((line.removeprefix("username=") for line in filled.splitlines()
+                 if line.startswith("username=")), "")
+
+
 def personal_mark(text: str) -> str | None:
     """What in `text` names this box or its owner, or None. Mirrors hai-os
     `machine/proposals.py` `_personal`, which guards a shared skill the same way."""
@@ -494,21 +516,24 @@ class MemoryField:
             "title": title,
             "provenance": label.value,
             "written_at": _now(),
-            # The box that wrote it (D.35): once pages are shared, a page
-            # seeded from local repos or installed tools otherwise reads as
-            # if it applies to whichever box a reader happens to be on.
-            # `metadata` can still override it (e.g. a migration backfill).
-            "host": os.uname().nodename,
-            # The person (D.52): pages from several people's instances meet
-            # in the shared repository, and `host` names a machine, not them.
-            "author": getpass.getuser(),
         }
+        shared = self.shared_dir is not None and "generated_by" not in metadata
+        if shared:
+            # The person (D.52) by the Forgejo account the shared repository already
+            # shows on every push (D.147): a hostname or login would name this box
+            # on every box that pulls the page.
+            if login := _forgejo_login(self.shared_root):
+                frontmatter["author"] = login
+        else:
+            # The box that wrote it (D.35): a page seeded from local repos or
+            # installed tools describes this box. `metadata` can still override it.
+            frontmatter["host"] = os.uname().nodename
+            frontmatter["author"] = getpass.getuser()
         if source:
             frontmatter["source"] = source
         if category:
             frontmatter["category"] = category
         frontmatter.update(metadata)
-        shared = self.shared_dir is not None and "generated_by" not in frontmatter
         if shared and (found := personal_mark("\n".join((title, content, source)))):
             raise PersonalPageRefused(
                 f"this page holds {found}; a shared page reaches every HAI OS box, other "
@@ -636,9 +661,14 @@ class MemoryField:
         whether the page was published, so the caller can say so.
         """
         repo = str(self.shared_root)
+        # The commit names the same account as the page (D.147), not the box's git
+        # identity, which carries a personal email into every box's history.
+        login = _forgejo_login(Path(repo))
+        who = ["-c", f"user.name={login}", "-c", f"user.email={login}@noreply.forgejo"] \
+            if login else []
         steps = [
             ["add", "-A", "--", str(path)],
-            ["commit", "-q", "-m", message, "--", str(path)],
+            [*who, "commit", "-q", "-m", message, "--", str(path)],
             ["pull", "-q", "--rebase"],
         ]
         try:
