@@ -62,34 +62,43 @@ class KeepAliveModel:
             writer.close()
 
 
-async def drive(app, leave: str, gone: asyncio.Event) -> None:
+async def drive(app, leave: str, gone: asyncio.Event, model: str = "whatever",
+                headers: dict[str, str] | None = None) -> None:
     """One streamed chat as uvicorn hands it to the app (ASGI 2.3, so Starlette listens for
-    the disconnect), the reader leaving `before-start`, `after-first-chunk` or when `gone`."""
-    first = asyncio.Event()
+    the disconnect), the reader leaving `before-start`, `after-first-chunk`, `after-end` (once
+    the last body message came, as a client does that read the whole answer) or when `gone`.
+    `headers` replace the owner's token, for the guest door."""
+    first, end = asyncio.Event(), asyncio.Event()
     delivered = False
 
     async def receive() -> dict:
         nonlocal delivered
         if not delivered:
             delivered = True
-            body = {"model": "whatever", "stream": True,
+            body = {"model": model, "stream": True,
                     "messages": [{"role": "user", "content": "hello"}]}  # fmt: skip
             return {"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}
         if leave == "after-first-chunk":
             await first.wait()
+        elif leave == "after-end":
+            await end.wait()
         elif leave != "before-start":
             await gone.wait()
         return {"type": "http.disconnect"}
 
     async def send(message: dict) -> None:
-        if message["type"] == "http.response.body" and message.get("body"):
-            first.set()
+        if message["type"] == "http.response.body":
+            if message.get("body"):
+                first.set()
+            if not message.get("more_body", False):
+                end.set()
 
     scope = {
         "type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"},
         "http_version": "1.1", "method": "POST", "scheme": "http", "path": CHAT,
         "raw_path": CHAT.encode(), "query_string": b"", "root_path": "",
-        "headers": [(b"authorization", f"Bearer {TOKEN}".encode()),
+        "headers": [*((k.encode(), v.encode()) for k, v in
+                      (headers or {"authorization": f"Bearer {TOKEN}"}).items()),
                     (b"content-type", b"application/json")],
         "client": ("127.0.0.1", 50000), "server": ("127.0.0.1", 18701),
     }  # fmt: skip

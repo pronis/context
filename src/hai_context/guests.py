@@ -24,6 +24,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import anyio
 import httpx
 from starlette.applications import Starlette
 from starlette.requests import ClientDisconnect, Request
@@ -327,6 +328,31 @@ def read_sharing(path: Path | None = None) -> Sharing:
 
 def _positive(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def cuttable(read: Awaitable[Any]) -> tuple[asyncio.Future, anyio.CancelScope]:
+    """`read` in a task that `stop_read` stops through an anyio scope, never `Task.cancel()`:
+    httpcore shields the close that hands a connection back to the pool from anyio
+    cancellation only, and a plain task cancel landing mid-read left it checked out for good
+    (app.py `cut_off`, 2026-11-19; a guest's coding agent on the Tiiny, 2026-11-20)."""
+    scope = anyio.CancelScope()
+
+    async def run() -> Any:
+        with scope:
+            return await read
+        raise asyncio.CancelledError  # cut: `with scope` swallowed its own cancel
+
+    return asyncio.ensure_future(run()), scope
+
+
+async def stop_read(task: asyncio.Future | None, scope: anyio.CancelScope | None) -> None:
+    """Stop a `cuttable` read and wait for it. Shielded: a reader that left cancels this
+    wait, and a cancelled `gather` passes a plain task cancel on to the read."""
+    if task is None or scope is None or task.done():
+        return
+    scope.cancel()
+    with anyio.CancelScope(shield=True):
+        await asyncio.gather(task, return_exceptions=True)
 
 
 class ReleasingStream(StreamingResponse):
@@ -1513,7 +1539,7 @@ def create_guest_app(
     ) -> Response:
         """A non-streamed answer, read whole unless the owner takes the model back first."""
         content_type = response.headers.get("content-type", "")
-        read = asyncio.ensure_future(response.aread())
+        read, reading = cuttable(response.aread())
         cut = asyncio.ensure_future(cancel.wait())
         prompt, completion = estimate, 0
         try:
@@ -1530,9 +1556,7 @@ def create_guest_app(
             # Counted before any await, as in `stream`: a guest that left cancels this.
             usage.add(login, model, prompt, completion)
             cut.cancel()
-            if not read.done():
-                read.cancel()
-                await asyncio.gather(read, return_exceptions=True)
+            await stop_read(read, reading)
             await response.aclose()
 
     async def stream(
@@ -1550,10 +1574,11 @@ def create_guest_app(
         sources = SourcesInjector(urls) if urls else None
         cut = asyncio.ensure_future(cancel.wait())
         step: asyncio.Future | None = None
+        reading: anyio.CancelScope | None = None
         chunk_source = named_frames(response.aiter_raw(), model).__aiter__()
         try:
             while True:
-                step = asyncio.ensure_future(chunk_source.__anext__())
+                step, reading = cuttable(chunk_source.__anext__())
                 await asyncio.wait({step, cut}, return_when=asyncio.FIRST_COMPLETED)
                 if cut.done():
                     yield f"data: {json.dumps(OWNER_PRIORITY_ERROR)}\n\ndata: [DONE]\n\n".encode()
@@ -1590,9 +1615,7 @@ def create_guest_app(
             usage.add(login, model, prompt, completion)
             (holder or gate).release_guest(cancel)
             cut.cancel()
-            if step is not None and not step.done():
-                step.cancel()
-                await asyncio.gather(step, return_exceptions=True)
+            await stop_read(step, reading)
             await response.aclose()
 
     @asynccontextmanager
