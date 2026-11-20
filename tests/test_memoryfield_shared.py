@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import subprocess
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -274,8 +275,10 @@ def _committed(shared):
     return _git(shared, "log", "--oneline", "--all") if has_head else ""
 
 
-def test_a_shared_page_naming_this_box_is_refused_and_nothing_is_written(field, shared):
-    host = memoryfield.os.uname().nodename
+def test_a_shared_page_naming_this_box_is_refused_and_nothing_is_written(field, shared, monkeypatch):
+    # A distro's default hostname (`omarchy`) is never checked, so the box gets a name of its own.
+    host = "box-7f3a"
+    monkeypatch.setattr(memoryfield.os, "uname", lambda: SimpleNamespace(nodename=host))
     with pytest.raises(memoryfield.PersonalPageRefused, match="hostname"):
         field.write(f"Measured on {host}: 40 tokens/s.", provenance="tool_observed",
                     metadata={"title": "decode speed"})
