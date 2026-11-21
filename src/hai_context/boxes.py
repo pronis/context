@@ -969,8 +969,11 @@ class BoxLane:
             for row in instances if isinstance(instances, list) else []:
                 other = row.get("model_id") if isinstance(row, dict) else None
                 if isinstance(other, str) and other != model and _chats(row):
+                    # Every swap is logged: the box keeps no history of who changed its model.
+                    logger.info("%s: stopping %s to run %s", name, other, model)
                     await self._post(box, f"/api/v1/models/{quote(other, safe='')}/stop", {})
             if model not in await self.loaded(box):
+                logger.info("%s: starting %s", name, model)
                 started = await self._start(box, model)
                 if started.status_code >= 400:
                     return await self.refusal(box, started, started.content)

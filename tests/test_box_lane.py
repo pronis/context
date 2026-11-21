@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from dataclasses import replace
 
 import httpx
@@ -1019,13 +1020,17 @@ async def test_a_picker_is_told_how_much_a_model_not_yet_loaded_can_read(door, p
 
 
 async def test_a_picker_swaps_an_idle_box_and_the_owner_gets_his_models_back(
-    owner, door, picker, tiiny, quick
+    owner, door, picker, tiiny, quick, caplog
 ):
     owner_away(owner)
+    caplog.set_level(logging.INFO, logger="hai_context.boxes")
     async with talk(door) as g:
         response = await within(g.post(CHAT, json=chat(model="Qwen3-8B", stream=False),
                                        headers=LOGIN))  # fmt: skip
     assert response.status_code == 200, response.text
+    # The box keeps no history of who changed its model: the log is the only record.
+    assert f"tiiny: stopping Ornith-1.0-35B to run {QWEN}" in caplog.messages
+    assert f"tiiny: starting {QWEN}" in caplog.messages
     assert [r["model_id"] for r in tiiny.running] == ["Qwen-Image", QWEN]
     saved = json.loads(boxes.swap_path().read_text())
     assert [r["id"] for r in saved["tiiny"]["before"]] == ["Ornith-1.0-35B", "Qwen-Image"]
