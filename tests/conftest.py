@@ -255,6 +255,7 @@ def boxes_file(tmp_path, monkeypatch) -> Path:
     monkeypatch.setenv("HAI_BOXES_FILE", str(path))
     monkeypatch.setenv("HAI_BOX_LAST_FILE", str(tmp_path / "box-last.json"))
     monkeypatch.setenv("HAI_BOX_SWAP_FILE", str(tmp_path / "box-swapped.json"))
+    monkeypatch.setenv("HAI_DOOR_WINDOW_FILE", str(tmp_path / "door-windows.json"))
     return path
 
 

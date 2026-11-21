@@ -732,6 +732,43 @@ def _stem(name: str) -> str:
     return name[: -len(".gguf")] if name.lower().endswith(".gguf") else name
 
 
+DEFAULT_WINDOW_FILE = "~/.local/state/hai/door-windows.json"
+
+
+def window_path() -> Path:
+    return Path(os.environ.get("HAI_DOOR_WINDOW_FILE", DEFAULT_WINDOW_FILE)).expanduser()
+
+
+def read_windows() -> dict[str, int]:
+    """model name -> the `n_ctx` llama-server reported for it when it last ran, so a listing
+    made while it sleeps still says the window; {} when none was seen or the file is bad."""
+    try:
+        raw = json.loads(window_path().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        logger.warning("%s is unreadable; a sleeping model is listed without its window until "
+                       "it runs again", window_path())  # fmt: skip
+        return {}
+    return {k: v for k, v in raw.items() if isinstance(v, int) and v > 0} \
+        if isinstance(raw, dict) else {}  # fmt: skip
+
+
+def _remember_window(name: str, window: int) -> None:
+    known = read_windows()
+    if known.get(name) == window:
+        return
+    path = window_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({**known, name: window}), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        # A listing is never refused over a cache it could not write.
+        logger.warning("could not write %s", path, exc_info=True)
+
+
 # A guest may send their whole earlier history once (P6 backfill), one review per pair.
 REVIEWS_PER_HOUR = 600
 # Two 32 000-character texts at up to 4 bytes each, JSON escapes and the short fields.
@@ -835,6 +872,7 @@ def create_guest_app(
         n_ctx = settings.get("n_ctx") if isinstance(settings, dict) else None
         if found and isinstance(n_ctx, int) and n_ctx > 0:
             found = replace(found, window=n_ctx)
+            _remember_window(found.name, n_ctx)
         return found
 
     async def speech(request: Request, settings: Sharing, login: str) -> Response:
@@ -1174,9 +1212,10 @@ def create_guest_app(
                                       "upstream")  # fmt: skip
                     shared = None
                 names = [shared.name] if shared else []
-            # `context_length` (OpenRouter's field) when the server says it: the guest app
-            # sizes its reading of long documents by it.
-            windows = {shared.name: shared.window} if shared else {}
+            # `context_length` (OpenRouter's field) when the server says it, or said it the
+            # last time it ran: the guest app sizes its reading of long documents by it.
+            windows = {shared.name: shared.window} if shared else {
+                n: w for n, w in read_windows().items() if n in names}
             # Lent boxes first: the guest app takes the first listed model when it has none
             # set, so a lent box answers by default and the card is the fallback.
             card, names = names, []

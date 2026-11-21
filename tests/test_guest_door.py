@@ -308,6 +308,32 @@ async def test_an_awake_model_is_still_checked_against_what_is_loaded(config, sh
     assert asked == ["/v1/models", "/props"]
 
 
+async def test_the_window_is_listed_awake_and_still_known_asleep(config, sharing):
+    # The guest app sizes its prompts by `context_length`; a friend's menu opened while the
+    # owner's model sleeps must still carry the window it had when it last ran.
+    sharing(models=["model-a.gguf"])
+    server = await asyncio.start_server(lambda r, w: w.close(), "127.0.0.1", 0)
+    awake_port = server.sockets[0].getsockname()[1]
+    model = Counting()
+    model.n_ctx = 65536
+    try:
+        owner = create_app(replace(config, llama_backend=f"127.0.0.1:{awake_port}"),
+                           httpx.AsyncClient(transport=model))
+        door = create_guest_app(owner.state.config, owner.state.gate, owner.state.client)
+        async with talk(door) as guest:
+            awake = await within(guest.get("/v1/models", headers=LOGIN))
+    finally:
+        server.close()
+    with socket.socket() as closed:
+        closed.bind(("127.0.0.1", 0))
+        asleep_port = closed.getsockname()[1]
+    asleep, asked = await _listing(config, backend=f"127.0.0.1:{asleep_port}")
+
+    assert awake.json()["data"] == [{"id": "model-a", "object": "model", "context_length": 65536}]
+    assert asleep.json()["data"] == [{"id": "model-a", "object": "model", "context_length": 65536}]
+    assert asked == []
+
+
 async def test_sharing_the_alias_does_not_share_whatever_weights_are_loaded(door, sharing, model):
     sharing(models=["hai-local"])
     async with talk(door) as guest:
