@@ -107,6 +107,9 @@ class Config:
     whisper_model: str = "large-v3-turbo"
     # MiB the card needs free for `whisper_model`; 0 takes the table in `gpu_speech.py`.
     whisper_need_mib: int = 0
+    # Seconds a leased worker stays on the card after its last clip (`gpu_speech.py`); 0 stops it
+    # after each clip.
+    whisper_keep_s: float = 30.0
     window_tokens: int = DEFAULT_WINDOW_TOKENS
     # llama-server slots serving this session; correct only at -np 1 (slots.py).
     slot_parallel: int = 1
@@ -192,6 +195,7 @@ class Config:
             speech_gpu_url=env.get("HAI_SPEECH_GPU_URL", "http://127.0.0.1:18714").rstrip("/"),
             whisper_model=env.get("HAI_WHISPER_MODEL", "large-v3-turbo"),
             whisper_need_mib=int(env.get("HAI_WHISPER_NEED_MIB", "0")),
+            whisper_keep_s=float(env.get("HAI_WHISPER_KEEP_S", "30")),
             window_tokens=int(env.get("HAI_CONTEXT_WINDOW", DEFAULT_WINDOW_TOKENS)),
             slot_parallel=int(env.get("HAI_CONTEXT_SLOT_PARALLEL", "1")),
             artifact_floor_bytes=int(env.get("HAI_CONTEXT_ARTIFACT_FLOOR", str(FLOOR_BYTES))),

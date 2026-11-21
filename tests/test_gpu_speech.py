@@ -110,8 +110,9 @@ def make(config, backend_key_file, whisper, tiiny):
     def build(**changes):
         backend_key_file.parent.mkdir(parents=True, exist_ok=True)
         backend_key_file.write_text("k")
+        # Kept 0 unless a test asks: most tests watch the worker leave right after its clip.
         both = replace(config, transcribe_box="gpu", tokens={GATEWAY: TOKEN, SURFACE: "s"},
-                       **changes)  # fmt: skip
+                       **{"whisper_keep_s": 0, **changes})  # fmt: skip
         app = create_app(both, httpx.AsyncClient(transport=Net(ModelServer(), tiiny, whisper)))
         door = create_guest_app(both, app.state.gate, app.state.client, boxes=app.state.boxes)
         return app, door
@@ -219,6 +220,26 @@ async def test_the_swap_waits_for_requests_in_flight_then_holds_the_queue(make, 
         await within(owner_wait)
         await within(ticket.ready)
     gate.release_guest(ticket.cancel)
+
+
+async def test_live_clips_keep_one_lease_until_they_stop_coming(make, whisper, card):
+    app, _ = make(whisper_model="large-v3", whisper_keep_s=0.3)
+    card.asleep, card.free = False, 1000
+    gate = app.state.gate
+    async with talk(app) as c:
+        for _ in range(3):
+            assert (await hear(c, headers=OWNER)).status_code == 200
+        # One swap for the three clips, the worker still warm, a chat still waiting.
+        assert card.unloads == 1 and card.stopped == [] and len(whisper.seen) == 3
+        owner_wait = asyncio.ensure_future(gate.clear())
+        await settle()
+        assert not owner_wait.done()
+        # Quiet past the keep: the worker leaves first, then the card is given back.
+        await within(owner_wait)
+        assert card.stopped == [WHISPER_UNITS]
+        assert (await hear(c, headers=OWNER)).status_code == 200
+        assert card.unloads == 2  # a clip after the keep swaps again
+        await within(gate.clear())
 
 
 async def test_an_owner_chat_through_the_proxy_waits_for_a_lease(make, card):

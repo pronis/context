@@ -2,13 +2,16 @@
 
 The worker keeps one Whisper model on the card. A small model fits beside the chat model; one
 that does not makes the door take a lease on the card gate (`Gate.lease`): requests in flight
-end, new ones wait, llama-server is unloaded, the clip is transcribed, the worker is stopped,
-the queue goes on and llama-server loads again when asked.
+end, new ones wait, llama-server is unloaded and the clip is transcribed. The lease and the warm
+worker are kept for `whisper_keep_s` after the last clip, so live captions (a clip every ~11 s)
+pay one swap per meeting rather than one per clip; then the worker is stopped, the queue goes on
+and llama-server loads again when asked.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 
 import httpx
@@ -49,6 +52,12 @@ class GpuSpeech:
         self._config = config
         self._gate = gate
         self._client = client
+        # The held lease, between a swap and `whisper_keep_s` after the last clip.
+        self._held: contextlib.AsyncExitStack | None = None
+        self._taking = asyncio.Lock()
+        self._busy = 0
+        self._last = 0.0
+        self._watch: asyncio.Task | None = None
 
     @property
     def model(self) -> str:
@@ -72,12 +81,52 @@ class GpuSpeech:
         """The clip to the worker, with the card cleared first when the model needs it.
         Raises httpx.HTTPError when the worker cannot be reached."""
         form = {**form, "model": self.model}
-        if await self.fits():
+        if self._held is None and not self._taking.locked() and await self.fits():
             return await self._post(form, upload)
-        logger.info("%s does not fit beside the model; leasing the card", self.model)
-        async with self._gate.lease():
-            await guests.unload_model()
+        await self._lease()
+        self._busy += 1
+        try:
+            return await self._post(form, upload)
+        finally:
+            self._busy -= 1
+            self._last = asyncio.get_running_loop().time()
+            if self._config.whisper_keep_s <= 0:
+                if not self._busy:
+                    await self._give_back()
+            elif self._watch is None:
+                self._watch = asyncio.get_running_loop().create_task(self._idle())
+
+    async def _lease(self) -> None:
+        async with self._taking:
+            if self._held is not None:
+                return
+            stack = contextlib.AsyncExitStack()
+            await stack.enter_async_context(self._gate.lease())
+            logger.info("%s does not fit beside the model; leasing the card", self.model)
             try:
-                return await self._post(form, upload)
-            finally:
+                await guests.unload_model()
+            except BaseException:
+                await stack.aclose()
+                raise
+            self._held = stack
+
+    async def _give_back(self) -> None:
+        """The worker off the card, then the lease released, so the chat model reloads into room."""
+        async with self._taking:
+            stack, self._held = self._held, None
+            if stack is None:
+                return
+            try:
                 await guests.unload_model(WHISPER_UNITS)
+            finally:
+                await stack.aclose()
+
+    async def _idle(self) -> None:
+        loop = asyncio.get_running_loop()
+        keep = self._config.whisper_keep_s
+        try:
+            while self._busy or loop.time() < self._last + keep:
+                await asyncio.sleep(max(self._last + keep - loop.time(), 0.05))
+            await self._give_back()
+        finally:
+            self._watch = None
