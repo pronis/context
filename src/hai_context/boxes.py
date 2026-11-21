@@ -932,7 +932,13 @@ class BoxLane:
         """The chat models installed on the box, from its catalogue."""
         catalogue = await self._get(box, "/api/v1/models/?including_downloading=false")
         catalogue.raise_for_status()
-        return _installed_chat(catalogue.json().get("data"))
+        rows = catalogue.json().get("data")
+        for r in rows if isinstance(rows, list) else []:
+            size = r.get("context_window") if isinstance(r, dict) else None
+            # The running list's word wins: it is what the loaded instance holds.
+            if isinstance(size, int) and size > 0 and isinstance(r.get("id"), str):
+                self._windows.setdefault((box.name, r["id"]), size)
+        return _installed_chat(rows)
 
     async def load(self, name: str, model: str, *, sleep: Callable = asyncio.sleep,
                    paced: bool = True) -> Response:  # fmt: skip

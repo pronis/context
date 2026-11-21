@@ -41,8 +41,8 @@ class Tiiny(httpx.AsyncBaseTransport):
 
     def __init__(self) -> None:
         self.installed = [
-            {"id": QWEN, "type": "main"},
-            {"id": "Ornith-1.0-35B", "type": "main"},
+            {"id": QWEN, "type": "main", "context_window": 262144},  # the catalogue says it too
+            {"id": "Ornith-1.0-35B", "type": "main", "context_window": 131072},
             {"id": "Qwen-Image", "type": "image"},
         ]
         self.running: list[dict] = [{"model_id": "Ornith-1.0-35B", "type": "main", "port": 9001},
@@ -1007,6 +1007,15 @@ async def test_a_picker_is_offered_every_installed_chat_model_others_only_the_lo
         answer = await within(g.get("/v1/models", headers=LOGIN))
         listed = [m["id"] for m in answer.json()["data"]]
     assert "Qwen3-8B" not in listed
+
+
+async def test_a_picker_is_told_how_much_a_model_not_yet_loaded_can_read(door, picker):
+    # The catalogue lists each installed model's `context_window`; without it the guest app
+    # read a 256k-token model by the small fixed sections (owner, 2026-11-21).
+    async with talk(door) as g:
+        listed = (await within(g.get("/v1/models", headers=LOGIN))).json()["data"]
+    windows = {m["id"]: m.get("context_length") for m in listed}
+    assert windows["Ornith-1.0-35B"] == 131072 and windows["Qwen3-8B"] == 262144
 
 
 async def test_a_picker_swaps_an_idle_box_and_the_owner_gets_his_models_back(
