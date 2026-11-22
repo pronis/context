@@ -45,8 +45,13 @@ def chats_to_box(box) -> list:
         (f"box/tiiny/{NANO}", "code", False),  # a route prefix resolves to the same row
         (NANO_FILE[:-5], "code", False),  # so does the GGUF stem the card reports
         ("hai-local", "code", False),  # the card's alias while it sleeps
-        ("a-model-nobody-listed", "code", True),  # unknown never guesses small
-        (None, "code", True),
+        ("a-model-nobody-listed", "code", False),  # names no size, so it does not code
+        ("Ornith-1.5-35B", "code", True),  # names a size past the floor
+        ("Qwen3.8-27B-heretic-Q4_K_M", "code", True),
+        ("llama-3.2-3b-instruct", "code", False),  # names one under it
+        ("a-model-nobody-listed", "reasoning", True),  # otherwise unknown never guesses small
+        (None, "code", False),
+        (None, "human", True),
     ],
 )
 def test_the_table_says_what_each_model_is_cleared_for(model, kind, ok):
@@ -183,11 +188,24 @@ async def test_a_model_named_outright_and_not_cleared_is_refused(
     assert llama.chats == [] and chats_to_box(tiiny) == []
 
 
-async def test_a_cleared_model_named_outright_is_served(owner, tiiny, llama, box_on):  # noqa: F811
+async def test_a_model_under_the_size_floor_may_not_code_until_the_owner_says_so(
+    owner, tiiny, llama, box_on, capabilities_file, monkeypatch  # noqa: F811
+):
+    """2026-11-22, the owner: a model the table does not know codes by default only when its
+    id names a size past the floor; under it, `code` waits for his file, every other kind not."""
+    monkeypatch.setenv("HAI_CODE_MIN_PARAMS_B", "40")
+    unknown = "box/tiiny/Ornith-1.0-35B"
     async with talk(owner) as c:
-        response = await within(c.post(
-            CHAT, json=chat(model="box/tiiny/Ornith-1.0-35B", stream=False), headers=CODE))
-    assert response.status_code == 200
+        refused = await within(c.post(CHAT, json=chat(model=unknown, stream=False), headers=CODE))
+        other = await within(c.post(CHAT, json=chat(model=unknown, stream=False),
+                                    headers={**CODE, "x-hai-kind": "reasoning"}))
+        capabilities_file.write_text(json.dumps({"models": {"Ornith-1.0-35B": ["code"]}}))
+        cleared = await within(c.post(CHAT, json=chat(model=unknown, stream=False), headers=CODE))
+        monkeypatch.delenv("HAI_CODE_MIN_PARAMS_B")
+        capabilities_file.unlink()
+        by_size = await within(c.post(CHAT, json=chat(model=unknown, stream=False), headers=CODE))
+    assert refused.status_code == 422 and refused.json()["error"]["code"] == "model_not_cleared"
+    assert other.status_code == 200 and cleared.status_code == 200 and by_size.status_code == 200
 
 
 async def test_the_owners_file_clears_nemotron_for_code(

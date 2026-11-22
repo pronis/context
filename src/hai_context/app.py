@@ -1367,7 +1367,9 @@ def create_app(
                 return _error(422, f"{name or 'the local model'} is not cleared for {need} work;"
                                    f" {then}", "model_not_cleared")
 
-            if model not in (ANY_LOCAL, ANY_SHARED) and (refused := not_cleared(model, True)):
+            # The table governs local models; a pass-through cloud model is the ladder's way up.
+            if model not in (ANY_LOCAL, ANY_SHARED) and not cloud_config.passes_through(model) \
+                    and (refused := not_cleared(model, True)):
                 return refused
 
             # The metered cloud lane for an agent: a body naming one of the few

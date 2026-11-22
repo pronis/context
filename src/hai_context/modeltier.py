@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -46,6 +47,7 @@ class ModelSpec:
 
 
 _SMALL_KINDS = frozenset({"human", "memory"})
+CODE = "code"
 
 # The known fleet, keyed by the model id each server reports on its own wire (RULES.md
 # "Default local model"). A model not listed here names no size at all, so it never
@@ -98,6 +100,27 @@ def tier_for(model: str | None) -> str:
     return FULL
 
 
+#: The size a model must name before it codes by default (the owner, 2026-11-22: HAI OS needs
+#: about a 27B model to be useful); `HAI_CODE_MIN_PARAMS_B` changes it, read per call.
+CODE_MIN_PARAMS_B = 24.0
+_SIZE = re.compile(r"(\d+(?:\.\d+)?)b(?![a-z0-9])")
+
+
+def _named_size(name: str) -> float | None:
+    """The largest `<n>b` in a model id (`qwen3.6-35b-a3b` is 35), or None when it names none."""
+    sizes = [float(m) for m in _SIZE.findall(name)]
+    return max(sizes) if sizes else None
+
+
+def _codes_by_size(name: str) -> bool:
+    try:
+        floor = float(os.environ.get("HAI_CODE_MIN_PARAMS_B") or CODE_MIN_PARAMS_B)
+    except ValueError:
+        floor = CODE_MIN_PARAMS_B
+    size = _named_size(name)
+    return size is not None and size >= floor
+
+
 def capabilities_path() -> Path:
     return Path(os.environ.get("HAI_CAPABILITIES_FILE")
                 or Path.home() / ".config/hai/capabilities.json")
@@ -129,10 +152,11 @@ def _overrides() -> dict[str, frozenset[str]]:
 
 
 def cleared(model: str | None, kind: str) -> bool:
-    """Whether `model` may take `kind` of work (D.150). A model the table does not list is
-    cleared for everything, as `tier_for` gives it FULL: unknown never guesses small."""
+    """Whether `model` may take `kind` of work (D.150). A model neither the table nor the
+    owner's file lists is cleared for every kind but `code`, as `tier_for` never guesses
+    small; it codes only when its id names a size of at least `CODE_MIN_PARAMS_B`."""
     if not model:
-        return True
+        return kind != CODE
     name = _name(model)
     name = _CARD_ALIAS.get(name, name)
     row = _row(name)
@@ -140,7 +164,9 @@ def cleared(model: str | None, kind: str) -> bool:
     for key in (name, row):
         if key in owner:
             return kind in owner[key]
-    return kind in _KNOWN_MODELS[row].kinds if row else True
+    if row:
+        return kind in _KNOWN_MODELS[row].kinds
+    return kind != CODE or _codes_by_size(name)
 
 
 __all__ = ["FULL", "ModelSpec", "TERSE", "capabilities_path", "cleared", "spec_for", "tier_for"]

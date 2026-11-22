@@ -245,3 +245,14 @@ async def test_a_pass_through_call_has_a_read_timeout(client, upstream):
 
     (request,) = upstream.cloud_requests
     assert request.extensions["timeout"]["read"] == 120.0
+
+
+@pytest.mark.parametrize("model", PASSTHROUGH_MODELS)
+async def test_a_code_request_to_a_cloud_model_is_never_held_to_the_local_table(
+    client, upstream, model
+):
+    """Coding is opt-in for local models only (2026-11-22): `qwen/qwen3.8-27b` is no row in
+    the table, and a refusal here would cut the lane's way up to the cloud."""
+    response = await coded(client, {**BODY, "model": model}, {"x-hai-kind": "code"})
+    assert response.status_code == 200
+    assert [b["model"] for b in upstream.cloud_bodies()] == [model]
