@@ -126,6 +126,12 @@ class RemoteLane:
         self._events = events
         self._store = store
         self._privacy = privacy
+        # (remote, model) -> the tokens it holds, as the friend's door last listed it.
+        self._windows: dict[tuple[str, str], int] = {}
+
+    def window(self, name: str, model: str) -> int | None:
+        """A lent model's window (`context_length` in its door's list); None when never said."""
+        return self._windows.get((name, model))
 
     def _barred(self, url: str) -> str | None:
         """Privacy mode refuses a non-local upstream unless it is named in the exemptions."""
@@ -275,7 +281,7 @@ class RemoteLane:
 
     async def _listing(self, name: str, url: str) -> list[dict]:
         try:
-            ids, reason = await asyncio.wait_for(self._ask(url), LIST_SECONDS)
+            ids, reason = await asyncio.wait_for(self._ask(url, name), LIST_SECONDS)
         except TimeoutError:
             ids, reason = [], "did not answer in time"
         if ids:
@@ -297,7 +303,7 @@ class RemoteLane:
             }
         ]
 
-    async def _ask(self, url: str) -> tuple[list[str], str]:
+    async def _ask(self, url: str, name: str) -> tuple[list[str], str]:
         """The models the remote lends, or why none. No body and no credential go with it."""
         if self._barred(url) is not None:
             return [], "blocked by privacy mode"
@@ -311,6 +317,9 @@ class RemoteLane:
         try:
             listed = response.json()["data"]
             ids = [m["id"] for m in listed if isinstance(m.get("id"), str)]
+            for m in listed:
+                if isinstance(size := m.get("context_length"), int) and size > 0 and m["id"] in ids:
+                    self._windows[name, m["id"]] = size
         except (ValueError, KeyError, TypeError, AttributeError):
             return [], "answered with something that is not a model list"
         return ids, "" if ids else "shares no model right now"

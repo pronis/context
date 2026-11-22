@@ -1720,8 +1720,25 @@ def create_app(
         if principal(request.headers, config.tokens) is None:
             return _error(401, "local token missing or wrong", "invalid_api_key")
         model = request.query_params.get("model", "")
+        if model == ANY_LOCAL:
+            # Where a chat would go now, read without starting or restoring anything.
+            found = await any_local(box_lane, own_lane, restore=False)
+            size = None if found is None else (
+                box_lane.window(found[1], found[2]) if found[0] == "box"
+                else own_lane.window(found[1], found[2]))  # fmt: skip
+            if size is not None:
+                return JSONResponse({"model": model, "window": size, "source": found[0]})
+            if found is None:
+                size, source = window_probe.known()
+                return JSONResponse({"model": model, "window": size, "source": source})
         if (size := box_window(model)) is not None:
             return JSONResponse({"model": model, "window": size, "source": "box"})
+        lent = await remote_lane.first() if model == ANY_SHARED else model
+        if (target := shared_target(lent)) is not None:
+            if remote_lane.window(*target) is None:
+                await remote_lane.models()  # nothing listed yet: ask the friend's door once
+            if (size := remote_lane.window(*target) or own_lane.window(*target)) is not None:
+                return JSONResponse({"model": model, "window": size, "source": "shared"})
         size, source = window_probe.known()
         return JSONResponse({"model": model, "window": size, "source": source})
 

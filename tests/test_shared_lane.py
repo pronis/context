@@ -690,3 +690,16 @@ def test_the_file_is_read_again_on_every_call(remotes_file):
 )
 def test_which_model_names_belong_to_the_lane(model, target):
     assert shared_target(model) == target
+
+
+async def test_the_window_of_a_lent_model_is_the_one_the_friends_door_lists(
+    owner, remotes_file, net
+):
+    # The friend's door lists `context_length` (guests.py); omp-hai sizes its context by it.
+    remotes_file.write_text(json.dumps(REMOTES))
+    net.peers[PEER] = Peer(body={"object": "list", "data": [
+        {"id": "model-a", "object": "model", "context_length": 65536}]})  # fmt: skip
+    async with talk(owner) as c:
+        found = {m: (await within(c.get("/v1/window", params={"model": m}, headers=OWNER))).json()
+                 for m in ("shared/friend/model-a", "any-shared")}
+    assert found == {m: {"model": m, "window": 65536, "source": "shared"} for m in found}

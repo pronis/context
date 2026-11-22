@@ -925,7 +925,8 @@ class BoxLane:
             last = None
         return [{"id": f"{PREFIX}{box.name}/{m}", "object": "model", "owned_by": box.name,
                  "hai_box": {"box": box.name, "available": True, "loaded": m in running,
-                             **({"last": True} if m == last else {})}}
+                             **({"last": True} if m == last else {}),
+                             **({"window": w} if (w := self.window(box.name, m)) else {})}}
                 for m in ids]
 
     async def installed(self, box: Box) -> list[str]:

@@ -500,3 +500,16 @@ async def test_a_background_any_local_waits_at_the_other_boxs_gate(
         assert not later.done()
         held()
         assert (await within(later)).status_code == 200
+
+
+async def test_the_window_of_any_local_is_the_other_boxs_tiiny_model_when_it_answers(
+    mine, net, tiiny, tmp_path
+):
+    # omp-hai sizes its context by this (machine/policy/omp_window_hook.js); 32k here was the bug.
+    tiiny_not_here(net)
+    (tmp_path / "box-last.json").write_text(
+        json.dumps({"tiiny": {"model": "Ornith-1.0-35B", "window": 131072}}))
+    async with talk(mine) as c:
+        found = (await within(c.get("/v1/window", params={"model": "any-local"},
+                                    headers=OWNER))).json()  # fmt: skip
+    assert found == {"model": "any-local", "window": 131072, "source": "own"}

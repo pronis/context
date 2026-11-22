@@ -182,13 +182,15 @@ async def _once(raw: bytes):
 FALL_THROUGH = (404, 502, 503)
 
 
-async def any_local(boxes: BoxLane | None, own: OwnLane | None) -> tuple[str, str, str] | None:
+async def any_local(boxes: BoxLane | None, own: OwnLane | None,
+                    restore: bool = True) -> tuple[str, str, str] | None:  # fmt: skip
     """Where "whichever local model" goes: ("box", box, model) for a box plugged in here, ("own",
     node, `box/<box>/<model>`) for one another of the owner's boxes holds, None for this card.
     A box running a chat model first, here then elsewhere (D.120); then an idle box's last
     model, here then elsewhere, which its lane starts (the owner, 2026-11-11). The engine's
-    `any-local` and the phone's `local` both go here."""
-    if boxes is not None and read_boxes():
+    `any-local` and the phone's `local` both go here. `restore=False` only reads where it would
+    go: a question about the window must not undo a guest's swap."""
+    if restore and boxes is not None and read_boxes():
         await boxes.restore_all()  # a guest's swap never serves the owner's job
     if boxes is not None and read_boxes() and (found := await boxes.running()):
         return "box", *found
@@ -381,6 +383,12 @@ class OwnLane:
         self._running: tuple[str, str] | None = None
         self._idle: tuple[str, str] | None = None
         self._running_at = float("-inf")
+        # (node, `box/<box>/<model>`) -> its window, as that node's door last listed it.
+        self._windows: dict[tuple[str, str], int] = {}
+
+    def window(self, node: str, model: str) -> int | None:
+        """The tokens a box model on another of the owner's boxes holds; None when not listed."""
+        return self._windows.get((node, model))
 
     async def running(self) -> tuple[str, str] | None:
         """(node, `box/<box>/<model>`) of a chat model loaded on a model box another of the
@@ -451,6 +459,8 @@ class OwnLane:
                     info["last"] = True
                 if box.get("reason"):
                     info["reason"] = str(box["reason"])[:120]
+                if isinstance(size := box.get("window"), int) and size > 0:
+                    self._windows[name, ident] = size
             elif ident == LOCAL and isinstance(own, dict):
                 info = {
                     "available": True,
