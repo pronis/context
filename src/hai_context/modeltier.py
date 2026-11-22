@@ -151,22 +151,35 @@ def _overrides() -> dict[str, frozenset[str]]:
     return kept
 
 
-def cleared(model: str | None, kind: str) -> bool:
-    """Whether `model` may take `kind` of work (D.150). A model neither the table nor the
-    owner's file lists is cleared for every kind but `code`, as `tier_for` never guesses
-    small; it codes only when its id names a size of at least `CODE_MIN_PARAMS_B`."""
+#: Where a model's kinds came from: the owner's file, the table's row, the size its id names, or none.
+YOURS, TABLE, SIZE, DEFAULT = "yours", "table", "size", "default"
+
+
+def clearance(model: str | None) -> tuple[frozenset[str], str]:
+    """The kinds `model` may take (D.150) and which rule decided them. A model neither the
+    table nor the owner's file lists is cleared for every kind but `code`, as `tier_for`
+    never guesses small; it codes only when its id names a size of at least `CODE_MIN_PARAMS_B`."""
+    but_code = frozenset(KINDS) - {CODE}
     if not model:
-        return kind != CODE
+        return but_code, DEFAULT
     name = _name(model)
     name = _CARD_ALIAS.get(name, name)
     row = _row(name)
     owner = _overrides()
     for key in (name, row):
         if key in owner:
-            return kind in owner[key]
+            return owner[key], YOURS
     if row:
-        return kind in _KNOWN_MODELS[row].kinds
-    return kind != CODE or _codes_by_size(name)
+        return _KNOWN_MODELS[row].kinds, TABLE
+    if _named_size(name) is None:
+        return but_code, DEFAULT
+    return (frozenset(KINDS) if _codes_by_size(name) else but_code), SIZE
 
 
-__all__ = ["FULL", "ModelSpec", "TERSE", "capabilities_path", "cleared", "spec_for", "tier_for"]
+def cleared(model: str | None, kind: str) -> bool:
+    """Whether `model` may take `kind` of work; `clearance` says why."""
+    return kind in clearance(model)[0]
+
+
+__all__ = ["DEFAULT", "FULL", "ModelSpec", "SIZE", "TABLE", "TERSE", "YOURS", "capabilities_path", "clearance",
+           "cleared", "spec_for", "tier_for"]

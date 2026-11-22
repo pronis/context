@@ -10,7 +10,7 @@ import logging
 import pytest
 
 from hai_context import boxes, own
-from hai_context.modeltier import cleared
+from hai_context.modeltier import clearance, cleared
 from tests.test_box_lane import OWNER, box_on, llama, owner, tiiny  # noqa: F401  (fixtures)
 from tests.test_guest_door import CHAT, chat, talk, within
 
@@ -63,6 +63,26 @@ def test_the_owners_file_adds_and_removes_a_kind(capabilities_file):
     assert cleared(NANO, "code") and not cleared(NANO, "human")
     assert cleared("qwen3-27b", "human") and not cleared("qwen3-27b", "code")
     assert cleared(TIINY_BIG, "code")  # a model the file does not name keeps its row
+
+
+@pytest.mark.parametrize("model, source, codes", [
+    ("box/tiiny/" + NANO, "table", False),
+    ("Qwen/Qwen3.6-35B-A3B", "table", True),
+    ("box/tiiny/Ornith-1.0-35B", "size", True),
+    ("llama-3.2-3b", "size", False),
+    ("mystery-model", "default", False),
+    (None, "default", False),
+])
+def test_clearance_names_the_rule_that_decided(capabilities_file, model, source, codes):
+    """The panel shows why a model may code; `cleared` reads the same answer."""
+    kinds, why = clearance(model)
+    assert (why, "code" in kinds) == (source, codes) and "human" in kinds
+    assert cleared(model, "code") is codes
+
+
+def test_the_owners_entry_is_named_his(capabilities_file):
+    capabilities_file.write_text(json.dumps({"models": {"Ornith-1.0-35B": ["human"]}}))
+    assert clearance("box/tiiny/Ornith-1.0-35B") == (frozenset({"human"}), "yours")
 
 
 def test_the_override_is_read_on_every_call(capabilities_file):
