@@ -151,7 +151,8 @@ def _overrides() -> dict[str, frozenset[str]]:
     return kept
 
 
-#: Where a model's kinds came from: the owner's file, the table's row, the size its id names, or none.
+#: Where a model's kinds came from: the owner's file, the table's row, the size its id names,
+#: or none of these.
 YOURS, TABLE, SIZE, DEFAULT = "yours", "table", "size", "default"
 
 
@@ -181,5 +182,5 @@ def cleared(model: str | None, kind: str) -> bool:
     return kind in clearance(model)[0]
 
 
-__all__ = ["DEFAULT", "FULL", "ModelSpec", "SIZE", "TABLE", "TERSE", "YOURS", "capabilities_path", "clearance",
-           "cleared", "spec_for", "tier_for"]
+__all__ = ["DEFAULT", "FULL", "ModelSpec", "SIZE", "TABLE", "TERSE", "YOURS", "capabilities_path",
+           "clearance", "cleared", "spec_for", "tier_for"]
