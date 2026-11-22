@@ -1,0 +1,60 @@
+"""A friend's `hai_load` is carried onto the `shared/...` rows, validated, or left out."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+
+import httpx
+import pytest
+
+from hai_context.app import create_app
+from hai_context.remotes import valid_load
+from tests.test_shared_lane import PEER, OWNER, REMOTES, Llama, Net, Peer, talk, within
+
+SOON = (datetime.now(UTC) + timedelta(hours=2)).isoformat(timespec="seconds")
+PAST = (datetime.now(UTC) - timedelta(hours=2)).isoformat(timespec="seconds")
+
+
+async def listed(config, remotes_file, row: dict) -> dict:
+    remotes_file.write_text(json.dumps(REMOTES))
+    net = Net(Llama())
+    net.peers[PEER] = Peer(body={"object": "list", "data": [{"id": "model-a", **row}]})
+    app = create_app(config, httpx.AsyncClient(transport=net))
+    async with talk(app) as client:
+        answer = await within(client.get("/v1/models?shared=only", headers=OWNER))
+    (entry,) = answer.json()["data"]
+    assert entry["id"] == "shared/friend/model-a"
+    return entry
+
+
+async def test_a_valid_load_rides_beside_hai_shared(config, remotes_file):
+    load = {"loaded": True, "waiting": 2, "busy_until": SOON}
+    entry = await listed(config, remotes_file, {"hai_load": load})
+    assert entry["hai_load"] == load
+    assert entry["hai_shared"] == {"remote": "friend", "available": True}
+
+
+async def test_a_door_that_sends_none_gives_none_not_zeros(config, remotes_file):
+    assert "hai_load" not in await listed(config, remotes_file, {})
+
+
+@pytest.mark.parametrize("bad", [
+    "busy", [], {"loaded": "yes", "waiting": 1}, {"loaded": True, "waiting": -1},
+    {"loaded": True, "waiting": True}, {"loaded": True, "waiting": 1.5}, {"loaded": True},
+    {"waiting": 1},
+])
+async def test_a_malformed_load_is_dropped_whole(config, remotes_file, bad):
+    assert "hai_load" not in await listed(config, remotes_file, {"hai_load": bad})
+
+
+@pytest.mark.parametrize("until", [PAST, "tomorrow", 5, "2999-01-01T00:00:00"])
+async def test_a_bad_or_past_end_is_dropped_alone(config, remotes_file, until):
+    entry = await listed(config, remotes_file,
+                         {"hai_load": {"loaded": False, "waiting": 0, "busy_until": until}})
+    assert entry["hai_load"] == {"loaded": False, "waiting": 0}
+
+
+def test_valid_load_ignores_what_it_does_not_know():
+    assert valid_load({"loaded": True, "waiting": 0, "login": "friend@github"}) == {
+        "loaded": True, "waiting": 0}

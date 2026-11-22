@@ -18,6 +18,7 @@ import asyncio
 import json
 import os
 import re
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -92,6 +93,28 @@ def read_remotes(path: Path | None = None) -> dict[str, str]:
         if isinstance(name, str) and NAME.match(name) and url:
             found[name] = url
     return found
+
+
+def valid_load(raw: object) -> dict | None:
+    """A friend door's `hai_load`, kept only as far as it checks out: `loaded` a bool and
+    `waiting` a non-negative int, else None (the whole field dropped, never zeros); `busy_until`
+    only as an ISO-8601 time still ahead, else left out. An older door sends none: no field."""
+    if not isinstance(raw, dict):
+        return None
+    loaded, waiting = raw.get("loaded"), raw.get("waiting")
+    if not isinstance(loaded, bool) or isinstance(waiting, bool) or \
+            not isinstance(waiting, int) or waiting < 0:  # fmt: skip
+        return None
+    kept: dict = {"loaded": loaded, "waiting": waiting}
+    until = raw.get("busy_until")
+    if isinstance(until, str):
+        try:
+            end = datetime.fromisoformat(until)
+        except ValueError:
+            end = None
+        if end is not None and end.tzinfo is not None and end > datetime.now(UTC):
+            kept["busy_until"] = until
+    return kept
 
 
 def shared_target(model: str | None) -> tuple[str, str] | None:
@@ -281,9 +304,9 @@ class RemoteLane:
 
     async def _listing(self, name: str, url: str) -> list[dict]:
         try:
-            ids, reason = await asyncio.wait_for(self._ask(url, name), LIST_SECONDS)
+            ids, reason, loads = await asyncio.wait_for(self._ask(url, name), LIST_SECONDS)
         except TimeoutError:
-            ids, reason = [], "did not answer in time"
+            ids, reason, loads = [], "did not answer in time", {}
         if ids:
             return [
                 {
@@ -291,6 +314,7 @@ class RemoteLane:
                     "object": "model",
                     "owned_by": name,
                     "hai_shared": {"remote": name, "available": True},
+                    **({"hai_load": loads[model]} if model in loads else {}),
                 }
                 for model in ids
             ]
@@ -303,26 +327,29 @@ class RemoteLane:
             }
         ]
 
-    async def _ask(self, url: str, name: str) -> tuple[list[str], str]:
-        """The models the remote lends, or why none. No body and no credential go with it."""
+    async def _ask(self, url: str, name: str) -> tuple[list[str], str, dict[str, dict]]:
+        """The models the remote lends, or why none, and each one's validated `hai_load`
+        (`valid_load`) when its door sent one. No body and no credential go with it."""
         if self._barred(url) is not None:
-            return [], "blocked by privacy mode"
+            return [], "blocked by privacy mode", {}
         try:
             response = await self._client.get(url + "/v1/models", timeout=LIST_SECONDS, auth=None)
         except httpx.HTTPError:
-            return [], "offline"
+            return [], "offline", {}
         if response.status_code != 200:
             message, _ = _refusal_of(response.content, response.status_code)
-            return [], message[:120]
+            return [], message[:120], {}
         try:
             listed = response.json()["data"]
             ids = [m["id"] for m in listed if isinstance(m.get("id"), str)]
+            loads = {m["id"]: seen for m in listed
+                     if isinstance(m.get("id"), str) and (seen := valid_load(m.get("hai_load")))}
             for m in listed:
                 if isinstance(size := m.get("context_length"), int) and size > 0 and m["id"] in ids:
                     self._windows[name, m["id"]] = size
         except (ValueError, KeyError, TypeError, AttributeError):
-            return [], "answered with something that is not a model list"
-        return ids, "" if ids else "shares no model right now"
+            return [], "answered with something that is not a model list", {}
+        return ids, "" if ids else "shares no model right now", loads
 
 
 __all__ = ["PREFIX", "RemoteLane", "read_remotes", "shared_target"]

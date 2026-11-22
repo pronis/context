@@ -163,6 +163,8 @@ class Gate:
         self._poll_s = _guests().GPU_POLL_S if poll_s is None else poll_s
         self._watch: asyncio.Task[None] | None = None
         self._leased = False
+        self._busy_until: float | None = None  # epoch seconds, a long job's declared end
+        self._busy_label = ""
         self._waiters: list[asyncio.Future[None]] = []  # woken at every change, they re-check
         self.pace = Pace()
 
@@ -374,13 +376,33 @@ class Gate:
             return 0
         return self._owners + (self._running is not None) + self.order().index(ticket)
 
+    def declare_busy(self, until: float | None, label: str = "") -> None:
+        """A long job (a bench chain, a rerun) states when it expects to free this model, as
+        epoch seconds; None clears it. It is only ever that declared end: nothing estimates
+        one, and a time in the past reads as none (`busy_until`)."""
+        self._busy_until, self._busy_label = until, label if until is not None else ""
+
+    def busy_until(self) -> float | None:
+        """The declared end in epoch seconds while it is in the future, else None: the
+        declaration expires by itself."""
+        if self._busy_until is not None and self._busy_until > time.time():
+            return self._busy_until
+        return None
+
+    def _declared(self) -> dict:
+        end = self.busy_until()
+        return {} if end is None else {"busy_until": end}
+
     def snapshot(self) -> dict:
-        """Who holds the model and who waits, by login; never what they asked."""
+        """Who holds the model and who waits, by login; never what they asked. Owner-only: the
+        declared job's label is here and never on the guest door."""
         return {
             "owner_requests": self._owners,
             "background": self._background,
             "running": self._running.login if self._running is not None else None,
             "waiting": [t.login for t in self.order()],
+            **({"busy_label": self._busy_label} if self.busy_until() is not None else {}),
+            **self._declared(),
         }
 
     def load(self) -> dict:
@@ -388,7 +410,7 @@ class Gate:
         to send a job: `running` is 1 while the owner or a guest holds the model, else 0;
         `queued` the guests waiting. Counts only."""
         held = self._owners > 0 or self._running is not None
-        return {"running": int(held), "queued": len(self.order())}
+        return {"running": int(held), "queued": len(self.order()), **self._declared()}
 
     def counts(self, ticket: Ticket | None = None) -> dict:
         """What a waiting friend may be told: numbers and one flag, never a login. With a
@@ -398,6 +420,7 @@ class Gate:
             "owner_requests": self._owners,
             "friend_answered": self._running is not None,
             "friends_ahead": waiting.index(ticket) if ticket in waiting else len(waiting),
+            **self._declared(),  # `busy_until` (epoch s): only while a declared end is ahead
         }
 
     @asynccontextmanager

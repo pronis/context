@@ -716,6 +716,23 @@ def stamp_where(messages: Any, model: str, on_box: bool) -> Any:
     return stamp_system(messages, where_line(model, on_box))
 
 
+def door_load(lane, loaded: bool) -> dict:
+    """What a guest's model list says about one model's lane: `loaded` is true while this
+    model is the one running on its box or card now (false does not mean absent or broken);
+    `waiting` is the requests ahead of a new one at that lane's gate (the owner's, a friend's
+    in flight, friends queued), a count and never who; `busy_until` (ISO-8601 UTC) is there only
+    while a long job on the lane has declared its end and it is still ahead, and its absence
+    means none was declared, not that the lane is free."""
+    seen = lane.counts()
+    row: dict = {"loaded": loaded,
+                 "waiting": seen["owner_requests"] + int(seen["friend_answered"])
+                 + seen["friends_ahead"]}  # fmt: skip
+    if "busy_until" in seen:
+        row["busy_until"] = datetime.fromtimestamp(seen["busy_until"], UTC).isoformat(
+            timespec="seconds").replace("+00:00", "Z")
+    return row
+
+
 def pick_box(offers: dict, settings: Sharing, wanted: str, strict: bool, image: bool = False):
     """The lent box a chat for `wanted` is served on, or None for the card. A placeholder name
     (not one the owner lists for this card, and not asked strictly) goes to the box lent to
@@ -1219,14 +1236,18 @@ def create_guest_app(
             # Lent boxes first: the guest app takes the first listed model when it has none
             # set, so a lent box answers by default and the card is the fallback.
             card, names = names, []
+            loads = {n: door_load(gate, bool(shared) and n == shared.name) for n in card}
             for key, (box, m) in offers.items():
                 if key not in {n.lower() for n in card}:
                     names.append(boxes.guest_name(m))
                     windows[names[-1]] = boxes.window(box.name, m)
+                    loads[names[-1]] = door_load(boxes.gate(box.name),
+                                                 boxes.is_running(box.name, m))
             names += card
             return JSONResponse({"object": "list", "data": [
                 {"id": n, "object": "model", **({"context_length": windows[n]}
-                                                if windows.get(n) else {})}
+                                                if windows.get(n) else {}),
+                 "hai_load": loads[n]}
                 for n in names]})  # fmt: skip
         left = left_today(settings, login, usage.spent_today(login))
         if left is not None and left <= 0:

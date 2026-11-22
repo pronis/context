@@ -521,6 +521,7 @@ async def test_a_live_remote_and_a_dead_one_show_in_one_list(owner, remotes_file
         "object": "model",
         "owned_by": "friend",
         "hai_shared": {"remote": "friend", "available": True},
+        "hai_load": {"loaded": True, "waiting": 0},  # the friend's door says so, as counts
     }
     assert entries["shared/eve"] == {
         "id": "shared/eve",

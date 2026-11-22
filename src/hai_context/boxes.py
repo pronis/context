@@ -420,6 +420,8 @@ class BoxLane:
         self._tailnet = tailnet  # `own.Tailnet`: whose nodes an `openai` box may be on
         self.gpu = gpu  # `gpu_speech.GpuSpeech`: this card's transcriber, when there is one
         self._gates: dict[str, Gate] = {}
+        # box -> the chat models it listed as running at the last `loaded`.
+        self._running_now: dict[str, set[str]] = {}
         # Image descriptions by image and request: a conversation resends its images each turn.
         self._described: OrderedDict[str, str] = OrderedDict()
         # (box, model) -> the tokens the box says the model holds: its `/v1/models` row's
@@ -437,6 +439,11 @@ class BoxLane:
     guest_name = staticmethod(guest_name)
     busy = staticmethod(busy)
     ImageError = ImageError
+
+    def is_running(self, box: str, model: str) -> bool:
+        """Whether `model` was among the chat models `box` listed the last time `loaded` asked
+        it (the door's listing asks just before); False for a box never asked. No network."""
+        return model in self._running_now.get(box, ())
 
     def gate(self, name: str) -> Gate:
         """The box's own gate, shared with the guest door."""
@@ -714,6 +721,7 @@ class BoxLane:
             if isinstance(r.get("id"), str) and isinstance(size, int) and size > 0:
                 self._windows[box.name, r["id"]] = size
         ids = _ids(chat)
+        self._running_now[box.name] = set(ids)
         if ids and box.kind == "tiiny":  # a bare server has no idle model to wake
             self._remember(box.name, ids[0])
         return ids

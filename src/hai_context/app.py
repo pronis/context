@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -100,6 +101,8 @@ logger = logging.getLogger(__name__)
 
 # R4 decides to escalate and says so on these headers; this port only carries the verdict
 # (RULES, "one escalation contract"). No header, no cloud call — ever.
+#: The furthest a declared busy-until may lie ahead (`/v1/guests/busy`).
+BUSY_MAX_S = 48 * 3600
 ESCALATE_HEADER = "x-hai-escalate"
 REASON_HEADER = "x-hai-escalate-reason"
 TASK_HEADER = "x-hai-task"
@@ -692,6 +695,49 @@ def create_app(
         return JSONResponse(
             {"card": gate.snapshot(), "boxes": boxes, "cloud_in_flight": ledger.in_flight()}
         )
+
+    async def guests_busy(request: Request) -> JSONResponse:
+        """A long job declares when it expects to free a lane: `{"box": "<name>"|"card",
+        "until": <epoch seconds or ISO-8601>|null, "label": "<short>"}`; null clears it. The
+        door then tells friends `busy_until`, never the label. Only the cockpit's backend."""
+        who = principal(request.headers, config.tokens)
+        if who is None:
+            return _error(401, "local token missing or wrong", "invalid_api_key")
+        if who != SURFACE:
+            return _error(
+                403, f"principal {who!r} may not declare a lane busy: that is the {SURFACE}'s",
+                "principal_forbidden",
+            )
+        try:
+            body = await request.json()
+            name, raw, label = body["box"], body["until"], body.get("label", "")
+        except (ValueError, KeyError, TypeError):
+            return _error(400, "expected a JSON body with box and until", "invalid_request")
+        lanes = {"card": gate, **{n: box_lane.gate(n) for n in read_boxes()}}
+        if not isinstance(name, str) or name not in lanes:
+            return _error(400, "box must be \"card\" or a box in boxes.json", "invalid_request")
+        if not isinstance(label, str) or len(label) > 40:
+            return _error(400, "label must be a string of at most 40 characters",
+                          "invalid_request")  # fmt: skip
+        until: float | None = None
+        if raw is not None:
+            try:
+                if isinstance(raw, bool):
+                    raise ValueError
+                if isinstance(raw, int | float):
+                    until = float(raw)
+                else:
+                    stamp = datetime.fromisoformat(raw)
+                    if stamp.tzinfo is None:  # a local time is a guess at the zone
+                        raise ValueError
+                    until = stamp.timestamp()
+            except (ValueError, TypeError, OverflowError, OSError):
+                return _error(400, "until must be epoch seconds, an ISO-8601 time or null",
+                              "invalid_request")  # fmt: skip
+            if not time.time() < until <= time.time() + BUSY_MAX_S:
+                return _error(400, "until must be within the next 48 hours", "invalid_request")
+        lanes[name].declare_busy(until, label)
+        return JSONResponse({"box": name, "busy_until": until})
 
     async def guests_usage(request: Request) -> JSONResponse:
         """What the owner's guests used, from the door's token counts: per login today and over
@@ -1923,6 +1969,7 @@ def create_app(
             Route("/v1/chat/stop", chat_stop, methods=["POST"]),
             Route("/v1/tokens/spent", tokens_spent),
             Route("/v1/guests/usage", guests_usage),
+            Route("/v1/guests/busy", guests_busy, methods=["POST"]),
             Route("/v1/guests/queue", guests_queue),
             Route("/v1/guests/reviews", guests_reviews),
             Route("/v1/models", models_route, methods=["GET"]),

@@ -329,8 +329,12 @@ async def test_the_window_is_listed_awake_and_still_known_asleep(config, sharing
         asleep_port = closed.getsockname()[1]
     asleep, asked = await _listing(config, backend=f"127.0.0.1:{asleep_port}")
 
-    assert awake.json()["data"] == [{"id": "model-a", "object": "model", "context_length": 65536}]
-    assert asleep.json()["data"] == [{"id": "model-a", "object": "model", "context_length": 65536}]
+    assert awake.json()["data"] == [
+        {"id": "model-a", "object": "model", "context_length": 65536,
+         "hai_load": {"loaded": True, "waiting": 0}}]
+    assert asleep.json()["data"] == [
+        {"id": "model-a", "object": "model", "context_length": 65536,
+         "hai_load": {"loaded": False, "waiting": 0}}]  # asleep: listed, not loaded
     assert asked == []
 
 
