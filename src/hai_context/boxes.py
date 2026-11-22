@@ -408,10 +408,16 @@ def _describe_prompt(asked: str) -> str:
             + request)
 
 
+class NotOwned(httpx.TransportError):
+    """An `openai` box whose host is not one of the owner's own Tailscale nodes: never called.
+    An `httpx` error, so every status read already treats it as a box that does not answer."""
+
+
 class BoxLane:
-    def __init__(self, client: httpx.AsyncClient, store, gpu=None) -> None:
+    def __init__(self, client: httpx.AsyncClient, store, gpu=None, tailnet=None) -> None:
         self._client = client
         self._store = store
+        self._tailnet = tailnet  # `own.Tailnet`: whose nodes an `openai` box may be on
         self.gpu = gpu  # `gpu_speech.GpuSpeech`: this card's transcriber, when there is one
         self._gates: dict[str, Gate] = {}
         # Image descriptions by image and request: a conversation resends its images each turn.
@@ -469,7 +475,20 @@ class BoxLane:
             timeout=timeout,
         )  # fmt: skip
 
+    async def owned(self, box: Box) -> bool:
+        """A Tiiny is on the USB link (`usb_url`); an `openai` box only on a node the owner's
+        own Tailscale user owns, as `OwnLane`'s peers are: a box skips the fence friends'
+        doors go through, and a node a friend shared in passes the `*.ts.net` check too."""
+        if box.kind != "openai":
+            return True
+        if self._tailnet is None:
+            return False
+        return (urlsplit(box.url).hostname or "").lower() in {
+            name.rstrip(".") for name in await self._tailnet.own_names()}  # fmt: skip
+
     async def _get(self, box: Box, path: str) -> httpx.Response:
+        if not await self.owned(box):
+            raise NotOwned(f"{box.name} is not on one of the owner's own nodes")
         headers = {k: v for k, v in self.headers(box).items() if k != "content-type"}
         return await self._client.get(box.url + path, headers=headers, timeout=LIST_TIMEOUT,
                                       auth=None)  # fmt: skip
@@ -529,6 +548,9 @@ class BoxLane:
             return _error(404, f"no box named {name!r} in boxes.json", "box_unknown")
         if box.kind == "tiiny" and not box_key(name):
             return _error(503, f"{name} has no key yet; paste it in Setup", "box_key")
+        if not await self.owned(box):
+            return _error(403, f"{name} is not one of your own Tailscale nodes; a friend's "
+                          "computer goes in remotes.json, which fences it", "box_not_owned")
         gate = self.gate(name)
         self._owner_at[name] = time.monotonic()
         mark = await gate.background_start() if background else gate.owner_start()

@@ -456,8 +456,8 @@ def create_app(
     events = EventHub()
     reasoning = EventHub()
     remote_lane = RemoteLane(client, ledger, events, store, config.privacy)
-    box_lane = BoxLane(client, store, GpuSpeech(config, gate, client))
     tailnet = Tailnet()
+    box_lane = BoxLane(client, store, GpuSpeech(config, gate, client), tailnet)
     own_lane = OwnLane(client, store, tailnet, config.guest_port,
                        load_s=config.own_load_s)
     # Same Refiner seam as the scroll's eviction headlines (refine.py) — no second model

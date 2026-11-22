@@ -58,8 +58,17 @@ def bare() -> LlamaServer:
     return LlamaServer()
 
 
+def own_tailnet(status: dict, *hosts: str, owner: int = 1) -> None:
+    """Tailscale says this node's user owns each of `hosts` (owner 1), or another user does."""
+    status.update({"Self": {"UserID": 1, "DNSName": "here.tail.ts.net."}, "Peer": {
+        str(i): {"UserID": owner, "DNSName": f"{h}.", "Online": True}
+        for i, h in enumerate(hosts)}})  # fmt: skip
+
+
 @pytest.fixture
-def box_on(boxes_file):
+def box_on(boxes_file, tailnet_status):
+    own_tailnet(tailnet_status, "x.tail.ts.net")
+
     def write(url: str = URL, **entry) -> None:
         boxes_file.write_text(json.dumps({"boxes": {"bare": {"url": url, **entry}}}))
 
@@ -247,3 +256,21 @@ async def test_a_caller_gone_by_its_turn_on_this_card_is_never_sent(config, back
                                       {**OWNER, "x-hai-priority": "background"}))
     assert status == 499
     assert card.chats == []
+
+
+async def test_an_openai_box_on_a_node_the_owner_does_not_own_is_never_called(
+        owner, bare, box_on, tailnet_status):
+    """A box skips the fence friends' doors go through (no redaction, no ledger), which holds
+    only while its far end is the owner's own: a node a friend shared into his tailnet passes
+    the `*.ts.net` check, so an `openai` box must also be one of his own nodes, as `OwnLane`'s
+    are. A friend's computer goes in remotes.json."""
+    own_tailnet(tailnet_status, "x.tail.ts.net", owner=2)
+    async with talk(owner) as c:
+        listed = (await within(c.get("/v1/models", params={"shared": "boxes"},
+                                     headers=OWNER))).json()["data"]
+        answer = await within(c.post(CHAT, json=chat(model=f"box/bare/{MODEL}", stream=False),
+                                     headers=OWNER))
+    assert answer.status_code == 403
+    assert answer.json()["error"]["code"] == "box_not_owned"
+    assert not any(m.get("hai_box", {}).get("available") for m in listed)
+    assert bare.seen == []
