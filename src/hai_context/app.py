@@ -1435,7 +1435,7 @@ def create_app(
                 return await box_lane.chat(
                     name=target[0], model=target[1], path=path, who=who,
                     payload=where(target[1], f"{target[0]}, an AI box on the owner's network"),
-                    background=background,
+                    background=background, left=request.is_disconnected,
                 )
             # Only here, on the way to this box's own llama-server: the switch is for its
             # model, and the lanes above never reach it.
@@ -1539,6 +1539,10 @@ def create_app(
             release_owner = gate.owner_start()
         handed_off = False
         try:
+            if await request.is_disconnected():
+                # Left while queued (a caller's timeout): a generation now would run for nobody.
+                store.finish(exchange_id, status=499, error="caller left while queued")
+                return Response(status_code=499)
             upstream_request = client.build_request(
                 request.method, url, content=body, headers=_forwarded_request_headers(request)
             )

@@ -4,6 +4,7 @@ friend's remote passes, never the Tiiny's USB range."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import replace
 
@@ -157,3 +158,92 @@ async def test_a_model_the_openai_box_does_not_run_is_its_own_404_never_a_load(
                                      headers=OWNER))
     assert answer.status_code == 404 and b"not loaded" in answer.content
     assert {r.url.path for r in bare.seen} <= {"/v1/models", CHAT}
+
+
+class HeldServer(LlamaServer):
+    """The bare server busy on a first chat until `free` is set."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.free = asyncio.Event()
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == CHAT and not self.free.is_set():
+            self.seen.append(request)
+            await self.free.wait()
+            return httpx.Response(200, json={"model": MODEL, "choices": [
+                {"message": {"content": "hi"}}], "usage": {}})
+        return await super().handle_async_request(request)
+
+
+async def gone_client(app, body: dict, headers: dict) -> int:
+    """A raw ASGI call whose client hangs up right after sending: what a caller's timeout
+    looks like to the server. Returns the status the app answers with."""
+    sent = [False]
+
+    async def receive():
+        if not sent[0]:
+            sent[0] = True
+            return {"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}
+        return {"type": "http.disconnect"}
+
+    status: list[int] = []
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            status.append(message["status"])
+
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+             "method": "POST", "scheme": "http", "path": CHAT, "raw_path": CHAT.encode(),
+             "query_string": b"", "root_path": "", "server": ("127.0.0.1", 18701),
+             "client": ("127.0.0.1", 50000),
+             "headers": [(k.encode(), v.encode()) for k, v in
+                         {"content-type": "application/json", **headers}.items()]}
+    await app(scope, receive, send)
+    return status[0]
+
+
+async def test_a_request_whose_caller_left_while_queued_never_reaches_the_box(
+        config, backend_key_file, box_on):
+    """2026-11-22: a background request timed out on the client after 180 s behind the
+    owner's money run, and the door kept it queued and sent it to the Tiiny anyway, for
+    nobody, once the run paused. A caller gone by its turn is answered 499 unsent."""
+    held = HeldServer()
+    backend_key_file.parent.mkdir(parents=True, exist_ok=True)
+    backend_key_file.write_text("llama-key")
+    app = create_app(replace(config, tokens={GATEWAY: TOKEN, SURFACE: "surface-only-secret"}),
+                     httpx.AsyncClient(transport=Net(ModelServer(), held)))
+    async with talk(app) as c:
+        first = asyncio.ensure_future(c.post(CHAT, headers=OWNER, json=chat(
+            model=f"box/bare/{MODEL}", stream=False)))
+        await within(asyncio.wait_for(_until(lambda: held.seen), 5))
+        late = asyncio.ensure_future(gone_client(
+            app, chat(model=f"box/bare/{MODEL}", stream=False),
+            {**OWNER, "x-hai-priority": "background"}))
+        await asyncio.sleep(0.05)
+        assert not late.done()  # waiting its turn behind the owner's chat
+        held.free.set()
+        assert (await within(first)).status_code == 200
+        assert await within(late) == 499
+        queue = (await within(c.get("/v1/guests/queue", headers=COCKPIT))).json()
+    assert len([r for r in held.seen if r.url.path == CHAT]) == 1
+    assert queue["boxes"]["bare"]["owner_requests"] == 0
+    assert queue["boxes"]["bare"]["background"] is False
+
+
+async def _until(ready) -> None:
+    while not ready():
+        await asyncio.sleep(0.01)
+
+
+async def test_a_caller_gone_by_its_turn_on_this_card_is_never_sent(config, backend_key_file):
+    """The same for this card's own model: answered 499, nothing sent upstream."""
+    card = ModelServer()
+    backend_key_file.parent.mkdir(parents=True, exist_ok=True)
+    backend_key_file.write_text("llama-key")
+    app = create_app(replace(config, tokens={GATEWAY: TOKEN, SURFACE: "surface-only-secret"}),
+                     httpx.AsyncClient(transport=card))
+    status = await within(gone_client(app, chat(model="hai-local", stream=False),
+                                      {**OWNER, "x-hai-priority": "background"}))
+    assert status == 499
+    assert card.chats == []

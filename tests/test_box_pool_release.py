@@ -78,7 +78,9 @@ async def test_a_box_chat_reader_leaving_hands_its_connection_back(
     finally:
         model.go.set()
         server.close()
-    assert model.chats == 3, "the box was not asked once per chat"
+    # A reader gone before its turn is never sent: a generation then runs for nobody.
+    expected = 0 if leave == "before-start" else 3
+    assert model.chats == expected, "the box was not asked once per chat"
     assert held == []
 
 

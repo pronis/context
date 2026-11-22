@@ -138,5 +138,7 @@ async def test_a_chat_reader_leaving_early_hands_its_connection_back(config, lea
     finally:
         model.go.set()
         server.close()
-    assert model.chats == 3, "the model was not asked once per chat"
+    # A reader gone before its turn is never sent: a generation then runs for nobody.
+    expected = 0 if leave == "before-start" else 3
+    assert model.chats == expected, "the model was not asked once per chat"
     assert held == []

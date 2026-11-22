@@ -295,8 +295,8 @@ class OwnerDoor:
             if self._boxes is None:
                 return _error(404, "no box is plugged in here", "box_unknown")
             return await self._boxes.chat(name=target[0], model=target[1], payload=body,
-                                          path=CHAT, who=who,
-                                          background=background)  # fmt: skip
+                                          path=CHAT, who=who, background=background,
+                                          left=request.is_disconnected)  # fmt: skip
         # The phone's `local` goes where the engine's `any-local` does (`any_local`), and to
         # this card when no box anywhere can answer. Only this door: the engine's own `local`
         # on :18701 stays on the card.
@@ -310,7 +310,8 @@ class OwnerDoor:
             elif self._boxes is not None:
                 return await self._boxes.chat(name=name, model=model, payload=body, path=CHAT,
                                               who=who, shown=guest_name(model),
-                                              background=background)  # fmt: skip
+                                              background=background,
+                                              left=request.is_disconnected)  # fmt: skip
         # This card's model, held as any owner request holds it: guests wait.
         if background:
             release_owner = await self._gate.background_start()
@@ -319,6 +320,8 @@ class OwnerDoor:
             release_owner = self._gate.owner_start()
         handed_off = False
         try:
+            if await request.is_disconnected():
+                return Response(status_code=499)  # left while queued: it would run for nobody
             upstream = self._client.build_request(
                 "POST", self._config.upstream + CHAT, content=json.dumps(body).encode(),
                 headers={"content-type": "application/json"},
