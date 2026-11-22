@@ -99,10 +99,11 @@ from hai_context.window import WindowProbe
 
 logger = logging.getLogger(__name__)
 
-# R4 decides to escalate and says so on these headers; this port only carries the verdict
-# (RULES, "one escalation contract"). No header, no cloud call — ever.
 #: The furthest a declared busy-until may lie ahead (`/v1/guests/busy`).
 BUSY_MAX_S = 48 * 3600
+
+# R4 decides to escalate and says so on these headers; this port only carries the verdict
+# (RULES, "one escalation contract"). No header, no cloud call — ever.
 ESCALATE_HEADER = "x-hai-escalate"
 REASON_HEADER = "x-hai-escalate-reason"
 TASK_HEADER = "x-hai-task"
