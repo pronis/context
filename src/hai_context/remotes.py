@@ -54,7 +54,7 @@ def remotes_path() -> Path:
     return Path(os.environ.get("HAI_REMOTES_FILE", DEFAULT_REMOTES_FILE)).expanduser()
 
 
-def _tailnet_url(raw: object) -> str | None:
+def tailnet_url(raw: object) -> str | None:
     """The URL rebuilt from its host and port, or None if it is not an https tailnet node.
 
     Rebuilt rather than checked and kept, so userinfo, a path or a query can never ride on a
@@ -88,7 +88,7 @@ def read_remotes(path: Path | None = None) -> dict[str, str]:
         return {}
     found: dict[str, str] = {}
     for name, entry in entries.items():
-        url = _tailnet_url(entry.get("url") if isinstance(entry, dict) else None)
+        url = tailnet_url(entry.get("url") if isinstance(entry, dict) else None)
         if isinstance(name, str) and NAME.match(name) and url:
             found[name] = url
     return found

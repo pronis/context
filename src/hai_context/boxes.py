@@ -45,6 +45,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from hai_context.guests import Gate, ReleasingStream, named, named_frames
+from hai_context.remotes import tailnet_url
 
 logger = logging.getLogger(__name__)
 DEFAULT_BOXES_FILE = "~/.config/hai/boxes.json"
@@ -118,8 +119,12 @@ class Box:
     # times as long as the box worked. hai-surface writes both into a box it finds.
     pause_s: float = 0.0
     rest_ratio: float = 0.0
+    # "tiiny": the Tiiny's USB link and its own routes. "openai": a computer on the tailnet
+    # running only an OpenAI-compatible server, spoken to with `/v1/models` and chat alone.
+    kind: str = "tiiny"
 
 
+KINDS = ("tiiny", "openai")
 MAX_PAUSE_S = 600.0
 MAX_REST_RATIO = 10.0
 
@@ -234,12 +239,15 @@ def read_boxes(path: Path | None = None) -> dict[str, Box]:
     for name, entry in entries.items():
         if not (isinstance(name, str) and NAME.match(name) and isinstance(entry, dict)):
             continue
-        url = usb_url(entry.get("url"))
+        kind = entry.get("kind", "tiiny")
+        if kind not in KINDS:
+            continue
+        url = (tailnet_url if kind == "openai" else usb_url)(entry.get("url"))
         host = entry["host"] if isinstance(entry.get("host"), str) else ""
         pause = _rest(entry, "pause_s", MAX_PAUSE_S)
         ratio = _rest(entry, "rest_ratio", MAX_REST_RATIO)
         if url and (not host or _HOST.match(host)) and pause is not None and ratio is not None:
-            found[name] = Box(name, url, host, pause, ratio)
+            found[name] = Box(name, url, host, pause, ratio, kind)
     return found
 
 
@@ -472,7 +480,7 @@ class BoxLane:
         if response.status_code == 401:
             return _error(503, f"{box.name}: its key was refused; paste it again in Setup",
                           "box_key")  # fmt: skip
-        if response.status_code == 502:
+        if response.status_code == 502 and box.kind == "tiiny":
             try:
                 locked = (await self._get(box, "/api/v1/models/")).status_code == 502
             except httpx.HTTPError:
@@ -504,7 +512,7 @@ class BoxLane:
             return answer
         box = read_boxes().get(name)
         try:
-            if box is None or await self.loaded(box):
+            if box is None or box.kind == "openai" or await self.loaded(box):
                 return answer
         except (httpx.HTTPError, ValueError, AttributeError):
             return answer
@@ -516,7 +524,7 @@ class BoxLane:
         box = read_boxes().get(name)
         if box is None:
             return _error(404, f"no box named {name!r} in boxes.json", "box_unknown")
-        if not box_key(name):
+        if box.kind == "tiiny" and not box_key(name):
             return _error(503, f"{name} has no key yet; paste it in Setup", "box_key")
         gate = self.gate(name)
         self._owner_at[name] = time.monotonic()
@@ -539,7 +547,8 @@ class BoxLane:
         except BaseException:
             release_owner()
             raise
-        wire = self.wire({**payload, "model": model})
+        wire = self.wire({**payload, "model": model}) if box.kind == "tiiny" \
+            else json.dumps({**payload, "model": model}).encode()  # fmt: skip
         exchange_id = self._store.begin(
             method="POST",
             path=path,
@@ -560,7 +569,7 @@ class BoxLane:
             if response.status_code != 200 or "json" in content_type:
                 raw = await response.aread()
                 await response.aclose()
-                if response.status_code == 200 and busy(raw):
+                if box.kind == "tiiny" and response.status_code == 200 and busy(raw):
                     self._store.finish(exchange_id, status=503, body=raw, error="box busy")
                     return _error(503, f"{name} is busy with another request; retry shortly",
                                   "box_busy")  # fmt: skip
@@ -676,7 +685,7 @@ class BoxLane:
             if isinstance(r.get("id"), str) and isinstance(size, int) and size > 0:
                 self._windows[box.name, r["id"]] = size
         ids = _ids(chat)
-        if ids:
+        if ids and box.kind == "tiiny":  # a bare server has no idle model to wake
             self._remember(box.name, ids[0])
         return ids
 
@@ -701,6 +710,9 @@ class BoxLane:
             running = await self.loaded(box)
         except (httpx.HTTPError, ValueError, AttributeError):
             return _error(502, f"{box.name} did not answer; is it plugged in?", "box_unreachable")
+        if box.kind == "openai":  # nothing here can start a model
+            return None if model in running else _error(
+                503, f"{box.name} does not run {model}", "model_not_found")
         if swap is not None:
             self._guest_at[box.name] = time.monotonic()
         if model in running:
@@ -822,7 +834,7 @@ class BoxLane:
         """(box name, model) of the first keyed box with a chat model running now, else None:
         where an `ANY_LOCAL` chat goes. A box unplugged or locked is passed over."""
         for box in read_boxes().values():
-            if not box_key(box.name):
+            if box.kind == "tiiny" and not box_key(box.name):
                 continue
             try:
                 found = await self.loaded(box)
@@ -899,9 +911,14 @@ class BoxLane:
             return [{"id": PREFIX + box.name, "object": "model", "owned_by": box.name,
                      "hai_box": {"box": box.name, "available": False, "reason": reason}}]
 
-        if not box_key(box.name):
+        if box.kind == "tiiny" and not box_key(box.name):
             return gone("no key yet; paste it in Setup")
         try:
+            if box.kind == "openai":
+                return [{"id": f"{PREFIX}{box.name}/{m}", "object": "model", "owned_by": box.name,
+                         "hai_box": {"box": box.name, "available": True, "loaded": True,
+                                     **({"window": w} if (w := self.window(box.name, m)) else {})}}
+                        for m in await self.loaded(box)] or gone("lists no model")
             catalogue = await self._get(box, "/api/v1/models/?including_downloading=false")
             if catalogue.status_code == 502:
                 return gone(NOT_READY)
@@ -930,7 +947,10 @@ class BoxLane:
                 for m in ids]
 
     async def installed(self, box: Box) -> list[str]:
-        """The chat models installed on the box, from its catalogue."""
+        """The chat models installed on the box, from its catalogue. A bare server has no
+        catalogue: what it lists is what it runs."""
+        if box.kind == "openai":
+            return await self.loaded(box)
         catalogue = await self._get(box, "/api/v1/models/?including_downloading=false")
         catalogue.raise_for_status()
         rows = catalogue.json().get("data")
@@ -952,6 +972,9 @@ class BoxLane:
         box = read_boxes().get(name)
         if box is None:
             return _error(404, f"no box named {name!r} in boxes.json", "box_unknown")
+        if box.kind == "openai":
+            return _error(400, f"{name} is a bare model server: it runs what it runs and "
+                          "cannot load another model", "box_kind")  # fmt: skip
         if not box_key(name):
             return _error(503, f"{name} has no key yet; paste it in Setup", "box_key")
         free = await self.slot(box) if paced else None
@@ -1177,6 +1200,9 @@ class BoxLane:
         box = read_boxes().get(name)
         if box is None:
             return _error(404, f"no box named {name!r} in boxes.json", "box_unknown")
+        if box.kind == "openai":
+            return _error(400, f"{name} is a bare model server: it makes no speech, "
+                          "transcript or image", "box_kind")  # fmt: skip
         if not box_key(name):
             return _error(503, f"{name} has no key yet; paste it in Setup", "box_key")
         free = await self.slot(box, front)
