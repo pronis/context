@@ -444,7 +444,8 @@ def create_app(
     remote_lane = RemoteLane(client, ledger, events, store, config.privacy)
     box_lane = BoxLane(client, store, GpuSpeech(config, gate, client))
     tailnet = Tailnet()
-    own_lane = OwnLane(client, store, tailnet, config.guest_port)
+    own_lane = OwnLane(client, store, tailnet, config.guest_port,
+                       load_s=config.own_load_s)
     # Same Refiner seam as the scroll's eviction headlines (refine.py) — no second model
     # seam, just a second call site. Off unless the caller passed one in (tests: StubRefiner)
     # or the policy is on and cloud is configured; either way it only ever runs when

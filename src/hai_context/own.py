@@ -267,9 +267,13 @@ class OwnerDoor:
         on_box = (await self._boxes.running() or await self._boxes.idle()) \
             if self._boxes is not None and read_boxes() else None  # fmt: skip
         name = guest_name(on_box[1]) if on_box else await self._card_name()
-        listed: list[dict] = [{"id": LOCAL, "object": "model", "hai_own": {"name": name}}]
+        listed: list[dict] = [{"id": LOCAL, "object": "model", "hai_own": {"name": name},
+                               "hai_load": self._gate.load()}]  # fmt: skip
         if self._boxes is not None and read_boxes():
-            listed += await self._boxes.models()
+            for row in await self._boxes.models():
+                box = row.get("hai_box")
+                listed.append({**row, "hai_load": self._boxes.gate(box["box"]).load()}
+                              if isinstance(box, dict) else row)  # fmt: skip
         return JSONResponse({"object": "list", "data": listed})
 
     async def _card_name(self) -> str:
@@ -375,13 +379,16 @@ class OwnerDoor:
 class OwnLane:
     """The using side: the owner's other boxes, reached through their guest doors."""
 
-    def __init__(self, client: httpx.AsyncClient, store, tailnet: Tailnet, port: int) -> None:
+    def __init__(self, client: httpx.AsyncClient, store, tailnet: Tailnet, port: int,
+                 load_s: float = 1.0) -> None:  # fmt: skip
         self._client = client
+        self._load_s = load_s
         self._store = store
         self._tailnet = tailnet
         self._port = port
-        self._running: tuple[str, str] | None = None
-        self._idle: tuple[str, str] | None = None
+        # Every (node, model) at each tier, in listing order; a pick among them is made per call.
+        self._running: list[tuple[str, str]] = []
+        self._idle: list[tuple[str, str]] = []
         self._running_at = float("-inf")
         # (node, `box/<box>/<model>`) -> its window, as that node's door last listed it.
         self._windows: dict[tuple[str, str], int] = {}
@@ -394,28 +401,61 @@ class OwnLane:
         """(node, `box/<box>/<model>`) of a chat model loaded on a model box another of the
         owner's boxes holds, else None: where `any-local` goes when no box of this one runs a
         model. Kept for STATUS_TTL_S, so an agent's every step does not ask each door again."""
+        await self._refresh()
+        return await self._least_busy(self._running)
+
+    async def idle(self) -> tuple[str, str] | None:
+        """(node, `box/<box>/<model>`) of the model an idle box on another of the owner's boxes
+        last ran, else None: where `any-local` goes when no box anywhere runs one. That box's
+        door starts it (`BoxLane.chat`). Listed with `running`, under the same STATUS_TTL_S."""
+        await self._refresh()
+        return await self._least_busy(self._idle)
+
+    async def _refresh(self) -> None:
         now = time.monotonic()
         if now - self._running_at < STATUS_TTL_S:
-            return self._running
-        found = idle = None
+            return
+        found: list[tuple[str, str]] = []
+        idle: list[tuple[str, str]] = []
         for entry in await self.models():
             shared = entry["hai_shared"]
             ident = entry["id"].removeprefix(f"{PREFIX}{shared['remote']}/")
             if box_target(ident) is None:
                 continue
-            if shared.get("loaded") and found is None:
-                found = (shared["remote"], ident)
-            elif shared.get("last") and idle is None:
-                idle = (shared["remote"], ident)
+            if shared.get("loaded"):
+                found.append((shared["remote"], ident))
+            elif shared.get("last"):
+                idle.append((shared["remote"], ident))
         self._running, self._idle, self._running_at = found, idle, now
-        return found
 
-    async def idle(self) -> tuple[str, str] | None:
-        """(node, `box/<box>/<model>`) of the model an idle box on another of the owner's boxes
-        last ran, else None: where `any-local` goes when no box anywhere runs one. That box's
-        door starts it (`BoxLane.chat`). Read with `running`, under the same STATUS_TTL_S."""
-        await self.running()
-        return self._idle
+    async def _least_busy(self, candidates: list[tuple[str, str]]) -> tuple[str, str] | None:
+        """The candidate whose door says it is least busy, read now (the listing is cached,
+        load is not); ties keep the listing's order. One candidate is not asked. If any door
+        does not answer in time the order is kept whole: silence is not evidence of idleness."""
+        if len(candidates) < 2:
+            return candidates[0] if candidates else None
+        urls = await self.nodes()
+        loads = await asyncio.gather(*(self._load(urls.get(n), m) for n, m in candidates))
+        if any(load is None for load in loads):
+            return candidates[0]
+        return candidates[loads.index(min(loads))]
+
+    async def _load(self, url: str | None, model: str) -> int | None:
+        """running + queued the node's door reports for `model`, else None."""
+        if url is None:
+            return None
+        try:
+            response = await asyncio.wait_for(
+                self._client.get(url + "/v1/models", timeout=self._load_s, auth=None),
+                self._load_s,
+            )
+            rows = response.json().get("data") if response.status_code == 200 else None
+            row = next(r for r in rows if isinstance(r, dict) and r.get("id") == model)
+            seen = row["hai_load"]
+            return int(seen["running"]) + int(seen["queued"])
+        except (httpx.HTTPError, TimeoutError, ValueError, AttributeError, TypeError,
+                StopIteration, KeyError):  # fmt: skip
+            return None
 
     async def nodes(self) -> dict[str, str]:
         """name -> door URL of each online node the owner owns. The name is the node's first

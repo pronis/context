@@ -383,6 +383,13 @@ class Gate:
             "waiting": [t.login for t in self.order()],
         }
 
+    def load(self) -> dict:
+        """How busy this gate is, as the door tells another of the owner's boxes choosing where
+        to send a job: `running` is 1 while the owner or a guest holds the model, else 0;
+        `queued` the guests waiting. Counts only."""
+        held = self._owners > 0 or self._running is not None
+        return {"running": int(held), "queued": len(self.order())}
+
     def counts(self, ticket: Ticket | None = None) -> dict:
         """What a waiting friend may be told: numbers and one flag, never a login. With a
         ticket, `friends_ahead` is the friends in front of it; without, all those waiting."""

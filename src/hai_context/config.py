@@ -65,6 +65,9 @@ class Config:
     host: str = "127.0.0.1"
     port: int = DEFAULT_PORT
     guest_port: int = DEFAULT_GUEST_PORT
+    # Seconds `OwnLane` waits for another box's door to say how busy it is before it keeps
+    # today's order for that pick.
+    own_load_s: float = 1.0
     # Seconds a stop lets a guest's chat in flight finish before cutting it (hai-context.service's
     # TimeoutStopSec must stay above it); the owner's own server waits only GRACE_S.
     door_drain_s: float = DEFAULT_DOOR_DRAIN_S
@@ -170,6 +173,7 @@ class Config:
             host=env.get("HAI_CONTEXT_HOST", "127.0.0.1"),
             port=int(env.get("HAI_CONTEXT_PORT", DEFAULT_PORT)),
             guest_port=int(env.get("HAI_GUEST_PORT", DEFAULT_GUEST_PORT)),
+            own_load_s=float(env.get("HAI_OWN_LOAD_S", "1.0")),
             door_drain_s=float(env.get("HAI_GUEST_DRAIN_S", DEFAULT_DOOR_DRAIN_S)),
             llama_backend=env.get("HAI_LLAMA_BACKEND", "127.0.0.1:18713"),
             searxng=env.get("HAI_SEARXNG_URL", "http://127.0.0.1:18711").rstrip("/"),
