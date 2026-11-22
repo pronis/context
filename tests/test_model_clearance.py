@@ -85,6 +85,15 @@ def test_the_owners_entry_is_named_his(capabilities_file):
     assert clearance("box/tiiny/Ornith-1.0-35B") == (frozenset({"human"}), "yours")
 
 
+@pytest.mark.parametrize("written", [NANO_FILE[:-5], "hai-local", NANO])
+def test_the_owners_entry_reaches_the_card_by_any_of_its_names(capabilities_file, written):
+    """The panel writes the GGUF stem it lists; requests name the card `hai-local`. Each
+    spelling of the one model finds the owner's entry, never only the one he typed."""
+    capabilities_file.write_text(json.dumps({"models": {written: ["code", "human"]}}))
+    for asked in ("hai-local", NANO_FILE[:-5], NANO):
+        assert clearance(asked) == (frozenset({"code", "human"}), "yours"), asked
+
+
 def test_the_override_is_read_on_every_call(capabilities_file):
     assert not cleared(NANO, "code")
     capabilities_file.write_text(json.dumps({"models": {NANO: ["code"]}}))

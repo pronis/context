@@ -163,13 +163,19 @@ def clearance(model: str | None) -> tuple[frozenset[str], str]:
     but_code = frozenset(KINDS) - {CODE}
     if not model:
         return but_code, DEFAULT
-    name = _name(model)
-    name = _CARD_ALIAS.get(name, name)
+    asked = _name(model)
+    name = _CARD_ALIAS.get(asked, asked)
     row = _row(name)
     owner = _overrides()
-    for key in (name, row):
+    for key in (asked, name, row):
         if key in owner:
             return owner[key], YOURS
+    # The panel writes the GGUF stem it lists while requests name the card `hai-local`: an
+    # entry under any spelling of the same table row is the owner's word for this model too.
+    if row:
+        for key, kinds in owner.items():
+            if _row(_CARD_ALIAS.get(key, key)) == row:
+                return kinds, YOURS
     if row:
         return _KNOWN_MODELS[row].kinds, TABLE
     if _named_size(name) is None:
