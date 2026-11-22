@@ -32,6 +32,7 @@ from hai_context.guests import (
     named,
     named_frames,
 )
+from hai_context.modeltier import cleared
 from hai_context.remotes import NAME, PREFIX, TAILNET_HOST, _refusal_of
 
 if TYPE_CHECKING:
@@ -182,23 +183,28 @@ async def _once(raw: bytes):
 FALL_THROUGH = (404, 502, 503)
 
 
-async def any_local(boxes: BoxLane | None, own: OwnLane | None,
-                    restore: bool = True) -> tuple[str, str, str] | None:  # fmt: skip
+async def any_local(boxes: BoxLane | None, own: OwnLane | None, restore: bool = True,
+                    kind: str | None = None) -> tuple[str, str, str] | None:  # fmt: skip
     """Where "whichever local model" goes: ("box", box, model) for a box plugged in here, ("own",
     node, `box/<box>/<model>`) for one another of the owner's boxes holds, None for this card.
     A box running a chat model first, here then elsewhere (D.120); then an idle box's last
     model, here then elsewhere, which its lane starts (the owner, 2026-11-11). The engine's
     `any-local` and the phone's `local` both go here. `restore=False` only reads where it would
-    go: a question about the window must not undo a guest's swap."""
+    go: a question about the window must not undo a guest's swap. A `kind` of work passes over
+    a model not cleared for it (D.150) and takes the next in this order."""
     if restore and boxes is not None and read_boxes():
         await boxes.restore_all()  # a guest's swap never serves the owner's job
-    if boxes is not None and read_boxes() and (found := await boxes.running()):
+
+    def fits(found: tuple[str, str] | None) -> bool:
+        return found is not None and (kind is None or cleared(found[1], kind))
+
+    if boxes is not None and read_boxes() and fits(found := await boxes.running()):
         return "box", *found
-    if own is not None and (found := await own.running()):
+    if own is not None and fits(found := await own.running()):
         return "own", *found
-    if boxes is not None and read_boxes() and (found := await boxes.idle()):
+    if boxes is not None and read_boxes() and fits(found := await boxes.idle()):
         return "box", *found
-    if own is not None and (found := await own.idle()):
+    if own is not None and fits(found := await own.idle()):
         return "own", *found
     return None
 

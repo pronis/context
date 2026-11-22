@@ -62,7 +62,13 @@ from hai_context.events import EventHub
 from hai_context.gate import is_background
 from hai_context.gpu_speech import GpuSpeech
 from hai_context.guests import USAGE_ZERO, Gate, GuestUsage, ReleasingStream, read_sharing
-from hai_context.identity import AUDIENCE_HEADER, KIND_HEADER, inject_identity, resolve_audience
+from hai_context.identity import (
+    AUDIENCE_HEADER,
+    KIND_HEADER,
+    KINDS,
+    inject_identity,
+    resolve_audience,
+)
 from hai_context.instructions import compact_instructions, owner_where_line, stamp_system
 from hai_context.ledger import (
     BLOCKED,
@@ -75,6 +81,7 @@ from hai_context.ledger import (
     Ledger,
     local_today,
 )
+from hai_context.modeltier import cleared
 from hai_context.own import FALL_THROUGH, OwnLane, Tailnet, any_local, card_name
 from hai_context.policy import HISTORY, RETRIEVED
 from hai_context.refine import CloudRefiner, Refiner
@@ -96,6 +103,8 @@ logger = logging.getLogger(__name__)
 ESCALATE_HEADER = "x-hai-escalate"
 REASON_HEADER = "x-hai-escalate-reason"
 TASK_HEADER = "x-hai-task"
+#: On every completion this proxy serves: the upstream model id that answered (D.150).
+ANSWERED_BY_HEADER = "x-hai-answered-by"
 
 # Headers that describe this hop only; the ones below are re-derived by the next hop.
 HOP_BY_HOP = {
@@ -337,6 +346,11 @@ async def _with_any_local(answer: StreamingResponse) -> Response:
     if ANY_LOCAL not in [r.get("id") for r in rows if isinstance(r, dict)]:
         rows.append({"id": ANY_LOCAL, "object": "model", "owned_by": "hai-context"})
     return JSONResponse(listed)
+
+
+def served_as(model: str) -> str:
+    """The id the box reports for a model another route named (`box/<box>/<model>`)."""
+    return (box_target(model) or ("", model))[1]
 
 
 def _error(status: int, message: str, code: str) -> JSONResponse:
@@ -950,6 +964,7 @@ def create_app(
                 resolve(None, None)
                 return _error(502, f"cloud upstream unreachable: {exc}", "upstream_error")
 
+            request.state.answered_by = route.model
             store.finish(
                 exchange_id,
                 status=response.status_code,
@@ -1185,6 +1200,10 @@ def create_app(
                 release()
         # Every lane's stream (this card, a box, another own box, a friend's door) hands its
         # answer back here: the one place the chat's can be made cuttable whichever lane ran it.
+        # Each lane names the model it hands the request to on `request.state`; the stream
+        # or the whole answer carries it from here, whichever lane ran.
+        if served := getattr(request.state, "answered_by", None):
+            answer.headers[ANSWERED_BY_HEADER] = served
         if isinstance(answer, StreamingResponse) and thinking.lane_of(
             principal(request.headers, config.tokens) or "",
             request.headers.get(TASK_HEADER, "").strip(),
@@ -1334,12 +1353,30 @@ def create_app(
                 line = owner_where_line(answering, place)
                 return {**payload, "messages": stamp_system(payload.get("messages"), line)}
 
+            # A request that names its kind of work is served only by a model cleared for it
+            # (D.150); a header outside `KINDS` is no kind, so it is not checked.
+            need = (request.headers.get(KIND_HEADER) or "").strip().lower()
+            need = need if need in KINDS else None
+
+            def not_cleared(name: str | None, named: bool = False) -> JSONResponse | None:
+                if need is None or cleared(name, need):
+                    return None
+                then = ("name a model that is, or send it to a cloud tier or a bigger box" if named
+                        else "no local model here is cleared for it: a cloud tier or a bigger box"
+                             " can take it")
+                return _error(422, f"{name or 'the local model'} is not cleared for {need} work;"
+                                   f" {then}", "model_not_cleared")
+
+            if model not in (ANY_LOCAL, ANY_SHARED) and (refused := not_cleared(model, True)):
+                return refused
+
             # The metered cloud lane for an agent: a body naming one of the few
             # pass-through models leaves the box from here instead of going to the local
             # upstream, with the caps, the fence, the descriptor and the ledger on it.
             if cloud_config.passes_through(model) and isinstance(payload, dict):
                 place = (f"a cloud service ({cloud_config.service}): this conversation leaves the"
                          " owner's computers, and it is paid for")
+                request.state.answered_by = model
                 return await cloud_passthrough(request, where(model, place), key, who)
             # `any-shared` is whichever model a remote lends right now, so a tier can carry it
             # without a friend's name (a bench-only tier, D.141).
@@ -1347,10 +1384,13 @@ def create_app(
                 if (lent := await remote_lane.first()) is None:
                     return _error(503, "no remote lends a model right now", "model_not_found")
                 model = lent
+                if refused := not_cleared(model, True):
+                    return refused
             # A model a friend lends: `shared/<name>/<model>` goes to that remote's guest door
             # (remotes.py), under the same fence and ledger but no money cap.
             if (target := shared_target(model)) is not None and isinstance(payload, dict):
                 # One of the owner's own boxes (own.py): local, so no fence and no ledger row.
+                request.state.answered_by = served_as(target[1])
                 if target[0] in await own_lane.nodes():
                     return await own_lane.chat(
                         name=target[0], model=target[1], path=path, who=who,
@@ -1372,12 +1412,15 @@ def create_app(
             # "Whichever local model is loaded": the box's when one runs there, since it is the
             # larger model; else on to this box's llama-server, which answers any name.
             target = box_target(model)
+            if target is not None:
+                request.state.answered_by = target[1]
             # "Whichever local model": a box's, running or else started, here or on another of
             # the owner's boxes (`own.any_local`), before this box's card. Gone, unreachable or
             # busy on another box: this card answers.
             if model == ANY_LOCAL and isinstance(payload, dict) and (
-                found := await any_local(box_lane, own_lane)
+                found := await any_local(box_lane, own_lane, kind=need)
             ):
+                request.state.answered_by = served_as(found[2])
                 if found[0] == "own":
                     answer = await own_lane.chat(
                         name=found[1], model=found[2], path=path, who=who,
@@ -1396,9 +1439,18 @@ def create_app(
                 )
             # Only here, on the way to this box's own llama-server: the switch is for its
             # model, and the lanes above never reach it.
+            on_card = model
+            if (need is not None and model in (ANY_LOCAL, "hai-local", "local")) \
+                    or where("", "") is not payload:
+                # Asleep, the card is not woken to say its name (its alias stands in for the
+                # clearance); llama-server answers any alias, so a request naming another
+                # model was judged by that name above and costs no `/props`.
+                on_card = await card_name(client, config)
+                if refused := not_cleared(on_card or "hai-local"):
+                    return refused
+            request.state.answered_by = on_card or model
             if where("", "") is not payload:  # this request is one the line goes on
-                # Asleep, the card is not woken to say its name; llama-server answers any alias.
-                card = await card_name(client, config) or "the local model the owner loaded"
+                card = on_card or "the local model the owner loaded"
                 payload = where(card, "the owner's own computer, this one")
                 payload_changed = True
             if isinstance(payload, dict) and thinking.turn_on(

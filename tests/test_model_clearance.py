@@ -1,0 +1,222 @@
+"""Which model may take which kind of work (D.150): the table and the owner's override in
+modeltier.py, `any-local` passing over a model not cleared, the 422, and the answering model
+named on every completion."""
+
+from __future__ import annotations
+
+import json
+import logging
+
+import pytest
+
+from hai_context import boxes, own
+from hai_context.modeltier import cleared
+from tests.test_box_lane import OWNER, box_on, llama, owner, tiiny  # noqa: F401  (fixtures)
+from tests.test_guest_door import CHAT, chat, talk, within
+
+NANO = "nemotron-3-nano-4b"
+NANO_FILE = "NVIDIA-Nemotron-3-Nano-4B-UD-Q4_K_XL.gguf"  # what the card's /props reports
+BIG_FILE = "Qwen3-27B-Q4_K_M.gguf"
+TIINY_BIG = "Qwen/Qwen3.6-35B-A3B"
+CODE = {**OWNER, "x-hai-kind": "code"}
+
+
+def nano_only_box(box) -> None:
+    box.running = [{"model_id": NANO, "type": "main", "port": 9001}]
+
+
+def chats_to_box(box) -> list:
+    return [r for r in box.seen if r.url.path == CHAT]
+
+
+# -- the table and the override ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("model", "kind", "ok"),
+    [
+        (NANO, "human", True), (NANO, "memory", True), (NANO, "code", False),
+        (NANO, "research", False), (NANO, "reasoning", False),
+        ("nemotron-3-nano-4b-omni", "code", False),
+        ("qwen3-0.6b-instruct", "human", False),
+        ("qwen3-27b", "code", True),
+        (TIINY_BIG, "code", True),
+        (f"box/tiiny/{TIINY_BIG}", "reasoning", True),
+        (f"box/tiiny/{NANO}", "code", False),  # a route prefix resolves to the same row
+        (NANO_FILE[:-5], "code", False),  # so does the GGUF stem the card reports
+        ("hai-local", "code", False),  # the card's alias while it sleeps
+        ("a-model-nobody-listed", "code", True),  # unknown never guesses small
+        (None, "code", True),
+    ],
+)
+def test_the_table_says_what_each_model_is_cleared_for(model, kind, ok):
+    assert cleared(model, kind) is ok
+
+
+def test_the_owners_file_adds_and_removes_a_kind(capabilities_file):
+    capabilities_file.write_text(json.dumps({"models": {NANO: ["code"], "qwen3-27b": ["human"]}}))
+    assert cleared(NANO, "code") and not cleared(NANO, "human")
+    assert cleared("qwen3-27b", "human") and not cleared("qwen3-27b", "code")
+    assert cleared(TIINY_BIG, "code")  # a model the file does not name keeps its row
+
+
+def test_the_override_is_read_on_every_call(capabilities_file):
+    assert not cleared(NANO, "code")
+    capabilities_file.write_text(json.dumps({"models": {NANO: ["code"]}}))
+    assert cleared(NANO, "code")
+
+
+@pytest.mark.parametrize("raw", ["{not json", "[]", '{"models": []}', '{"models": 3}'])
+def test_a_corrupt_file_keeps_the_defaults_and_says_so(capabilities_file, raw, caplog):
+    capabilities_file.write_text(raw)
+    with caplog.at_level(logging.WARNING):
+        assert not cleared(NANO, "code") and cleared(NANO, "human")
+    assert "capabilities" in caplog.text
+
+
+def test_an_entry_with_a_bad_value_keeps_its_own_default(capabilities_file):
+    capabilities_file.write_text(json.dumps(
+        {"models": {NANO: ["code", "poetry"], "qwen3-0.6b-instruct": "human", "qwen3-27b": []}}))
+    assert not cleared(NANO, "code") and cleared(NANO, "human")
+    assert not cleared("qwen3-0.6b-instruct", "human")
+    assert not cleared("qwen3-27b", "code")  # a valid empty list clears nothing
+
+
+# -- any_local passes over a model not cleared ----------------------------------------
+
+
+class Lane:
+    def __init__(self, running=None, idle=None) -> None:
+        self._running, self._idle = running, idle
+
+    async def running(self):
+        return self._running
+
+    async def idle(self):
+        return self._idle
+
+    async def restore_all(self) -> None:
+        pass
+
+
+async def test_any_local_takes_the_next_candidate_in_order_for_a_kind(monkeypatch):
+    monkeypatch.setattr(own, "read_boxes", lambda: {"tiiny": object()})
+    here = Lane(running=("tiiny", NANO), idle=("tiiny", TIINY_BIG))
+    there = Lane(running=("hai", f"box/tiiny/{NANO}"), idle=("hai", f"box/tiiny/{TIINY_BIG}"))
+    assert await own.any_local(here, there) == ("box", "tiiny", NANO)
+    assert await own.any_local(here, there, kind="human") == ("box", "tiiny", NANO)
+    # Each candidate Nemotron passed over, the next in today's order: running here, running
+    # there, idle here, idle there.
+    assert await own.any_local(here, there, kind="code") == ("box", "tiiny", TIINY_BIG)
+    assert await own.any_local(Lane(running=("tiiny", NANO)), there, kind="code") \
+        == ("own", "hai", f"box/tiiny/{TIINY_BIG}")  # fmt: skip
+    assert await own.any_local(Lane(running=("tiiny", NANO)), Lane(running=("hai", NANO)),
+                               kind="code") is None  # fmt: skip
+
+
+# -- the proxy ------------------------------------------------------------------------
+
+
+async def test_a_code_request_skips_the_nemotron_box_for_the_cleared_card(
+    owner, tiiny, llama, box_on  # noqa: F811
+):
+    nano_only_box(tiiny)
+    llama.file = BIG_FILE
+    async with talk(owner) as c:
+        response = await within(c.post(
+            CHAT, json=chat(model=boxes.ANY_LOCAL, stream=False), headers=CODE))
+    assert response.status_code == 200, response.text
+    assert len(llama.chats) == 1 and chats_to_box(tiiny) == []
+
+
+async def test_a_code_request_with_only_nemotron_is_refused_with_the_reason(
+    owner, tiiny, llama, box_on  # noqa: F811
+):
+    nano_only_box(tiiny)
+    llama.file = NANO_FILE
+    async with talk(owner) as c:
+        response = await within(c.post(
+            CHAT, json=chat(model=boxes.ANY_LOCAL, stream=False), headers=CODE))
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert error["code"] == "model_not_cleared"
+    assert NANO_FILE[:-5] in error["message"] and "code" in error["message"]
+    assert "no local model here is cleared" in error["message"]
+    assert "cloud tier or a bigger box" in error["message"]
+    assert llama.chats == [] and chats_to_box(tiiny) == []
+
+
+async def test_a_sleeping_card_is_judged_by_its_alias(owner, llama, boxes_file):  # noqa: F811
+    llama.file = None  # /props answers nothing: the card names no file
+    async with talk(owner) as c:
+        response = await within(c.post(
+            CHAT, json=chat(model=boxes.ANY_LOCAL, stream=False), headers=CODE))
+    assert response.status_code == 422 and llama.chats == []
+
+
+async def test_a_request_with_no_kind_still_reaches_nemotron(owner, tiiny, llama, box_on):  # noqa: F811
+    nano_only_box(tiiny)
+    async with talk(owner) as c:
+        response = await within(c.post(
+            CHAT, json=chat(model=boxes.ANY_LOCAL, stream=False), headers=OWNER))
+    assert response.status_code == 200
+    assert json.loads(chats_to_box(tiiny)[0].content)["model"] == NANO
+
+
+async def test_a_kind_outside_the_list_is_no_kind(owner, tiiny, llama, box_on):  # noqa: F811
+    nano_only_box(tiiny)
+    async with talk(owner) as c:
+        response = await within(c.post(CHAT, json=chat(model=boxes.ANY_LOCAL, stream=False),
+                                       headers={**OWNER, "x-hai-kind": "poetry"}))  # fmt: skip
+    assert response.status_code == 200 and len(chats_to_box(tiiny)) == 1
+
+
+@pytest.mark.parametrize("named", [f"box/tiiny/{NANO}", "hai-local"])
+async def test_a_model_named_outright_and_not_cleared_is_refused(
+    owner, tiiny, llama, box_on, named  # noqa: F811
+):
+    nano_only_box(tiiny)
+    async with talk(owner) as c:
+        response = await within(c.post(CHAT, json=chat(model=named, stream=False), headers=CODE))
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "model_not_cleared"
+    assert llama.chats == [] and chats_to_box(tiiny) == []
+
+
+async def test_a_cleared_model_named_outright_is_served(owner, tiiny, llama, box_on):  # noqa: F811
+    async with talk(owner) as c:
+        response = await within(c.post(
+            CHAT, json=chat(model="box/tiiny/Ornith-1.0-35B", stream=False), headers=CODE))
+    assert response.status_code == 200
+
+
+async def test_the_owners_file_clears_nemotron_for_code(
+    owner, tiiny, llama, box_on, capabilities_file  # noqa: F811
+):
+    nano_only_box(tiiny)
+    capabilities_file.write_text(json.dumps({"models": {NANO: ["code"]}}))
+    async with talk(owner) as c:
+        response = await within(c.post(
+            CHAT, json=chat(model=boxes.ANY_LOCAL, stream=False), headers=CODE))
+    assert response.status_code == 200 and len(chats_to_box(tiiny)) == 1
+
+
+# -- who answered ---------------------------------------------------------------------
+
+
+async def test_a_whole_answer_names_the_model_that_served_it(owner, tiiny, llama, box_on):  # noqa: F811
+    async with talk(owner) as c:
+        response = await within(c.post(
+            CHAT, json=chat(model=boxes.ANY_LOCAL, stream=False), headers=OWNER))
+    assert response.headers["x-hai-answered-by"] == "Ornith-1.0-35B"
+
+
+async def test_a_streamed_answer_names_the_model_that_served_it(
+    owner, tiiny, llama, box_on, boxes_file  # noqa: F811
+):
+    boxes_file.unlink()  # no box: the card answers, and names its file, not its alias
+    async with talk(owner) as c:
+        response = await within(c.post(CHAT, json=chat(model="hai-local"),
+                                       headers={**OWNER, "x-hai-kind": "human"}))  # fmt: skip
+    assert response.status_code == 200 and b"hi" in response.content
+    assert response.headers["x-hai-answered-by"] == "model-a"

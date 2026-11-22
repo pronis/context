@@ -13,7 +13,15 @@ on observables, never spend a model call deciding how to spend a model call.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+import logging
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from hai_context.identity import KINDS
+
+logger = logging.getLogger(__name__)
 
 TERSE = "terse"
 FULL = "full"
@@ -32,23 +40,52 @@ SMALL_CONTEXT_TOKENS = 16384
 class ModelSpec:
     parameter_count_b: float
     context_length: int
+    # The kinds of work (identity.KINDS, D.84) this model is cleared for (D.150); every kind
+    # unless the row says less.
+    kinds: frozenset[str] = field(default_factory=lambda: frozenset(KINDS))
 
+
+_SMALL_KINDS = frozenset({"human", "memory"})
 
 # The known fleet, keyed by the model id each server reports on its own wire (RULES.md
 # "Default local model"). A model not listed here names no size at all, so it never
 # guesses small — see tier_for.
 _KNOWN_MODELS: dict[str, ModelSpec] = {
-    "qwen3-0.6b-instruct": ModelSpec(parameter_count_b=0.6, context_length=32768),
-    "nemotron-3-nano-4b": ModelSpec(parameter_count_b=4.0, context_length=131072),
-    "nemotron-3-nano-4b-omni": ModelSpec(parameter_count_b=4.0, context_length=131072),
+    "qwen3-0.6b-instruct": ModelSpec(parameter_count_b=0.6, context_length=32768,
+                                     kinds=frozenset()),
+    "nemotron-3-nano-4b": ModelSpec(parameter_count_b=4.0, context_length=131072,
+                                       kinds=_SMALL_KINDS),
+    "nemotron-3-nano-4b-omni": ModelSpec(parameter_count_b=4.0, context_length=131072,
+                                         kinds=_SMALL_KINDS),
     "qwen3-27b": ModelSpec(parameter_count_b=27.0, context_length=131072),
+    # The Tiiny reports `Qwen/Qwen3.6-35B-A3B`; the lookup reads the last path part.
+    "qwen3.6-35b-a3b": ModelSpec(parameter_count_b=35.0, context_length=131072),
 }
+
+# What the card's alias stands for while its server sleeps and names no file (RULES.md
+# "Default local model"); only clearance reads it, so instruction tiering is unchanged.
+_CARD_ALIAS = {"hai-local": "nemotron-3-nano-4b"}
+
+
+def _name(model: str) -> str:
+    """The id a server reports, whatever route named it: `box/<box>/<model>`, `shared/...`
+    and a vendor prefix (`Qwen/...`) all end in it."""
+    return model.strip().lower().rsplit("/", 1)[-1]
+
+
+def _row(name: str) -> str | None:
+    """The table key for a reported id: exact, else the longest key inside it, so a GGUF stem
+    (`NVIDIA-Nemotron-3-Nano-4B-UD-Q4_K_XL`) finds its row and `-omni` beats the plain 4B."""
+    if name in _KNOWN_MODELS:
+        return name
+    return max((k for k in _KNOWN_MODELS if k in name), key=len, default=None)
 
 
 def spec_for(model: str | None) -> ModelSpec | None:
     if not model:
         return None
-    return _KNOWN_MODELS.get(model.strip().lower())
+    row = _row(_name(model))
+    return _KNOWN_MODELS[row] if row else None
 
 
 def tier_for(model: str | None) -> str:
@@ -61,4 +98,49 @@ def tier_for(model: str | None) -> str:
     return FULL
 
 
-__all__ = ["FULL", "ModelSpec", "TERSE", "spec_for", "tier_for"]
+def capabilities_path() -> Path:
+    return Path(os.environ.get("HAI_CAPABILITIES_FILE")
+                or Path.home() / ".config/hai/capabilities.json")
+
+
+def _overrides() -> dict[str, frozenset[str]]:
+    """The owner's `{"models": {"<id>": ["human", ...]}}`, read per request. No file is the
+    normal state. A corrupt file, or one entry with a bad value, is logged and ignored, so
+    the table's default stands for it and never "cleared for everything"."""
+    path = capabilities_path()
+    try:
+        raw = json.loads(path.read_text())
+        models = raw["models"]
+        if not isinstance(models, dict):
+            raise TypeError("models is not an object")
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        logger.warning("capabilities %s unreadable (%s); the table's defaults stand", path, exc)
+        return {}
+    kept: dict[str, frozenset[str]] = {}
+    for model, kinds in models.items():
+        if isinstance(kinds, list) and all(k in KINDS for k in kinds):
+            kept[_name(model)] = frozenset(kinds)
+        else:
+            logger.warning("capabilities %s: %r needs a list of %s; its default stands",
+                           path, model, ", ".join(KINDS))
+    return kept
+
+
+def cleared(model: str | None, kind: str) -> bool:
+    """Whether `model` may take `kind` of work (D.150). A model the table does not list is
+    cleared for everything, as `tier_for` gives it FULL: unknown never guesses small."""
+    if not model:
+        return True
+    name = _name(model)
+    name = _CARD_ALIAS.get(name, name)
+    row = _row(name)
+    owner = _overrides()
+    for key in (name, row):
+        if key in owner:
+            return kind in owner[key]
+    return kind in _KNOWN_MODELS[row].kinds if row else True
+
+
+__all__ = ["FULL", "ModelSpec", "TERSE", "capabilities_path", "cleared", "spec_for", "tier_for"]

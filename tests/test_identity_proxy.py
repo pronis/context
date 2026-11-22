@@ -76,11 +76,15 @@ async def test_naming_no_audience_forwards_the_body_untouched(config, upstream, 
     assert upstream.requests[-1].content == body
 
 
-async def test_the_injected_block_is_tiered_by_the_step_after_it(config, upstream, personas):
+async def test_the_injected_block_is_tiered_by_the_step_after_it(
+    config, upstream, personas, capabilities_file
+):
     """Marked `identity`, so `compact_instructions` renders it at the serving
     model's tier — the two axes composing without either knowing the other.
     Which sections an audience gets is decided here; how much of each the model
     gets is decided by its size, and neither step knows about the other."""
+    # The 0.6b is cleared for no kind by default (D.150); the owner's file clears it here.
+    capabilities_file.write_text(json.dumps({"models": {"qwen3-0.6b-instruct": ["reasoning"]}}))
     sent = await _forward(
         replace(config, instruction_tier="on"), upstream,
         JUDGE, model="qwen3-0.6b-instruct",
@@ -89,10 +93,11 @@ async def test_the_injected_block_is_tiered_by_the_step_after_it(config, upstrea
 
 
 async def test_with_tiering_off_the_small_model_still_gets_the_whole_block(
-    config, upstream, personas
+    config, upstream, personas, capabilities_file
 ):
     """Identity injection is not gated on the tiering flag: the constitution
     reaches the lane either way, and tiering only decides how much of it."""
+    capabilities_file.write_text(json.dumps({"models": {"qwen3-0.6b-instruct": ["reasoning"]}}))
     sent = await _forward(
         config, upstream, JUDGE, model="qwen3-0.6b-instruct"
     )

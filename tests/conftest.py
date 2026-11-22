@@ -231,6 +231,14 @@ def sharing_file(tmp_path, monkeypatch) -> Path:
 
 
 @pytest.fixture(autouse=True)
+def capabilities_file(tmp_path, monkeypatch) -> Path:
+    """No test reads the owner's real `capabilities.json`; absent means the table's defaults."""
+    path = tmp_path / "capabilities.json"
+    monkeypatch.setenv("HAI_CAPABILITIES_FILE", str(path))
+    return path
+
+
+@pytest.fixture(autouse=True)
 def thinking_file(tmp_path, monkeypatch) -> Path:
     """No test reads the owner's real `thinking.json`; absent by default, which means off."""
     path = tmp_path / "thinking.json"
