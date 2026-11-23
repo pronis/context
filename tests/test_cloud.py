@@ -530,6 +530,17 @@ async def test_the_reasoning_route_leaves_room_to_answer_after_it_thinks(client,
     assert sent["max_tokens"] == 8000
 
 
+async def test_the_reasoning_route_asks_for_low_effort_thinking(client, upstream):
+    """At its default (high) effort deepseek-v4-pro spent all 8000 tokens thinking and answered
+    null twice on the model estimate's verdict, and once on a research step (2026-11-23)."""
+    await escalated(client)
+    await escalated(client, {**ESCALATE, "x-hai-escalate": "cheap", "x-hai-session": "other"})
+
+    reason, cheap = upstream.cloud_bodies()
+    assert reason["reasoning"] == {"effort": "low"}
+    assert "reasoning" not in cheap
+
+
 async def test_an_escalation_has_a_read_timeout_the_owner_can_set(config, upstream):
     """The shared client waits forever on a read; a hung cloud answer held the call and its
     reservation open for good. Default 120 s, `HAI_CLOUD_TIMEOUT_S` sets it."""

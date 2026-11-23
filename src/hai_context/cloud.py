@@ -65,6 +65,8 @@ class CloudRoute:
     #: The answer's cap, reserved against the caps before the call: a purpose whose
     #: answer is a whole document (meeting notes) needs more than a wrap does.
     max_tokens: int = RESERVED_COMPLETION_TOKENS
+    #: OpenRouter's `reasoning.effort` for a thinking model; None leaves the model's default.
+    reasoning_effort: str | None = None
 
     def cost(self, prompt_tokens: int, completion_tokens: int) -> float:
         return (
@@ -83,8 +85,10 @@ DEFAULT_ROUTES = (
     # The 0813 snapshot is DeepSeek's GA release of V4 Pro (OpenRouter, 2026-11-23). Priced at
     # its dearest ZDR endpoint that day (Parasail in, Wafer out), so a reservation never
     # undercounts; the ledger records what the provider charged. Its thinking counts
-    # against max_tokens: at 1024 the critic spent 1095 reasoning and answered null.
-    CloudRoute("reason", "deepseek/deepseek-v4-pro-0813", 1.98, 14.0, max_tokens=8000),
+    # against max_tokens: at 1024 the critic spent 1095 reasoning and answered null, and at
+    # its default high effort the model estimate's verdict spent all 8000 (2026-11-23).
+    CloudRoute("reason", "deepseek/deepseek-v4-pro-0813", 1.98, 14.0, max_tokens=8000,
+               reasoning_effort="low"),
     CloudRoute("code", "qwen/qwen3-coder", 0.22, 1.80),
     # A 1M-token window for less than glm-4.6 charged for 205k (D.83).
     CloudRoute("long-context", "z-ai/glm-5.3-flash", 0.22, 0.75),
@@ -285,7 +289,8 @@ class CloudUpstream:
                 # Ask for the price the provider actually charged, so the ledger records a
                 # measurement rather than our own arithmetic.
                 "usage": {"include": True},
-            },
+            }
+            | ({"reasoning": {"effort": route.reasoning_effort}} if route.reasoning_effort else {}),
         )
 
 
