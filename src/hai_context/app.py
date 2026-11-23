@@ -1948,6 +1948,22 @@ def create_app(
             return _error(400, "expected a JSON body naming the model to load", "invalid_request")
         return await box_lane.load(request.path_params["name"], model)
 
+    async def box_model_remove(request: Request) -> Response:
+        """Remove an installed model from a box's storage. Only the cockpit's backend, on the
+        owner's second press, decides what leaves the owner's hardware."""
+        who = principal(request.headers, config.tokens)
+        if who is None:
+            return _error(401, "local token missing or wrong", "invalid_api_key")
+        if who != SURFACE:
+            return _error(
+                403, f"principal {who!r} may not remove a model from a box: that is the "
+                f"{SURFACE}'s", "principal_forbidden",
+            )
+        model = request.path_params["model_id"]
+        if not model or len(model) > 200:
+            return _error(400, "expected a model id of at most 200 characters", "invalid_request")
+        return await box_lane.remove(request.path_params["name"], model)
+
     async def speech(request: Request) -> Response:
         """The owner's box speaks or transcribes for a local service (`speech_box`)."""
         if principal(request.headers, config.tokens) is None:
@@ -2023,6 +2039,8 @@ def create_app(
             Route("/v1/models", models_route, methods=["GET"]),
             Route("/v1/window", window_route, methods=["GET"]),
             Route("/v1/boxes/{name}/load", box_load, methods=["POST"]),
+            Route("/v1/boxes/{name}/models/{model_id:path}", box_model_remove,
+                  methods=["DELETE"]),
             Route("/v1/audio/speech", speech, methods=["POST"]),
             Route("/v1/audio/transcriptions", speech, methods=["POST"]),
             Route("/v1/images/generations", image, methods=["POST"]),

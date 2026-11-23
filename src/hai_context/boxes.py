@@ -1066,6 +1066,48 @@ class BoxLane:
             started = await self._post(box, f"/api/v1/models/{quoted}/start", {})
         return started
 
+    async def remove(self, name: str, model: str) -> Response:
+        """Delete an installed model from a tiiny's storage. Refused while anyone runs or waits
+        at the box or a job declared it busy, and for a running model: the box answers 200 even
+        for an id it never had, so the catalogue is read first and decides what is not found."""
+        box = read_boxes().get(name)
+        if box is None:
+            return _error(404, f"no box named {name!r} in boxes.json", "box_not_found")
+        if box.kind != "tiiny":
+            return _error(400, f"{name} is a bare model server: it holds no models to remove",
+                          "box_kind")  # fmt: skip
+        if not box_key(name):
+            return _error(503, f"{name} has no key yet; paste it in Setup", "box_key")
+        load = self.gate(name).load()
+        if load["running"] or load["queued"] or "busy_until" in load:
+            return _error(409, f"{name} is busy: {load['running']} running, {load['queued']} "
+                          "waiting" + (", and a job declared it busy" if "busy_until" in load
+                                       else "") + "; remove a model when it is quiet",
+                          "box_busy")  # fmt: skip
+        try:
+            catalogue = await self._get(box, "/api/v1/models/?including_downloading=false")
+            catalogue.raise_for_status()
+            rows = catalogue.json().get("data")
+            row = next((r for r in rows if isinstance(r, dict) and r.get("id") == model), None) \
+                if isinstance(rows, list) else None
+            if row is None:
+                return _error(404, f"{name} has no model {model!r} installed", "model_not_found")
+            if row.get("status") == "running" or model in await self.loaded(box):
+                return _error(409, f"{model} is running on {name}; load another model there "
+                              "first", "model_running")  # fmt: skip
+            gone = await self._delete(box, f"/api/v1/models/{quote(model, safe='')}")
+        except httpx.HTTPError:
+            return _error(502, f"{name} did not answer; is it plugged in?", "box_unreachable")
+        except (ValueError, AttributeError):
+            return _error(502, f"{name} answered with something unreadable", "box_error")
+        if gone.status_code >= 300:
+            return _error(502, f"{name} refused to remove {model!r} (HTTP {gone.status_code})",
+                          "box_refused")  # fmt: skip
+        logger.info("%s: removed %s", name, model)
+        size = row.get("total_size")
+        return JSONResponse({"removed": model, "box": name,
+                             "freed_bytes": size if isinstance(size, int) else 0})
+
     async def speak(self, request: Request, *, name: str, model: str, voice: str) -> Response:
         """`POST /v1/audio/speech` from the box: the caller's text, the owner's model and voice
         (a client's own voice names a voice of another engine), always wav, the one format the
@@ -1274,6 +1316,10 @@ class BoxLane:
     async def _post(self, box: Box, path: str, body: dict) -> httpx.Response:
         return await self._client.post(box.url + path, json=body, headers=self.headers(box),
                                        timeout=LIST_TIMEOUT, auth=None)  # fmt: skip
+
+    async def _delete(self, box: Box, path: str) -> httpx.Response:
+        return await self._client.delete(box.url + path, headers=self.headers(box),
+                                         timeout=LIST_TIMEOUT, auth=None)  # fmt: skip
 
 
 def _installed_chat(rows: object) -> list[str]:
