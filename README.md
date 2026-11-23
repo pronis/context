@@ -124,10 +124,10 @@ Spec 5 Stage 4's `escalate` verdict has two lanes; this port is the first one's 
 
 | purpose | pinned model | override |
 | --- | --- | --- |
-| `reason` | `deepseek/deepseek-v4-pro` | `HAI_CLOUD_MODEL_REASON` |
+| `reason` | `deepseek/deepseek-v4-pro-0813` | `HAI_CLOUD_MODEL_REASON` |
 | `code` | `qwen/qwen3-coder` | `HAI_CLOUD_MODEL_CODE` |
 | `long-context` | `z-ai/glm-5.3-flash` | `HAI_CLOUD_MODEL_LONG_CONTEXT` |
-| `cheap` | `deepseek/deepseek-v4-flash` | `HAI_CLOUD_MODEL_CHEAP` |
+| `cheap` | `deepseek/deepseek-v4.1-flash` | `HAI_CLOUD_MODEL_CHEAP` |
 | `selfhost` | `qwen/qwen3.8-27b` | `HAI_CLOUD_MODEL_SELFHOST` |
 | `wrap` | `google/gemma-4-31b-it` | `HAI_CLOUD_MODEL_WRAP` |
 | `auto` | `openrouter/auto` | opt-in only: `HAI_CLOUD_ALLOW_AUTO=1` |

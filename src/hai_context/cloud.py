@@ -80,14 +80,17 @@ class CloudRoute:
 # env override above — which is the owner's to make.
 DEFAULT_ROUTES = (
     # A reasoning model for the steps that judge (the research critic, a hard question).
-    # Priced at its dearest ZDR endpoint on 2026-10-12 (D.83), so a reservation never
+    # The 0813 snapshot is DeepSeek's GA release of V4 Pro (OpenRouter, 2026-11-23). Priced at
+    # its dearest ZDR endpoint that day (Parasail in, Wafer out), so a reservation never
     # undercounts; the ledger records what the provider charged. Its thinking counts
     # against max_tokens: at 1024 the critic spent 1095 reasoning and answered null.
-    CloudRoute("reason", "deepseek/deepseek-v4-pro", 1.91, 3.83, max_tokens=8000),
+    CloudRoute("reason", "deepseek/deepseek-v4-pro-0813", 1.98, 14.0, max_tokens=8000),
     CloudRoute("code", "qwen/qwen3-coder", 0.22, 1.80),
     # A 1M-token window for less than glm-4.6 charged for 205k (D.83).
     CloudRoute("long-context", "z-ai/glm-5.3-flash", 0.22, 0.75),
-    CloudRoute("cheap", "deepseek/deepseek-v4-flash", 0.14, 0.28),
+    # V4.1 Flash, the model the coding tiers already drive, so the header can pick it too.
+    # Priced at its dearest ZDR endpoint on 2026-11-23 (Venice); most charge a tenth of that.
+    CloudRoute("cheap", "deepseek/deepseek-v4.1-flash", 1.5, 6.0),
     # The largest model one machine can serve itself, so the header can pick it too.
     CloudRoute("selfhost", "qwen/qwen3.8-27b", 0.99, 4.70),
     # Compressing an anneal wrap (hai-os `background/dream_wrap.py`). The owner's OpenRouter
@@ -114,7 +117,7 @@ PASSTHROUGH_MODELS = (
     "deepseek/deepseek-v4.1-flash",
     "qwen/qwen3.8-27b",
     "z-ai/glm-5.3-flash",
-    "deepseek/deepseek-v4-pro",
+    "deepseek/deepseek-v4-pro-0813",
 )
 PASSTHROUGH_ENV = "HAI_CLOUD_PASSTHROUGH"
 PASSTHROUGH_PURPOSE = "code"
