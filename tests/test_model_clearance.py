@@ -10,7 +10,7 @@ import logging
 import pytest
 
 from hai_context import boxes, own
-from hai_context.modeltier import clearance, cleared
+from hai_context.modeltier import KIND_MIN_PARAMS_B, clearance, cleared, params_b
 from tests.test_box_lane import OWNER, box_on, llama, owner, tiiny  # noqa: F401  (fixtures)
 from tests.test_guest_door import CHAT, chat, talk, within
 
@@ -114,6 +114,57 @@ def test_an_entry_with_a_bad_value_keeps_its_own_default(capabilities_file):
     assert not cleared(NANO, "code") and cleared(NANO, "human")
     assert not cleared("qwen3-0.6b-instruct", "human")
     assert not cleared("qwen3-27b", "code")  # a valid empty list clears nothing
+
+
+# -- the size rule: one floor for each kind -----------------------------------------
+
+
+def test_each_kind_is_cleared_at_its_floor_and_not_just_under_it():
+    floors = {**KIND_MIN_PARAMS_B, "code": 24.0}
+    assert floors and set(floors) == {"reasoning", "research", "human", "memory", "code"}
+    for kind, floor in floors.items():
+        assert cleared(f"mystery-{floor}b", kind), kind
+        assert not cleared(f"mystery-{floor - 0.1:.1f}b", kind), kind
+        assert clearance(f"mystery-{floor}b")[1] == "size"
+
+
+def test_lucy_is_a_research_model_by_the_table():
+    assert clearance("lucy-q8_0") == (frozenset({"research"}), "table")
+    assert clearance("box/tiiny/Menlo/Lucy") == (frozenset({"research"}), "table")
+
+
+@pytest.mark.parametrize("name", ["qwen3-embedding-0.6b-q8_0", "nomic-embed-text-v1.5.q8_0"])
+def test_an_embedding_model_is_cleared_for_nothing(name):
+    assert clearance(name) == (frozenset(), "table")
+
+
+def test_a_sub_billion_stem_is_cleared_for_nothing():
+    assert clearance("qwen3-0.6b-q8_0") == (frozenset(), "size")
+
+
+def test_a_sizeless_id_keeps_the_default_of_every_kind_but_code():
+    kinds, why = clearance("mystery-model")
+    assert why == "default" and "code" not in kinds and len(kinds) == 4
+
+
+def test_the_code_floor_env_override_still_moves_only_code(monkeypatch):
+    monkeypatch.setenv("HAI_CODE_MIN_PARAMS_B", "40")
+    assert not cleared("mystery-35b", "code") and cleared("mystery-35b", "reasoning")
+    monkeypatch.setenv("HAI_CODE_MIN_PARAMS_B", "8")
+    assert cleared("mystery-8b", "code") and not cleared("mystery-8b", "reasoning")
+
+
+def test_the_owners_file_still_beats_the_size_rule(capabilities_file):
+    capabilities_file.write_text(json.dumps({"models": {"mystery-0.6b": ["code"]}}))
+    assert clearance("mystery-0.6b") == (frozenset({"code"}), "yours")
+
+
+@pytest.mark.parametrize(("model", "size"), [
+    (NANO, 4.0), ("box/tiiny/" + TIINY_BIG, 35.0), ("lucy-q8_0", 1.7),
+    ("Ornith-1.5-35B", 35.0), ("mystery-model", None), (None, None),
+])
+def test_params_b_is_the_rows_size_else_the_one_the_id_names(model, size):
+    assert params_b(model) == size
 
 
 # -- any_local passes over a model not cleared ----------------------------------------

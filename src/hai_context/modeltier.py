@@ -53,6 +53,11 @@ CODE = "code"
 # "Default local model"). A model not listed here names no size at all, so it never
 # guesses small — see tier_for.
 _KNOWN_MODELS: dict[str, ModelSpec] = {
+    # Menlo's Lucy: a 1.7B agentic web-search model, so research and nothing else.
+    "lucy": ModelSpec(parameter_count_b=1.7, context_length=40960,
+                      kinds=frozenset({"research"})),
+    # An embedding model returns vectors, not answers: no kind of work fits it.
+    "embed": ModelSpec(parameter_count_b=0.6, context_length=8192, kinds=frozenset()),
     "qwen3-0.6b-instruct": ModelSpec(parameter_count_b=0.6, context_length=32768,
                                      kinds=frozenset()),
     "nemotron-3-nano-4b": ModelSpec(parameter_count_b=4.0, context_length=131072,
@@ -103,6 +108,9 @@ def tier_for(model: str | None) -> str:
 #: The size a model must name before it codes by default (the owner, 2026-11-22: HAI OS needs
 #: about a 27B model to be useful); `HAI_CODE_MIN_PARAMS_B` changes it, read per call.
 CODE_MIN_PARAMS_B = 24.0
+#: The size an unlisted model must name for each other kind (the owner, 2026-11-23: judge a
+#: model by what its size can carry; a 1.7B Lucy can search, a 0.6B can do nothing).
+KIND_MIN_PARAMS_B = {"reasoning": 14.0, "research": 3.0, "human": 3.0, "memory": 3.0}
 _SIZE = re.compile(r"(\d+(?:\.\d+)?)b(?![a-z0-9])")
 
 
@@ -112,13 +120,21 @@ def _named_size(name: str) -> float | None:
     return max(sizes) if sizes else None
 
 
-def _codes_by_size(name: str) -> bool:
+def _kinds_by_size(size: float) -> frozenset[str]:
     try:
-        floor = float(os.environ.get("HAI_CODE_MIN_PARAMS_B") or CODE_MIN_PARAMS_B)
+        code_floor = float(os.environ.get("HAI_CODE_MIN_PARAMS_B") or CODE_MIN_PARAMS_B)
     except ValueError:
-        floor = CODE_MIN_PARAMS_B
-    size = _named_size(name)
-    return size is not None and size >= floor
+        code_floor = CODE_MIN_PARAMS_B
+    floors = {**KIND_MIN_PARAMS_B, CODE: code_floor}
+    return frozenset(k for k, floor in floors.items() if size >= floor)
+
+
+def params_b(model: str | None) -> float | None:
+    """The size in billions a model is judged by: its table row's, else the one its id names."""
+    if not model:
+        return None
+    spec = spec_for(model)
+    return spec.parameter_count_b if spec else _named_size(_name(model))
 
 
 def capabilities_path() -> Path:
@@ -158,8 +174,9 @@ YOURS, TABLE, SIZE, DEFAULT = "yours", "table", "size", "default"
 
 def clearance(model: str | None) -> tuple[frozenset[str], str]:
     """The kinds `model` may take (D.150) and which rule decided them. A model neither the
-    table nor the owner's file lists is cleared for every kind but `code`, as `tier_for`
-    never guesses small; it codes only when its id names a size of at least `CODE_MIN_PARAMS_B`."""
+    table nor the owner's file lists is cleared, for each kind, when its id names a size of at
+    least that kind's floor (`KIND_MIN_PARAMS_B`, `CODE_MIN_PARAMS_B`); an id naming none is
+    cleared for every kind but `code`, as `tier_for` never guesses small."""
     but_code = frozenset(KINDS) - {CODE}
     if not model:
         return but_code, DEFAULT
@@ -178,9 +195,10 @@ def clearance(model: str | None) -> tuple[frozenset[str], str]:
                 return kinds, YOURS
     if row:
         return _KNOWN_MODELS[row].kinds, TABLE
-    if _named_size(name) is None:
+    size = _named_size(name)
+    if size is None:
         return but_code, DEFAULT
-    return (frozenset(KINDS) if _codes_by_size(name) else but_code), SIZE
+    return _kinds_by_size(size), SIZE
 
 
 def cleared(model: str | None, kind: str) -> bool:
@@ -189,4 +207,4 @@ def cleared(model: str | None, kind: str) -> bool:
 
 
 __all__ = ["DEFAULT", "FULL", "ModelSpec", "SIZE", "TABLE", "TERSE", "YOURS", "capabilities_path",
-           "clearance", "cleared", "spec_for", "tier_for"]
+           "KIND_MIN_PARAMS_B", "clearance", "cleared", "params_b", "spec_for", "tier_for"]
