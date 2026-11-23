@@ -16,6 +16,7 @@ import json
 import re
 import time
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import httpx
@@ -33,7 +34,7 @@ from hai_context.guests import (
     named_frames,
 )
 from hai_context.modeltier import cleared
-from hai_context.remotes import NAME, PREFIX, TAILNET_HOST, _refusal_of
+from hai_context.remotes import NAME, PREFIX, TAILNET_HOST, _refusal_of, valid_load
 
 if TYPE_CHECKING:
     from hai_context.boxes import BoxLane
@@ -385,6 +386,26 @@ class OwnerDoor:
                                             gpu=self._config.transcribe_box == "gpu")  # fmt: skip
 
 
+def _friend_words(raw: object, loaded: bool) -> dict | None:
+    """The owner door's `hai_load` (`running`, `queued`, `busy_until` in epoch seconds) in the
+    words a friend's door uses (`guests.door_load`), so one panel line reads both: `waiting`
+    is everyone at that gate, the request running included. None when the door sent none."""
+    if not isinstance(raw, dict):
+        return None
+    try:
+        words: dict = {"loaded": loaded, "waiting": int(raw["running"]) + int(raw["queued"])}
+    except (KeyError, TypeError, ValueError):
+        return None
+    until = raw.get("busy_until")
+    if isinstance(until, int | float) and not isinstance(until, bool):
+        try:
+            words["busy_until"] = datetime.fromtimestamp(until, UTC).isoformat(
+                timespec="seconds").replace("+00:00", "Z")
+        except (OverflowError, OSError, ValueError):
+            pass
+    return words
+
+
 class OwnLane:
     """The using side: the owner's other boxes, reached through their guest doors."""
 
@@ -518,8 +539,10 @@ class OwnLane:
                 }
             else:
                 continue  # a door that lists for a guest: not the owner's answer
+            load = valid_load(_friend_words(row.get("hai_load"), bool(info["loaded"])))
             out.append({"id": f"{PREFIX}{name}/{ident}", "object": "model", "owned_by": name,
-                        "hai_shared": {"remote": name, "own": True, **info}})  # fmt: skip
+                        "hai_shared": {"remote": name, "own": True, **info},
+                        **({"hai_load": load} if load else {})})  # fmt: skip
         return out
 
     async def chat(self, *, name: str, model: str, payload: dict, path: str, who: str,

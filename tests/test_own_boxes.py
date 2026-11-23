@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from dataclasses import replace
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -302,6 +304,24 @@ async def test_the_menu_groups_the_other_boxs_models_and_leaves_out_what_cannot_
     assert listed["shared/hai/box/tiiny/Ornith-1.0-35B"]["hai_shared"]["loaded"] is True
     # The phone has no door, friend is a friend, old is offline, srv is tagged.
     assert {m["owned_by"] for m in listed.values()} == {"hai"}
+
+
+async def test_the_other_box_says_what_it_is_doing_as_a_friends_does(mine, theirs):
+    """The owner's other box sees this one's load in the words a friend's door uses: the model
+    running marked `loaded`, a count waiting, and busy-until only while a declared end is ahead."""
+    gate = theirs.state.boxes.gate("tiiny")
+    end = time.time() + 3 * 3600
+    gate.declare_busy(end, "bench")
+    listed = await menu(mine)
+    running = listed["shared/hai/box/tiiny/Ornith-1.0-35B"]["hai_load"]
+    assert running == {"loaded": True, "waiting": 0,
+                       "busy_until": datetime.fromtimestamp(int(end), UTC).isoformat()
+                       .replace("+00:00", "Z")}  # fmt: skip
+    assert listed[f"shared/hai/box/tiiny/{QWEN}"]["hai_load"]["loaded"] is False
+    assert listed["shared/hai/local"]["hai_load"] == {"loaded": True, "waiting": 0}
+    gate.declare_busy(None)
+    listed = await menu(mine)
+    assert "busy_until" not in listed["shared/hai/box/tiiny/Ornith-1.0-35B"]["hai_load"]
 
 
 async def test_a_chat_on_the_other_box_counts_as_local(config, net, their_model, tiiny):
