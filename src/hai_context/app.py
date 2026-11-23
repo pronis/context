@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import time
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import anyio
@@ -101,6 +103,41 @@ logger = logging.getLogger(__name__)
 
 #: The furthest a declared busy-until may lie ahead (`/v1/guests/busy`).
 BUSY_MAX_S = 48 * 3600
+#: Where the declared ends are kept, so a restart of this service (a sync, the cockpit's restart
+#: button) does not forget a long job that is still running.
+DEFAULT_BUSY_FILE = "~/.local/state/hai/busy.json"
+
+
+def busy_path() -> Path:
+    return Path(os.environ.get("HAI_BUSY_FILE", DEFAULT_BUSY_FILE)).expanduser()
+
+
+def read_busy() -> dict[str, dict]:
+    """`{lane: {"until": epoch, "label": str}}`; absent means none declared. An unreadable
+    file is logged and read as none: a display flag never stops the proxy from booting."""
+    try:
+        raw = json.loads(busy_path().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        logger.warning("could not read %s", busy_path(), exc_info=True)
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {name: entry for name, entry in raw.items()
+            if isinstance(entry, dict) and isinstance(entry.get("until"), int | float)
+            and not isinstance(entry.get("until"), bool)}  # fmt: skip
+
+
+def write_busy(name: str, until: float | None, label: str) -> None:
+    kept = {n: e for n, e in read_busy().items() if n != name and e["until"] > time.time()}
+    if until is not None:
+        kept[name] = {"until": until, "label": label}
+    path = busy_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(kept), encoding="utf-8")
+    os.replace(tmp, path)
 
 # R4 decides to escalate and says so on these headers; this port only carries the verdict
 # (RULES, "one escalation contract"). No header, no cloud call — ever.
@@ -464,6 +501,11 @@ def create_app(
     box_lane = BoxLane(client, store, GpuSpeech(config, gate, client), tailnet)
     own_lane = OwnLane(client, store, tailnet, config.guest_port,
                        load_s=config.own_load_s)
+    boxes_now = read_boxes()
+    for name, entry in read_busy().items():  # a declaration made before this restart
+        lane = gate if name == "card" else box_lane.gate(name) if name in boxes_now else None
+        if lane is not None:
+            lane.declare_busy(float(entry["until"]), str(entry.get("label") or ""))
     # Same Refiner seam as the scroll's eviction headlines (refine.py) — no second model
     # seam, just a second call site. Off unless the caller passed one in (tests: StubRefiner)
     # or the policy is on and cloud is configured; either way it only ever runs when
@@ -738,6 +780,11 @@ def create_app(
             if not time.time() < until <= time.time() + BUSY_MAX_S:
                 return _error(400, "until must be within the next 48 hours", "invalid_request")
         lanes[name].declare_busy(until, label)
+        try:
+            write_busy(name, until, label)
+        except OSError:
+            logger.warning("could not keep the busy-until of %s past a restart", name,
+                           exc_info=True)
         return JSONResponse({"box": name, "busy_until": until})
 
     async def guests_usage(request: Request) -> JSONResponse:

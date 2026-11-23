@@ -134,6 +134,27 @@ async def test_a_declaration_reaches_the_lane_it_names_and_the_door(
     assert "busy_until" not in (await rows(door))["Ornith-1.0-35B"]["hai_load"]
 
 
+async def test_a_declaration_outlives_a_restart_and_a_clear_is_kept_too(
+    owner, config, tiiny, box_on, sharing_file
+):
+    # A sync or the cockpit's restart button restarts this service mid-bench (2026-11-23).
+    from hai_context.app import create_app
+
+    sharing_file.write_text(json.dumps(BOXES))
+    end = time.time() + 7200
+    bench = {"box": "tiiny", "until": end, "label": "bench"}
+    assert (await declare(owner, bench)).status_code == 200
+    assert (await declare(owner, {"box": "card", "until": end - 60})).status_code == 200
+    again = create_app(config)
+    assert again.state.boxes.gate("tiiny").busy_until() == pytest.approx(end)
+    assert again.state.gate.busy_until() == pytest.approx(end - 60)
+
+    assert (await declare(owner, {"box": "tiiny", "until": None})).status_code == 200
+    third = create_app(config)
+    assert third.state.boxes.gate("tiiny").busy_until() is None
+    assert third.state.gate.busy_until() == pytest.approx(end - 60)
+
+
 @pytest.mark.parametrize("body", [
     {"until": 1},
     {"box": "card"},
