@@ -354,14 +354,14 @@ async def test_the_monthly_cap_is_a_hard_stop_even_with_day_and_task_under_their
 
 @pytest.mark.parametrize("cloud", [CloudConfig(api_key=CLOUD_KEY, per_task_usd=0.0102)])
 async def test_the_task_cap_stops_the_next_call_of_that_task_only(client, upstream, app):
-    # `cheap` prices the preflight at ~$0.0003; one answer then costs the fake upstream's
-    # $0.01, which leaves the second call of T-77 over the cap and T-78 untouched.
+    # `selfhost` reserves ~$0.0048 (1024 answer tokens); one answer then costs the fake
+    # upstream's $0.01, which leaves the second call of T-77 over the cap and T-78 untouched.
     upstream.cloud_usage = {"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.01}
-    cheap = {**ESCALATE, "x-hai-escalate": "cheap"}
+    selfhost = {**ESCALATE, "x-hai-escalate": "selfhost"}
 
-    first = await escalated(client, {**cheap, "x-hai-task": "T-77"})
-    second = await escalated(client, {**cheap, "x-hai-task": "T-77"})
-    other = await escalated(client, {**cheap, "x-hai-task": "T-78"})
+    first = await escalated(client, {**selfhost, "x-hai-task": "T-77"})
+    second = await escalated(client, {**selfhost, "x-hai-task": "T-77"})
+    other = await escalated(client, {**selfhost, "x-hai-task": "T-78"})
 
     assert (first.status_code, second.status_code, other.status_code) == (200, 402, 200)
     assert "task cloud budget exhausted" in second.json()["error"]["message"]
@@ -493,17 +493,17 @@ def test_the_readme_table_matches_default_routes_so_the_two_cannot_drift():
     assert missing == []
 
 
-@pytest.mark.parametrize("cloud", [CloudConfig(api_key=CLOUD_KEY, per_day_usd=0.02)])
+@pytest.mark.parametrize("cloud", [CloudConfig(api_key=CLOUD_KEY, per_day_usd=0.016)])
 async def test_concurrent_escalations_near_the_cap_are_judged_against_what_is_in_flight(
     client, upstream, app
 ):
-    """Ten escalations started together, each reserving ~$0.0062 of a $0.02 day: three
+    """Ten escalations started together, each reserving ~$0.0048 of a $0.016 day: three
     fit. Judged on settled rows alone all ten saw an empty ledger and left."""
     upstream.cloud_delay = 0.05
 
     responses = await asyncio.gather(
         *(
-            escalated(client, {**ESCALATE, "x-hai-escalate": "cheap", "x-hai-session": f"s{i}"})
+            escalated(client, {**ESCALATE, "x-hai-escalate": "selfhost", "x-hai-session": f"s{i}"})
             for i in range(10)
         )
     )
@@ -515,7 +515,7 @@ async def test_concurrent_escalations_near_the_cap_are_judged_against_what_is_in
 async def test_an_escalation_asks_for_no_more_completion_than_it_reserved(client, upstream):
     """The preflight prices RESERVED_COMPLETION_TOKENS of answer; a body with no limit let
     the model run past what the cap was judged against."""
-    await escalated(client, {**ESCALATE, "x-hai-escalate": "cheap"})
+    await escalated(client, {**ESCALATE, "x-hai-escalate": "selfhost"})
 
     (sent,) = upstream.cloud_bodies()
     assert sent["max_tokens"] == RESERVED_COMPLETION_TOKENS == 1024
@@ -530,15 +530,18 @@ async def test_the_reasoning_route_leaves_room_to_answer_after_it_thinks(client,
     assert sent["max_tokens"] == 8000
 
 
-async def test_the_reasoning_route_asks_for_low_effort_thinking(client, upstream):
+async def test_the_thinking_routes_ask_for_low_effort_thinking(client, upstream):
     """At its default (high) effort deepseek-v4-pro spent all 8000 tokens thinking and answered
-    null twice on the model estimate's verdict, and once on a research step (2026-11-23)."""
+    null twice on the model estimate's verdict, and once on a research step (2026-11-23). V4.1
+    Flash (`cheap`) also thinks at high effort by default, and now judges the model estimate."""
     await escalated(client)
     await escalated(client, {**ESCALATE, "x-hai-escalate": "cheap", "x-hai-session": "other"})
+    await escalated(client, {**ESCALATE, "x-hai-escalate": "code", "x-hai-session": "third"})
 
-    reason, cheap = upstream.cloud_bodies()
-    assert reason["reasoning"] == {"effort": "low"}
-    assert "reasoning" not in cheap
+    reason, cheap, code = upstream.cloud_bodies()
+    assert reason["reasoning"] == {"effort": "low"} and reason["max_tokens"] == 8000
+    assert cheap["reasoning"] == {"effort": "low"} and cheap["max_tokens"] == 8000
+    assert "reasoning" not in code
 
 
 async def test_an_escalation_has_a_read_timeout_the_owner_can_set(config, upstream):

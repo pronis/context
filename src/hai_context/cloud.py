@@ -94,7 +94,10 @@ DEFAULT_ROUTES = (
     CloudRoute("long-context", "z-ai/glm-5.3-flash", 0.22, 0.75),
     # V4.1 Flash, the model the coding tiers already drive, so the header can pick it too.
     # Priced at its dearest ZDR endpoint on 2026-11-23 (Venice); most charge a tenth of that.
-    CloudRoute("cheap", "deepseek/deepseek-v4.1-flash", 1.5, 6.0),
+    # It thinks at high effort by default, which 1024 tokens cannot hold; the model estimate
+    # judges with it (2026-11-23), so it gets the reason route's room and effort.
+    CloudRoute("cheap", "deepseek/deepseek-v4.1-flash", 1.5, 6.0, max_tokens=8000,
+               reasoning_effort="low"),
     # The largest model one machine can serve itself, so the header can pick it too.
     CloudRoute("selfhost", "qwen/qwen3.8-27b", 0.99, 4.70),
     # Compressing an anneal wrap (hai-os `background/dream_wrap.py`). The owner's OpenRouter
