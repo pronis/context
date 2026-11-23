@@ -380,6 +380,26 @@ async def test_the_boxes_list_asks_the_boxes_alone(owner, tiiny, box_on, remotes
     assert {m["id"] for m in boxes} == {f"box/tiiny/{QWEN}", "box/tiiny/Ornith-1.0-35B"}
 
 
+async def test_the_installed_list_adds_the_models_that_do_not_chat(owner, tiiny, box_on):
+    # The model panel removes a speech or image model too; every list that routes a chat
+    # keeps leaving it out, and each row says whether it chats, its type and its size.
+    tiiny.installed[0]["total_size"] = 17_000_000_000
+    async with talk(owner) as c:
+        boxes = (await within(c.get("/v1/models", params={"shared": "boxes"},
+                                    headers=OWNER))).json()["data"]  # fmt: skip
+        every = (await within(c.get("/v1/models", params={"shared": "installed"},
+                                    headers=OWNER))).json()["data"]  # fmt: skip
+    assert every, "the installed list was empty"
+    assert "box/tiiny/Qwen-Image" not in {m["id"] for m in boxes}
+    rows = {m["id"]: m["hai_box"] for m in every}
+    assert set(rows) == {f"box/tiiny/{QWEN}", "box/tiiny/Ornith-1.0-35B", "box/tiiny/Qwen-Image"}
+    assert {i: (r["chat"], r.get("type")) for i, r in rows.items()} == {
+        f"box/tiiny/{QWEN}": (True, "main"), "box/tiiny/Ornith-1.0-35B": (True, "main"),
+        "box/tiiny/Qwen-Image": (False, "image")}
+    assert rows[f"box/tiiny/{QWEN}"]["size_bytes"] == 17_000_000_000
+    assert "size_bytes" not in rows["box/tiiny/Qwen-Image"]
+
+
 @pytest.mark.parametrize(
     ("setup", "reason"),
     [("locked", "locked"), ("no_key", "no key"), ("unplugged", "plugged in")],

@@ -1902,9 +1902,11 @@ def create_app(
         friend: the engine's health probe gives it 2 seconds, and a remote that is offline
         takes `LIST_SECONDS` to give up on, so mixing them kept the engine from starting.
         `?shared=boxes` is the boxes plugged in here alone, which the cockpit polls for its GPU
-        dot: a friend's box or another own box is asked only when a menu opens."""
+        dot: a friend's box or another own box is asked only when a menu opens. `?shared=installed`
+        is the same boxes with every installed model, speech and image ones too, for the model
+        panel that removes them."""
         shared = request.query_params.get("shared")
-        if shared not in ("only", "boxes"):
+        if shared not in ("only", "boxes", "installed"):
             answer = await proxy(request)
             # This box's llama-server off (a box that loads no model of its own) with a box
             # plugged in: `any-local` still answers there, so the engine's probe must not fail.
@@ -1918,8 +1920,8 @@ def create_app(
             return answer
         if principal(request.headers, config.tokens) is None:
             return _error(401, "local token missing or wrong", "invalid_api_key")
-        if shared == "boxes":
-            boxed = await box_lane.models() if read_boxes() else []
+        if shared in ("boxes", "installed"):
+            boxed = await box_lane.models(every=shared == "installed") if read_boxes() else []
             return JSONResponse({"object": "list", "data": boxed})
         listed = await own_lane.models()
         # An own box shadows a remotes.json entry of the same name: its chats go the own way.

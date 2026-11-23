@@ -937,13 +937,15 @@ class BoxLane:
             out.setdefault(guest_name(model).lower(), (box, model))
         return out
 
-    async def models(self) -> list[dict]:
+    async def models(self, *, every: bool = False) -> list[dict]:
         """One entry per chat model installed on each box, `loaded` marking the running ones,
-        else one greyed entry saying why none."""
-        groups = await asyncio.gather(*(self._listing(b) for b in read_boxes().values()))
+        else one greyed entry saying why none. `every` lists the speech, image and other
+        models too (the cockpit's model panel, which removes them): `hai_box.chat` tells them
+        apart, and nothing that routes a chat asks for it."""
+        groups = await asyncio.gather(*(self._listing(b, every) for b in read_boxes().values()))
         return [entry for group in groups for entry in group]
 
-    async def _listing(self, box: Box) -> list[dict]:
+    async def _listing(self, box: Box, every: bool = False) -> list[dict]:
         def gone(reason: str) -> list[dict]:
             return [{"id": PREFIX + box.name, "object": "model", "owned_by": box.name,
                      "hai_box": {"box": box.name, "available": False, "reason": reason}}]
@@ -969,7 +971,9 @@ class BoxLane:
         except (ValueError, AttributeError):
             return gone("answered with something that is not a model list")
         chat = _installed_chat(rows)
-        ids = list(dict.fromkeys([*chat, *sorted(running)]))
+        listed = {r["id"]: r for r in (rows if isinstance(rows, list) else [])
+                  if isinstance(r, dict) and isinstance(r.get("id"), str)}
+        ids = list(dict.fromkeys([*chat, *sorted(running), *(listed if every else ())]))
         if not ids:
             return gone("has no chat model installed")
         try:
@@ -979,6 +983,12 @@ class BoxLane:
             last = None
         return [{"id": f"{PREFIX}{box.name}/{m}", "object": "model", "owned_by": box.name,
                  "hai_box": {"box": box.name, "available": True, "loaded": m in running,
+                             # a running model the catalogue does not list is taken to chat
+                             "chat": m in chat or m not in listed,
+                             **({"type": t} if isinstance(t := listed.get(m, {}).get("type"), str)
+                                else {}),
+                             **({"size_bytes": n} if type(n := listed.get(m, {}).get("total_size"))
+                                is int else {}),
                              **({"last": True} if m == last else {}),
                              **({"window": w} if (w := self.window(box.name, m)) else {})}}
                 for m in ids]
