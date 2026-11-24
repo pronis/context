@@ -103,6 +103,8 @@ logger = logging.getLogger(__name__)
 
 #: The furthest a declared busy-until may lie ahead (`/v1/guests/busy`).
 BUSY_MAX_S = 48 * 3600
+#: The most model ids one busy declaration may name.
+BUSY_MAX_MODELS = 50
 #: Where the declared ends are kept, so a restart of this service (a sync, the cockpit's restart
 #: button) does not forget a long job that is still running.
 DEFAULT_BUSY_FILE = "~/.local/state/hai/busy.json"
@@ -113,7 +115,7 @@ def busy_path() -> Path:
 
 
 def read_busy() -> dict[str, dict]:
-    """`{lane: {"until": epoch, "label": str}}`; absent means none declared. An unreadable
+    """`{lane: {"until": epoch, "label": str, "models"?: [str]}}`, absent when none. An unreadable
     file is logged and read as none: a display flag never stops the proxy from booting."""
     try:
         raw = json.loads(busy_path().read_text(encoding="utf-8"))
@@ -129,10 +131,12 @@ def read_busy() -> dict[str, dict]:
             and not isinstance(entry.get("until"), bool)}  # fmt: skip
 
 
-def write_busy(name: str, until: float | None, label: str) -> None:
+def write_busy(name: str, until: float | None, label: str,
+               models: list[str] | None = None) -> None:
     kept = {n: e for n, e in read_busy().items() if n != name and e["until"] > time.time()}
     if until is not None:
-        kept[name] = {"until": until, "label": label}
+        kept[name] = {"until": until, "label": label,
+                      **({"models": models} if models is not None else {})}
     path = busy_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
@@ -505,7 +509,10 @@ def create_app(
     for name, entry in read_busy().items():  # a declaration made before this restart
         lane = gate if name == "card" else box_lane.gate(name) if name in boxes_now else None
         if lane is not None:
-            lane.declare_busy(float(entry["until"]), str(entry.get("label") or ""))
+            models = entry.get("models")
+            lane.declare_busy(float(entry["until"]), str(entry.get("label") or ""),
+                              models if isinstance(models, list)
+                              and all(isinstance(m, str) for m in models) else None)
     # Same Refiner seam as the scroll's eviction headlines (refine.py) — no second model
     # seam, just a second call site. Off unless the caller passed one in (tests: StubRefiner)
     # or the policy is on and cloud is configured; either way it only ever runs when
@@ -741,8 +748,10 @@ def create_app(
 
     async def guests_busy(request: Request) -> JSONResponse:
         """A long job declares when it expects to free a lane: `{"box": "<name>"|"card",
-        "until": <epoch seconds or ISO-8601>|null, "label": "<short>"}`; null clears it. The
-        door then tells friends `busy_until`, never the label. Only the cockpit's backend."""
+        "until": <epoch seconds or ISO-8601>|null, "label": "<short>", "models": ["<id>"]}`;
+        null clears it. `models`, optional, are the ones the job runs on that lane: any other
+        may be removed meanwhile (`BoxLane.remove`). The door then tells friends `busy_until`,
+        never the label. Only the cockpit's backend."""
         who = principal(request.headers, config.tokens)
         if who is None:
             return _error(401, "local token missing or wrong", "invalid_api_key")
@@ -762,6 +771,12 @@ def create_app(
         if not isinstance(label, str) or len(label) > 40:
             return _error(400, "label must be a string of at most 40 characters",
                           "invalid_request")  # fmt: skip
+        models = body.get("models")
+        if models is not None and not (
+                isinstance(models, list) and len(models) <= BUSY_MAX_MODELS
+                and all(isinstance(m, str) and 0 < len(m) <= 200 for m in models)):
+            return _error(400, f"models must be a list of at most {BUSY_MAX_MODELS} model ids",
+                          "invalid_request")  # fmt: skip
         until: float | None = None
         if raw is not None:
             try:
@@ -779,9 +794,9 @@ def create_app(
                               "invalid_request")  # fmt: skip
             if not time.time() < until <= time.time() + BUSY_MAX_S:
                 return _error(400, "until must be within the next 48 hours", "invalid_request")
-        lanes[name].declare_busy(until, label)
+        lanes[name].declare_busy(until, label, models)
         try:
-            write_busy(name, until, label)
+            write_busy(name, until, label, models)
         except OSError:
             logger.warning("could not keep the busy-until of %s past a restart", name,
                            exc_info=True)

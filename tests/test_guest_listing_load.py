@@ -155,6 +155,19 @@ async def test_a_declaration_outlives_a_restart_and_a_clear_is_kept_too(
     assert third.state.gate.busy_until() == pytest.approx(end - 60)
 
 
+async def test_the_models_a_job_declares_outlive_a_restart(
+    owner, config, tiiny, box_on, sharing_file
+):
+    from hai_context.app import create_app
+
+    sharing_file.write_text(json.dumps(BOXES))
+    bench = {"box": "tiiny", "until": time.time() + 7200, "label": "bench", "models": ["Qwen/A"]}
+    assert (await declare(owner, bench)).status_code == 200
+    for app in (owner, create_app(config)):
+        gate = app.state.boxes.gate("tiiny")
+        assert gate.busy_needs("Qwen/A") and not gate.busy_needs("Qwen/B")
+
+
 @pytest.mark.parametrize("body", [
     {"until": 1},
     {"box": "card"},
@@ -167,6 +180,10 @@ async def test_a_declaration_outlives_a_restart_and_a_clear_is_kept_too(
     {"box": "card", "until": "2999-01-01T00:00:00"},  # no zone
     {"box": "card", "until": None, "label": "x" * 41},
     {"box": "card", "until": None, "label": 7},
+    {"box": "card", "until": None, "models": "Qwen/Qwen3-8B"},
+    {"box": "card", "until": None, "models": [7]},
+    {"box": "card", "until": None, "models": [""]},
+    {"box": "card", "until": None, "models": ["m"] * 51},
     ["card"],
 ])
 async def test_bad_input_is_refused_and_declares_nothing(owner, body):

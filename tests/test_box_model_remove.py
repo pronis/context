@@ -3,6 +3,7 @@ and every refusal the box itself would not make (it answers 200 for an id it nev
 
 from __future__ import annotations
 
+import asyncio
 import time
 
 import httpx
@@ -88,7 +89,7 @@ async def test_a_running_model_is_409(owner, tiiny, box_on):  # noqa: F811
     assert tiiny.deleted == []
 
 
-async def test_a_queued_request_makes_the_box_busy(owner, tiiny, box_on):  # noqa: F811
+async def test_requests_at_the_box_leave_an_idle_model_removable(owner, tiiny, box_on):  # noqa: F811
     gate = owner.state.boxes.gate("tiiny")
     tickets = [gate.enqueue_guest("someone"), gate.enqueue_guest("someone")]
     try:
@@ -96,17 +97,48 @@ async def test_a_queued_request_makes_the_box_busy(owner, tiiny, box_on):  # noq
     finally:
         for t in tickets:
             gate.leave(t)
-    error = response.json()["error"]
-    assert response.status_code == 409 and error["code"] == "box_busy"
-    assert "someone" not in error["message"] and "1 running, 1 waiting" in error["message"]
-    assert tiiny.deleted == []
+    assert response.status_code == 200, response.text
+    assert len(tiiny.deleted) == 1
 
 
-async def test_a_declared_busy_until_makes_the_box_busy(owner, tiiny, box_on):  # noqa: F811
+async def test_the_remove_waits_for_the_request_on_the_box(owner, tiiny, box_on):  # noqa: F811
+    pace = owner.state.boxes.gate("tiiny").pace
+    held = await pace.take()  # a chat or a load is on the box
+    async with talk(owner) as c:
+        pending = asyncio.ensure_future(c.delete(f"{URL}{QWEN}", headers=COCKPIT))
+        await asyncio.sleep(0.2)
+        assert not pending.done() and tiiny.deleted == []
+        held()
+        response = await within(pending)
+    assert response.status_code == 200 and len(tiiny.deleted) == 1
+
+
+async def test_a_declared_job_naming_no_models_blocks_every_remove(owner, tiiny, box_on):  # noqa: F811
     owner.state.boxes.gate("tiiny").declare_busy(time.time() + 600, "bench")
     response = await remove(owner)
-    assert response.status_code == 409 and response.json()["error"]["code"] == "box_busy"
+    error = response.json()["error"]
+    assert response.status_code == 409 and error["code"] == "box_busy"
+    assert error["message"] == (f"a job declared tiiny busy and may need {QWEN}; "
+                                "remove it once the job ends")
     assert tiiny.deleted == []
+
+
+async def test_a_declared_job_blocks_only_the_models_it_named(owner, tiiny, box_on):  # noqa: F811
+    gate = owner.state.boxes.gate("tiiny")
+    gate.declare_busy(time.time() + 600, "bench", [QWEN])
+    response = await remove(owner)
+    assert response.status_code == 409 and response.json()["error"]["code"] == "box_busy"
+    gate.declare_busy(time.time() + 600, "bench", ["Ornith-1.0-35B"])
+    response = await remove(owner)
+    assert response.status_code == 200, response.text
+    assert len(tiiny.deleted) == 1
+
+
+async def test_an_expired_declaration_blocks_nothing(owner, tiiny, box_on):  # noqa: F811
+    gate = owner.state.boxes.gate("tiiny")
+    gate.declare_busy(time.time() + 600, "bench")
+    gate._busy_until = time.time() - 1  # its end has passed
+    assert (await remove(owner)).status_code == 200
 
 
 async def test_a_box_refusal_is_502_with_its_status(owner, tiiny, box_on):  # noqa: F811

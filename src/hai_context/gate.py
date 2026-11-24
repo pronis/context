@@ -29,7 +29,7 @@ import asyncio
 import itertools
 import time
 from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
@@ -165,6 +165,7 @@ class Gate:
         self._leased = False
         self._busy_until: float | None = None  # epoch seconds, a long job's declared end
         self._busy_label = ""
+        self._busy_models: frozenset[str] | None = None  # what the job needs; None: not said
         self._waiters: list[asyncio.Future[None]] = []  # woken at every change, they re-check
         self.pace = Pace()
 
@@ -376,11 +377,21 @@ class Gate:
             return 0
         return self._owners + (self._running is not None) + self.order().index(ticket)
 
-    def declare_busy(self, until: float | None, label: str = "") -> None:
+    def declare_busy(self, until: float | None, label: str = "",
+                     models: Iterable[str] | None = None) -> None:
         """A long job (a bench chain, a rerun) states when it expects to free this model, as
         epoch seconds; None clears it. It is only ever that declared end: nothing estimates
-        one, and a time in the past reads as none (`busy_until`)."""
+        one, and a time in the past reads as none (`busy_until`). `models` are the ones the
+        job will run there; a job that names none may need any (`busy_needs`)."""
         self._busy_until, self._busy_label = until, label if until is not None else ""
+        self._busy_models = frozenset(models) if until is not None and models is not None \
+            else None
+
+    def busy_needs(self, model: str) -> bool:
+        """Whether the declared job may need `model`: always while it named no models."""
+        if self.busy_until() is None:
+            return False
+        return self._busy_models is None or model in self._busy_models
 
     def busy_until(self) -> float | None:
         """The declared end in epoch seconds while it is in the future, else None: the

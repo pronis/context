@@ -1077,9 +1077,11 @@ class BoxLane:
         return started
 
     async def remove(self, name: str, model: str) -> Response:
-        """Delete an installed model from a tiiny's storage. Refused while anyone runs or waits
-        at the box or a job declared it busy, and for a running model: the box answers 200 even
-        for an id it never had, so the catalogue is read first and decides what is not found."""
+        """Delete an installed model from a tiiny's storage. Refused for a running model and for
+        one a job declared busy there may need (all of them while it named none); any other goes
+        while the box serves the rest. It waits its turn on the box's slot, so no load of the
+        same model is under way meanwhile. The box answers 200 even for an id it never had, so
+        the catalogue is read first and decides what is not found."""
         box = read_boxes().get(name)
         if box is None:
             return _error(404, f"no box named {name!r} in boxes.json", "box_not_found")
@@ -1088,12 +1090,18 @@ class BoxLane:
                           "box_kind")  # fmt: skip
         if not box_key(name):
             return _error(503, f"{name} has no key yet; paste it in Setup", "box_key")
-        load = self.gate(name).load()
-        if load["running"] or load["queued"] or "busy_until" in load:
-            return _error(409, f"{name} is busy: {load['running']} running, {load['queued']} "
-                          "waiting" + (", and a job declared it busy" if "busy_until" in load
-                                       else "") + "; remove a model when it is quiet",
-                          "box_busy")  # fmt: skip
+        gate = self.gate(name)
+        if gate.busy_needs(model):
+            return _error(409, f"a job declared {name} busy and may need {model}; remove it "
+                          "once the job ends", "box_busy")  # fmt: skip
+        free = await self.slot(box, front=True)
+        try:
+            return await self._remove(box, model)
+        finally:
+            free()
+
+    async def _remove(self, box: Box, model: str) -> Response:
+        name = box.name
         try:
             catalogue = await self._get(box, "/api/v1/models/?including_downloading=false")
             catalogue.raise_for_status()
