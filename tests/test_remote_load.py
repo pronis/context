@@ -23,7 +23,7 @@ async def listed(config, remotes_file, row: dict) -> dict:
     app = create_app(config, httpx.AsyncClient(transport=net))
     async with talk(app) as client:
         answer = await within(client.get("/v1/models?shared=only", headers=OWNER))
-    (entry,) = answer.json()["data"]
+    (entry,) = [m for m in answer.json()["data"] if m["id"] != "shared/any"]  # the menu's pick
     assert entry["id"] == "shared/friend/model-a"
     return entry
 

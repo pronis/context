@@ -41,6 +41,9 @@ PREFIX = "shared/"
 #: The first model any remote lends right now, resolved per call (`RemoteLane.first`): a
 #: name a tier can carry without naming a friend (background/tiers.toml `any-shared`).
 ANY_SHARED = "any-shared"
+#: The menu's "any shared": one of the owner's own boxes or a friend's, picked per call
+#: (`lent_first`). Matched whole, so a remote named `any` still answers `shared/any/<model>`.
+ANY_LENT = PREFIX + "any"
 SHARED_PURPOSE = "shared"
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 # A remote is a node on a tailnet: a lowercase DNS name under .ts.net, nothing else.
@@ -124,6 +127,33 @@ def shared_target(model: str | None) -> tuple[str, str] | None:
         return None
     name, _, rest = model[len(PREFIX) :].partition("/")
     return (name, rest) if name else None
+
+
+def lent_first(listed: list[dict]) -> dict | None:
+    """Where `shared/any` goes, from the shared listing (`?shared=only`): an own box free now,
+    else a friend's model free now, else an own box, else a friend's (owner, 2026-11-26). An own
+    box is its `local`, whichever model it answers with. A box is busy while anyone waits on it
+    or a declared end is ahead, read over all its rows: one gate serves its every model. None
+    when nothing lends."""
+
+    def own(entry: dict) -> bool:
+        return bool(entry["hai_shared"].get("own"))
+
+    def busy(entry: dict) -> bool:
+        rows = [r for r in listed if own(r) and r["owned_by"] == entry["owned_by"]] \
+            if own(entry) else [entry]  # fmt: skip
+        return any((load := r.get("hai_load") or {}).get("waiting") or "busy_until" in load
+                   for r in rows)  # fmt: skip
+
+    lent = [e for e in listed if isinstance(e.get("hai_shared"), dict)
+            and e["hai_shared"].get("available")]  # fmt: skip
+    mine = [e for e in lent if own(e) and e["id"] == f"{PREFIX}{e['owned_by']}/local"]
+    friends = [e for e in lent if not own(e)]
+    for group in ([e for e in mine if not busy(e)], [e for e in friends if not busy(e)],
+                  mine, friends):  # fmt: skip
+        if group:
+            return group[0]
+    return None
 
 
 def _error(status: int, message: str, code: str) -> JSONResponse:
@@ -352,4 +382,4 @@ class RemoteLane:
         return ids, "" if ids else "shares no model right now", loads
 
 
-__all__ = ["PREFIX", "RemoteLane", "read_remotes", "shared_target"]
+__all__ = ["ANY_LENT", "PREFIX", "RemoteLane", "lent_first", "read_remotes", "shared_target"]

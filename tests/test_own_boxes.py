@@ -533,3 +533,16 @@ async def test_the_window_of_any_local_is_the_other_boxs_tiiny_model_when_it_ans
         found = (await within(c.get("/v1/window", params={"model": "any-local"},
                                     headers=OWNER))).json()  # fmt: skip
     assert found == {"model": "any-local", "window": 131072, "source": "own"}
+
+
+async def test_any_shared_answers_on_the_other_box_while_it_is_free(mine, their_model, tiiny):
+    listed = await menu(mine)
+    assert listed["shared/any"]["hai_shared"] == {
+        "remote": "hai", "available": True, "any": True, "label": "Ornith-1.0-35B"}
+    async with talk(mine) as c:
+        response = await within(c.post(CHAT, json=chat(model="shared/any", stream=False),
+                                       headers=OWNER))  # fmt: skip
+    assert response.status_code == 200
+    sent = [json.loads(r.content) for r in tiiny.seen if r.url.path == CHAT]
+    assert [s["model"] for s in sent] == ["Ornith-1.0-35B"]  # hai's `local`, on its Tiiny
+    assert their_model.chats == [] and mine.state.ledger.egress_entries() == []

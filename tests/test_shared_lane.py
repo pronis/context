@@ -515,7 +515,7 @@ async def test_a_live_remote_and_a_dead_one_show_in_one_list(owner, remotes_file
         answer = await within(client.get("/v1/models?shared=only", headers=OWNER))
 
     entries = {m["id"]: m for m in answer.json()["data"]}
-    assert list(entries) == ["shared/friend/model-a", "shared/eve"]
+    assert list(entries) == ["shared/friend/model-a", "shared/eve", "shared/any"]
     assert entries["shared/friend/model-a"] == {
         "id": "shared/friend/model-a",
         "object": "model",
@@ -589,7 +589,7 @@ async def test_the_friends_list_alone_never_asks_the_local_server(
         nothing = await client.get("/v1/models?shared=only")
 
     assert answer.status_code == 200 and nothing.status_code == 401
-    assert [m["id"] for m in answer.json()["data"]] == ["shared/friend/model-a"]
+    assert [m["id"] for m in answer.json()["data"]] == ["shared/friend/model-a", "shared/any"]
     assert local == []
 
 
@@ -704,3 +704,32 @@ async def test_the_window_of_a_lent_model_is_the_one_the_friends_door_lists(
         found = {m: (await within(c.get("/v1/window", params={"model": m}, headers=OWNER))).json()
                  for m in ("shared/friend/model-a", "any-shared")}
     assert found == {m: {"model": m, "window": 65536, "source": "shared"} for m in found}
+
+
+async def test_any_shared_from_the_menu_goes_to_a_friend_when_no_box_of_the_owners_lends(
+    owner, remotes_on, net, friend_model
+):
+    async with talk(owner) as client:
+        listed = (await within(client.get("/v1/models?shared=only", headers=OWNER))).json()
+    (pick,) = [m for m in listed["data"] if m["id"] == "shared/any"]
+    assert pick["hai_shared"] == {"remote": "friend", "available": True, "any": True,
+                                  "label": "model-a"}  # fmt: skip
+
+    response = await post(owner, asked(model="shared/any"))
+
+    assert response.status_code == 200
+    assert len(friend_model.chats) == 1 and net.local.chats == []
+
+
+async def test_any_shared_from_the_menu_with_nothing_lent_is_a_503_and_no_menu_row(
+    owner, config, net
+):
+    async with talk(owner) as client:
+        listed = (await within(client.get("/v1/models?shared=only", headers=OWNER))).json()
+    assert [m for m in listed["data"] if m["id"] == "shared/any"] == []
+
+    response = await post(owner, asked(model="shared/any"))
+
+    assert response.status_code == 503
+    assert response.json()["error"]["message"].startswith("no shared model is free right now")
+    assert net.local.chats == [] and owner.state.ledger.egress_entries() == []

@@ -88,7 +88,14 @@ from hai_context.modeltier import cleared
 from hai_context.own import FALL_THROUGH, OwnLane, Tailnet, any_local, card_name
 from hai_context.policy import HISTORY, RETRIEVED
 from hai_context.refine import CloudRefiner, Refiner
-from hai_context.remotes import ANY_SHARED, RemoteLane, read_remotes, shared_target
+from hai_context.remotes import (
+    ANY_LENT,
+    ANY_SHARED,
+    RemoteLane,
+    lent_first,
+    read_remotes,
+    shared_target,
+)
 from hai_context.retry import CONTEXT_LENGTH_STATUSES, compact_body, is_context_length_error
 from hai_context.reviews import Reviews
 from hai_context.scroll import ScrollStore, Turn, message_text, session_key
@@ -1477,7 +1484,8 @@ def create_app(
                                    f" {then}", "model_not_cleared")
 
             # The table governs local models; a pass-through cloud model is the ladder's way up.
-            if model not in (ANY_LOCAL, ANY_SHARED) and not cloud_config.passes_through(model) \
+            if model not in (ANY_LOCAL, ANY_SHARED, ANY_LENT) \
+                    and not cloud_config.passes_through(model) \
                     and (refused := not_cleared(model, True)):
                 return refused
 
@@ -1495,6 +1503,14 @@ def create_app(
                 if (lent := await remote_lane.first()) is None:
                     return _error(503, "no remote lends a model right now", "model_not_found")
                 model = lent
+                if refused := not_cleared(model, True):
+                    return refused
+            # The menu's "any shared": one of the owner's boxes or a friend's, free first.
+            if model == ANY_LENT and isinstance(payload, dict):
+                if (found := lent_first(await lent_listing())) is None:
+                    return _error(503, "no shared model is free right now: none of your boxes"
+                                       " and none of your friends lends one", "model_not_found")
+                model = found["id"]
                 if refused := not_cleared(model, True):
                     return refused
             # A model a friend lends: `shared/<name>/<model>` goes to that remote's guest door
@@ -1902,6 +1918,8 @@ def create_app(
         if (size := box_window(model)) is not None:
             return JSONResponse({"model": model, "window": size, "source": "box"})
         lent = await remote_lane.first() if model == ANY_SHARED else model
+        if model == ANY_LENT:
+            lent = (found := lent_first(await lent_listing())) and found["id"]
         if (target := shared_target(lent)) is not None:
             if remote_lane.window(*target) is None:
                 await remote_lane.models()  # nothing listed yet: ask the friend's door once
@@ -1909,6 +1927,15 @@ def create_app(
                 return JSONResponse({"model": model, "window": size, "source": "shared"})
         size, source = window_probe.known()
         return JSONResponse({"model": model, "window": size, "source": source})
+
+    async def lent_listing() -> list[dict]:
+        """What the owner's own boxes and the friends' lend now, one entry per model."""
+        listed = await own_lane.models()
+        # An own box shadows a remotes.json entry of the same name: its chats go the own way.
+        mine = {m["owned_by"] for m in listed}
+        listed += [m for m in (await remote_lane.models() if read_remotes() else [])
+                   if m["owned_by"] not in mine]  # fmt: skip
+        return listed
 
     async def models_route(request: Request) -> Response:
         """`?shared=only` is what each configured remote lends, never asking llama-server,
@@ -1938,11 +1965,12 @@ def create_app(
         if shared in ("boxes", "installed"):
             boxed = await box_lane.models(every=shared == "installed") if read_boxes() else []
             return JSONResponse({"object": "list", "data": boxed})
-        listed = await own_lane.models()
-        # An own box shadows a remotes.json entry of the same name: its chats go the own way.
-        mine = {m["owned_by"] for m in listed}
-        listed += [m for m in (await remote_lane.models() if read_remotes() else [])
-                   if m["owned_by"] not in mine]  # fmt: skip
+        listed = await lent_listing()
+        if (found := lent_first(listed)) is not None:
+            shown = found["hai_shared"].get("label") or shared_target(found["id"])[1]
+            listed.append({"id": ANY_LENT, "object": "model", "owned_by": found["owned_by"],
+                           "hai_shared": {"remote": found["owned_by"], "available": True,
+                                          "any": True, "label": shown}})  # fmt: skip
         listed += await box_lane.models() if read_boxes() else []
         return JSONResponse({"object": "list", "data": listed})
 
