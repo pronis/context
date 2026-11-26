@@ -55,6 +55,7 @@ class Tiiny(httpx.AsyncBaseTransport):
         self.starts_after = 0  # chats refused with 502 after a launch before the model runs
         self.seen: list[httpx.Request] = []
         self.go = asyncio.Event()  # a chat whose last message says `slow` waits for it
+        self.script: list[dict | str] | None = None  # a streamed chat answers these SSE frames
 
     def run(self, model: str) -> None:
         self.running.append({"model_id": model, "type": "main", "port": 9003})
@@ -111,6 +112,11 @@ class Tiiny(httpx.AsyncBaseTransport):
             said = f"a photo of {images[0]}" if images else "hi"
             return httpx.Response(200, json={"choices": [{"message": {"content": said}}],
                                              "usage": {"prompt_tokens": 5, "completion_tokens": 1}})
+
+        if self.script is not None:
+            frames = [f if isinstance(f, str) else "data: " + json.dumps(f) for f in self.script]
+            return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                  content="".join(f + "\n\n" for f in frames).encode())  # fmt: skip
 
         async def body():
             yield b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n'
@@ -1108,3 +1114,86 @@ async def test_a_picker_on_an_idle_box_gets_its_speech_models_back_and_no_chat_m
         tiiny.running = [r for r in tiiny.running if r["model_id"] != "Qwen-Image"]  # evicted
         await owner.state.boxes.restore(read_boxes()["tiiny"])
     assert [r["model_id"] for r in tiiny.running] == ["Qwen-Image"]
+
+
+# -- a whole reply from a Tiiny is fetched as a stream -----------------------------------
+# The box cuts a non-streamed reply at 600 s (measured 2026-11-26) and never a streamed one.
+
+
+def delta(piece: dict, finish: str | None = None, **top) -> dict:
+    return {"id": "c1", "created": 7, "model": QWEN,
+            "choices": [{"index": 0, "delta": piece, "finish_reason": finish}], **top}  # fmt: skip
+
+
+def sent_chat(tiiny: Tiiny) -> dict:
+    (sent,) = [r for r in tiiny.seen if r.url.path == CHAT]
+    return json.loads(sent.content)
+
+
+async def test_a_whole_reply_is_streamed_from_the_box_and_assembled(owner, tiiny, box_on):
+    tiiny.run(QWEN)
+    usage = {"prompt_tokens": 5, "completion_tokens": 4, "total_tokens": 9}
+    tiiny.script = [
+        delta({"role": "assistant", "content": ""}),
+        delta({"reasoning_content": "hm "}),
+        delta({"content": "Hel"}),
+        delta({"content": "lo"}),
+        delta({}, "stop", usage=usage, timings={"predicted_per_second": 22.0}),
+        "data: [DONE]",
+    ]
+    async with talk(owner) as c:
+        response = await within(c.post(CHAT, json=box_chat(stream=False), headers=OWNER))
+    assert sent_chat(tiiny)["stream"] is True
+    assert sent_chat(tiiny)["stream_options"] == {"include_usage": True}
+    assert response.status_code == 200
+    answer = response.json()
+    assert answer["object"] == "chat.completion"
+    (choice,) = answer["choices"]
+    assert choice["message"]["content"] == "Hello"
+    assert choice["message"]["reasoning_content"] == "hm "
+    assert choice["finish_reason"] == "stop" and answer["usage"] == usage
+    (row,) = [r for r in owner.state.store.exchanges() if r["upstream"].endswith(f"#{QWEN}")]
+    assert row["status"] == 200 and json.loads(row["response_body"]) == answer
+    assert json.loads(row["request_body"])["stream"] is True  # what the box was sent
+
+
+async def test_a_whole_reply_joins_tool_call_pieces_by_index(owner, tiiny, box_on):
+    tiiny.run(QWEN)
+    call = {"index": 0, "id": "call_1", "type": "function"}
+    tiiny.script = [
+        delta({"tool_calls": [{**call, "function": {"name": "get_", "arguments": ""}}]}),
+        delta({"tool_calls": [{"index": 0, "function": {"name": "time", "arguments": '{"tz":'}}]}),
+        delta({"tool_calls": [{"index": 0, "function": {"arguments": '"UTC"}'}}]}, "tool_calls"),
+        "data: [DONE]",
+    ]
+    async with talk(owner) as c:
+        response = await within(c.post(CHAT, json=box_chat(stream=False), headers=OWNER))
+    choice = response.json()["choices"][0]
+    assert choice["finish_reason"] == "tool_calls"
+    (made,) = choice["message"]["tool_calls"]
+    assert made["id"] == "call_1"
+    assert made["function"] == {"name": "get_time", "arguments": '{"tz":"UTC"}'}
+
+
+async def test_an_error_inside_the_box_stream_is_a_502_and_stored_as_an_error(
+    owner, tiiny, box_on
+):
+    tiiny.run(QWEN)
+    tiiny.script = [delta({"content": "par"}), 'data: {"error":{"message":"out of memory"}}']
+    async with talk(owner) as c:
+        response = await within(c.post(CHAT, json=box_chat(stream=False), headers=OWNER))
+        again = await within(c.post(CHAT, json=box_chat(stream=False), headers=OWNER))
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "box_stream_error"
+    assert again.status_code == 502  # the box's slot was handed back, not held
+    rows = [r for r in owner.state.store.exchanges() if r["upstream"].endswith(f"#{QWEN}")]
+    assert len(rows) == 2 and all("out of memory" in r["error"] for r in rows)
+
+
+async def test_a_streamed_caller_still_gets_the_box_stream_untouched(owner, tiiny, box_on):
+    tiiny.run(QWEN)
+    async with talk(owner) as c:
+        response = await within(c.post(CHAT, json=box_chat(), headers=OWNER))
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert response.content.endswith(b"data: [DONE]\n\n")
+    assert "stream_options" not in sent_chat(tiiny)

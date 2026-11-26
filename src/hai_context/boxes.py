@@ -46,6 +46,7 @@ from starlette.responses import JSONResponse, Response
 
 from hai_context.guests import Gate, ReleasingStream, named, named_frames
 from hai_context.remotes import tailnet_url
+from hai_context.thinking import StreamFailed, gather
 
 logger = logging.getLogger(__name__)
 DEFAULT_BOXES_FILE = "~/.config/hai/boxes.json"
@@ -583,6 +584,13 @@ class BoxLane:
         except BaseException:
             release_owner()
             raise
+        # A Tiiny cuts a non-streamed reply at 600 s (measured 2026-11-26) but not a streamed
+        # one: a caller who wants a whole reply gets it fetched as a stream and assembled.
+        whole = box.kind == "tiiny" and not payload.get("stream")
+        if whole:
+            options = payload.get("stream_options")
+            payload = {**payload, "stream": True, "stream_options": {
+                "include_usage": True, **(options if isinstance(options, dict) else {})}}
         wire = self.wire({**payload, "model": model}) if box.kind == "tiiny" \
             else json.dumps({**payload, "model": model}).encode()  # fmt: skip
         exchange_id = self._store.begin(
@@ -614,6 +622,26 @@ class BoxLane:
                     return await self.refusal(box, response, raw)
                 return Response(named(raw, shown) if shown else raw, status_code=200,
                                 media_type=content_type)  # fmt: skip
+            if whole:
+                try:
+                    raw = await gather(response.aiter_lines(), lambda piece: None)
+                except (StreamFailed, ValueError) as exc:
+                    self._store.finish(exchange_id, status=502,
+                                       error=f"{type(exc).__name__}: {exc}")  # fmt: skip
+                    return _error(502, f"{name} sent an error mid-reply", "box_stream_error")
+                except httpx.HTTPError as exc:
+                    self._store.finish(exchange_id, status=None,
+                                       error=f"{type(exc).__name__}: {exc}")  # fmt: skip
+                    return _error(502, f"{name} failed mid-reply: {exc}", "box_unreachable")
+                except asyncio.CancelledError:
+                    self._store.finish(exchange_id, status=499, error="caller left mid-reply")
+                    raise
+                finally:
+                    await response.aclose()
+                self._store.finish(exchange_id, status=200, body=raw,
+                                   headers={"content-type": "application/json"})  # fmt: skip
+                return Response(named(raw, shown) if shown else raw, status_code=200,
+                                media_type="application/json")  # fmt: skip
             chunks: list[bytes] = []
             state = {"error": None, "settled": False}
 
