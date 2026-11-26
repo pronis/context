@@ -100,7 +100,7 @@ class Pace:
 
     async def take(
         self, pause_s: float = 0.0, rest_ratio: float = 0.0, front: bool = False
-    ) -> Callable[[], None]:
+    ) -> Callable[..., None]:
         """Wait for the box, then hold it; the returned release is idempotent and starts the
         rest. Settings come from the caller per request, so an edit applies to the next one.
         `front` goes ahead of those already waiting: a guest the gate let in, whose turn the
@@ -123,11 +123,15 @@ class Pace:
             raise
         released = False
 
-        def release() -> None:
+        def release(worked: bool = True) -> None:
             nonlocal released
             if not released:
                 released = True
-                self._release(started, pause_s, rest_ratio)
+                if worked:
+                    self._release(started, pause_s, rest_ratio)
+                else:  # nothing was sent: the rest it waited out still stands
+                    self._busy = False
+                    self._next()
 
         return release
 

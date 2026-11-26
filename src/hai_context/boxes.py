@@ -472,7 +472,7 @@ class BoxLane:
         """The box's own gate, shared with the guest door."""
         return self._gates.setdefault(name, Gate())
 
-    async def slot(self, box: Box, front: bool = False) -> Callable[[], None]:
+    async def slot(self, box: Box, front: bool = False) -> Callable[..., None]:
         """Wait for the box to be free and rested, then hold it (`Pace`): every request that
         makes the box work takes this, whoever sent it; status reads do not. A guest the gate
         admitted takes it `front`, so the gate's order holds on the box too."""
@@ -634,6 +634,11 @@ class BoxLane:
             return _error(503, f"{name}: the owner needs the box now; retry in a minute",
                           "owner_first", {"Retry-After": "60"})  # fmt: skip
 
+        if cut is not None and cut.is_set():
+            # The owner asked while this waited for the box: it gives way before it is sent.
+            free(worked=False)
+            release_owner()
+            return owner_first()
         try:
             try:
                 response = await _unless_cut(

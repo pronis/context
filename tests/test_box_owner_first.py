@@ -194,3 +194,30 @@ async def test_with_owner_first_off_a_running_background_call_is_not_cut(
         assert (await within(bg)).status_code == 200
         assert (await within(mine)).status_code == 200
     assert tiiny.chats() == ["slow", "owner"]
+
+
+async def test_a_background_request_still_waiting_for_the_box_gives_way_without_touching_it(
+    owner, tiiny, box_on
+):
+    """2026-11-26: a bench request held its mark while it waited out the box's rest; the owner
+    asked meanwhile, and the bench request reached the box first only to be cut there, and its
+    empty turn cost the owner a full pause. It gives way before it is sent, and owes no rest."""
+    box_on(pause_s=0.5)
+    tiiny.run(QWEN)
+    gate = owner.state.boxes.gate("tiiny")
+    held = await gate.pace.take()  # the box is busy, or resting, when both arrive
+    async with talk(owner) as c:
+        bg = asyncio.ensure_future(
+            c.post(CHAT, json=box_chat("bench", stream=False), headers=BACKGROUND))
+        await asyncio.sleep(0.1)
+        mine = asyncio.ensure_future(
+            c.post(CHAT, json=box_chat("owner", stream=False), headers=OWNER))
+        await asyncio.sleep(0.1)
+        held()  # Pace.take's own release: no pause, so only the bench request's could delay
+        cut = await within(bg)
+        freed = asyncio.get_running_loop().time()
+        assert (await within(mine)).status_code == 200
+        waited = asyncio.get_running_loop().time() - freed
+    assert cut.status_code == 503 and cut.json()["error"]["code"] == "owner_first"
+    assert tiiny.chats() == ["owner"], "the bench request never reached the box"
+    assert waited < 0.4, f"the owner waited {waited:.2f} s for a rest the box did not need"
