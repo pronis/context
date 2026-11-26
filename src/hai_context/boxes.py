@@ -124,6 +124,10 @@ class Box:
     # times as long as the box worked. hai-surface writes both into a box it finds.
     pause_s: float = 0.0
     rest_ratio: float = 0.0
+    # A person (the owner, a guest) waits only `person_rest_ratio` of that rest, at most
+    # `person_rest_max_s`; the rest of it comes after their request. By default they wait it all.
+    person_rest_ratio: float = 1.0
+    person_rest_max_s: float = float("inf")
     # "tiiny": the Tiiny's USB link and its own routes. "openai": a computer on the tailnet
     # running only an OpenAI-compatible server, spoken to with `/v1/models` and chat alone.
     kind: str = "tiiny"
@@ -132,11 +136,14 @@ class Box:
 KINDS = ("tiiny", "openai")
 MAX_PAUSE_S = 600.0
 MAX_REST_RATIO = 10.0
+MAX_PERSON_REST_S = 86400.0
 
 
-def _rest(entry: dict, key: str, most: float) -> float | None:
+def _rest(entry: dict, key: str, most: float, absent: float = 0.0) -> float | None:
     """A rest setting as a number in range; None when it is wrong, which removes the box."""
-    value = entry.get(key, 0.0)
+    if key not in entry:
+        return absent
+    value = entry[key]
     if isinstance(value, bool) or not isinstance(value, int | float) or not 0 <= value <= most:
         return None
     return float(value)
@@ -284,8 +291,12 @@ def read_boxes(path: Path | None = None) -> dict[str, Box]:
         host = entry["host"] if isinstance(entry.get("host"), str) else ""
         pause = _rest(entry, "pause_s", MAX_PAUSE_S)
         ratio = _rest(entry, "rest_ratio", MAX_REST_RATIO)
-        if url and (not host or _HOST.match(host)) and pause is not None and ratio is not None:
-            found[name] = Box(name, url, host, pause, ratio, kind)
+        share = _rest(entry, "person_rest_ratio", 1.0, 1.0)
+        most = _rest(entry, "person_rest_max_s", MAX_PERSON_REST_S, float("inf"))
+        if url and (not host or _HOST.match(host)) and None not in (pause, ratio, share, most):
+            found[name] = Box(name, url, host, pause, ratio,  # type: ignore[arg-type]
+                              person_rest_ratio=share, person_rest_max_s=most,  # type: ignore[arg-type]
+                              kind=kind)
     return found
 
 
@@ -513,11 +524,13 @@ class BoxLane:
                              on_rest=functools.partial(write_rest, name))  # fmt: skip
         return gate
 
-    async def slot(self, box: Box, front: bool = False) -> Callable[..., None]:
+    async def slot(self, box: Box, front: bool = False, person: bool = False
+                   ) -> Callable[..., None]:  # fmt: skip
         """Wait for the box to be free and rested, then hold it (`Pace`): every request that
         makes the box work takes this, whoever sent it; status reads do not. A guest the gate
         admitted takes it `front`, so the gate's order holds on the box too."""
-        return await self.gate(box.name).pace.take(box.pause_s, box.rest_ratio, front)
+        person_rest = (box.person_rest_ratio, box.person_rest_max_s) if person else None
+        return await self.gate(box.name).pace.take(box.pause_s, box.rest_ratio, front, person_rest)
 
     @staticmethod
     def headers(box: Box) -> dict[str, str]:
@@ -625,12 +638,13 @@ class BoxLane:
         gate = self.gate(name)
         self._owner_at[name] = time.monotonic()
         cut = None
-        if background or who in BACKGROUND_PRINCIPALS:  # benches send no header (D.166)
+        person = not (background or who in BACKGROUND_PRINCIPALS)  # benches send no header
+        if not person:
             mark, cut = await gate.background_start()
         else:
             mark = gate.owner_start()
         try:
-            free = await self.slot(box)
+            free = await self.slot(box, person=person)
         except BaseException:
             mark()
             raise
@@ -1148,7 +1162,7 @@ class BoxLane:
                           "cannot load another model", "box_kind")  # fmt: skip
         if not box_key(name):
             return _error(503, f"{name} has no key yet; paste it in Setup", "box_key")
-        free = await self.slot(box) if paced else None
+        free = await self.slot(box, person=True) if paced else None
         try:
             return await self._load(box, model, sleep)
         finally:
@@ -1218,7 +1232,7 @@ class BoxLane:
         if gate.busy_needs(model):
             return _error(409, f"a job declared {name} busy and may need {model}; remove it "
                           "once the job ends", "box_busy")  # fmt: skip
-        free = await self.slot(box, front=True)
+        free = await self.slot(box, front=True, person=True)
         try:
             return await self._remove(box, model)
         finally:
@@ -1426,7 +1440,7 @@ class BoxLane:
                           "transcript or image", "box_kind")  # fmt: skip
         if not box_key(name):
             return _error(503, f"{name} has no key yet; paste it in Setup", "box_key")
-        free = await self.slot(box, front)
+        free = await self.slot(box, front, person=True)
         try:
             return await self._voice_once(box, model, send)
         finally:

@@ -221,3 +221,21 @@ async def test_a_background_request_still_waiting_for_the_box_gives_way_without_
     assert cut.status_code == 503 and cut.json()["error"]["code"] == "owner_first"
     assert tiiny.chats() == ["owner"], "the bench request never reached the box"
     assert waited < 0.4, f"the owner waited {waited:.2f} s for a rest the box did not need"
+
+
+async def test_after_a_long_background_call_the_owner_waits_only_his_share_of_the_rest(
+    owner, tiiny, box_on
+):
+    box_on(rest_ratio=1.0, person_rest_ratio=0.1, person_rest_max_s=10)
+    tiiny.run(QWEN)
+    async with talk(owner) as c:
+        bg = asyncio.ensure_future(
+            c.post(CHAT, json=box_chat("slow", stream=False), headers=BACKGROUND))
+        await asyncio.sleep(0.5)  # the box works 0.5 s, so it owes 0.5 s of rest
+        tiiny.go.set()
+        assert (await within(bg)).status_code == 200
+        began = asyncio.get_running_loop().time()
+        assert (await within(c.post(CHAT, json=box_chat("owner", stream=False),
+                                    headers=OWNER))).status_code == 200  # fmt: skip
+        waited = asyncio.get_running_loop().time() - began
+    assert waited < 0.3, f"the owner waited {waited:.2f} s of a 0.5 s rest; his share is 0.05 s"

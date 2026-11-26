@@ -265,3 +265,68 @@ async def test_a_box_lane_rest_is_read_back_by_the_next_lane(owner, tiiny, box_o
     fresh = BoxLane.__new__(BoxLane)  # only its gates: what a restarted lane sees first
     fresh._gates = {}
     assert fresh.gate("tiiny").pace.snapshot()["rest_s"] > 55
+
+
+# -- A person waits only part of the rest -----------------------------------------
+
+
+async def _worked(pace: Pace, seconds: float) -> None:
+    release = await pace.take(pause_s=0.0, rest_ratio=1.0)
+    await asyncio.sleep(seconds)
+    release()
+
+
+async def test_a_person_waits_part_of_the_rest_and_the_rest_comes_after_them():
+    """2026-11-26: the owner's request waited out the full 26.5-minute rest of the bench call
+    it had cut. He chose a shorter, proportional wait, with the remainder after his request."""
+    pace = Pace()
+    await _worked(pace, 0.4)  # owes 0.4 s
+    began = time.monotonic()
+    (await within(pace.take(rest_ratio=1.0, person=(0.25, 10.0))))()  # waits 0.1, skips 0.3
+    waited = time.monotonic() - began
+    assert 0.08 <= waited < 0.25, waited
+    began = time.monotonic()
+    (await within(pace.take()))()  # a background request owes what the person skipped
+    assert time.monotonic() - began >= 0.27
+
+
+async def test_a_persons_wait_is_capped():
+    pace = Pace()
+    await _worked(pace, 0.5)
+    began = time.monotonic()
+    (await within(pace.take(person=(1.0, 0.1))))()
+    assert time.monotonic() - began < 0.3
+
+
+async def test_a_person_goes_ahead_of_a_background_request_still_resting():
+    pace = Pace()
+    await _worked(pace, 0.4)
+    served: list[str] = []
+
+    async def one(name: str, person: tuple[float, float] | None) -> None:
+        (await pace.take(person=person))()
+        served.append(name)
+
+    background = asyncio.ensure_future(one("background", None))
+    await asyncio.sleep(0.01)
+    owner = asyncio.ensure_future(one("owner", (0.1, 10.0)))
+    await within(asyncio.gather(background, owner))
+    assert served == ["owner", "background"]
+
+
+def test_the_person_rest_settings_default_to_the_whole_rest_and_are_checked(boxes_file):
+    from hai_context.boxes import read_boxes
+
+    def write(**extra) -> None:
+        boxes_file.write_text(json.dumps({"boxes": {"tiiny": {"url": BOX_URL, **extra}}}))
+
+    write()
+    box = read_boxes()["tiiny"]
+    assert (box.person_rest_ratio, box.person_rest_max_s) == (1.0, float("inf"))
+    write(person_rest_ratio=0.2, person_rest_max_s=120)
+    box = read_boxes()["tiiny"]
+    assert (box.person_rest_ratio, box.person_rest_max_s) == (0.2, 120.0)
+    for wrong in ({"person_rest_ratio": 1.5}, {"person_rest_max_s": -1},
+                  {"person_rest_ratio": "0.2"}, {"person_rest_max_s": True}):
+        write(**wrong)
+        assert "tiiny" not in read_boxes(), wrong

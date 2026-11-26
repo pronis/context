@@ -70,6 +70,10 @@ class Pace:
     longer: at 1.0 the box rests as long as it worked, so it is busy at most half the time.
     Owner, background, guest and voice requests all take it, so no caller's load adds to
     another's. Release never awaits, as the gate's do.
+
+    A person waiting (the owner or a guest, `person`) waits only part of the rest: `ratio`
+    of it, at most `most` seconds, never less than the pause; they go ahead of background
+    requests still resting, and what they skipped is added to the rest after their request.
     """
 
     def __init__(self, clock: Callable[[], float] = time.monotonic, rest_until: float = 0.0,
@@ -79,41 +83,62 @@ class Pace:
         self._clock = clock
         self._busy = False
         self._free_at = clock() + max(0.0, rest_until - time.time())
+        self._rest_from = clock()  # when the rest under way began
+        self._pause = 0.0  # the shortest rest the last release asked for
+        self._carried = 0.0  # rest a person skipped, owed after their request
         self._on_rest = on_rest
-        self._waiting: deque[asyncio.Future[float]] = deque()
+        self._waiting: deque[tuple[asyncio.Future[float], tuple[float, float] | None]] = deque()
         self._timer: asyncio.TimerHandle | None = None
+
+    def _person_at(self, ratio: float, most: float) -> float:
+        owed = self._free_at - self._rest_from
+        return min(self._free_at, self._rest_from + max(self._pause, min(owed * ratio, most)))
 
     def _next(self) -> None:
         if self._busy:
             return
-        while self._waiting and self._waiting[0].done():  # left while waiting
-            self._waiting.popleft()
+        self._waiting = deque(w for w in self._waiting if not w[0].done())  # left while waiting
         if not self._waiting:
             return
-        rest = self._free_at - self._clock()
-        if rest > 0:
-            if self._timer is None:
-                self._timer = asyncio.get_running_loop().call_later(rest, self._wake)
+        now = self._clock()
+        pick, wake = None, self._free_at
+        if now >= self._free_at:
+            pick = self._waiting[0]
+        else:
+            person = next((w for w in self._waiting if w[1] is not None), None)
+            if person is not None:
+                at = self._person_at(*person[1])  # type: ignore[misc]
+                if now >= at:
+                    pick = person
+                wake = min(wake, at)
+        if pick is None:
+            if self._timer is not None:
+                self._timer.cancel()
+            self._timer = asyncio.get_running_loop().call_later(wake - now, self._wake)
             return
+        self._waiting.remove(pick)
         self._busy = True
-        self._waiting.popleft().set_result(self._clock())
+        self._carried = max(0.0, self._free_at - now)
+        pick[0].set_result(now)
 
     def _wake(self) -> None:
         self._timer = None
         self._next()
 
     async def take(
-        self, pause_s: float = 0.0, rest_ratio: float = 0.0, front: bool = False
+        self, pause_s: float = 0.0, rest_ratio: float = 0.0, front: bool = False,
+        person: tuple[float, float] | None = None,
     ) -> Callable[..., None]:
         """Wait for the box, then hold it; the returned release is idempotent and starts the
         rest. Settings come from the caller per request, so an edit applies to the next one.
         `front` goes ahead of those already waiting: a guest the gate let in, whose turn the
-        owner requests queued here would otherwise take back."""
+        owner requests queued here would otherwise take back. `person` is (ratio, most): see
+        the class."""
         waiter: asyncio.Future[float] = asyncio.get_running_loop().create_future()
         if front:
-            self._waiting.appendleft(waiter)
+            self._waiting.appendleft((waiter, person))
         else:
-            self._waiting.append(waiter)
+            self._waiting.append((waiter, person))
         self._next()
         try:
             started = await waiter
@@ -135,20 +160,22 @@ class Pace:
                     self._release(started, pause_s, rest_ratio)
                 else:  # nothing was sent: the rest it waited out still stands
                     self._busy = False
+                    self._carried = 0.0
                     self._next()
 
         return release
 
     def _release(self, started: float, pause_s: float, rest_ratio: float) -> None:
         now = self._clock()
-        self._free_at = now + max(pause_s, (now - started) * rest_ratio)
+        self._free_at = now + max(pause_s, (now - started) * rest_ratio) + self._carried
+        self._rest_from, self._pause, self._carried = now, pause_s, 0.0
         self._busy = False
         if self._on_rest is not None:
             self._on_rest(time.time() + self._free_at - now)
         self._next()
 
     def snapshot(self) -> dict:
-        return {"busy": self._busy, "waiting": sum(not w.done() for w in self._waiting),
+        return {"busy": self._busy, "waiting": sum(not w.done() for w, _ in self._waiting),
                 "rest_s": max(0.0, round(self._free_at - self._clock(), 1))}  # fmt: skip
 
 

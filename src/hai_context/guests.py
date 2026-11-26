@@ -1346,7 +1346,7 @@ def create_guest_app(
             login's mark; any other response leaves the hold and the mark to the caller."""
             if on_box is None or boxes is None:
                 return await answer_held(cancel, lambda: None)
-            free = await boxes.slot(on_box[0], front=True)
+            free = await boxes.slot(on_box[0], front=True, person=True)
             reply: Response | None = None
             try:
                 reply = await answer_held(cancel, free)
