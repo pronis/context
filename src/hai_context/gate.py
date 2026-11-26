@@ -11,9 +11,10 @@ A background request (`x-hai-priority: background`, sent by the owner's schedule
 held here before it is sent, one at a time, behind whom `sharing.json` `background_yield`
 says: `everyone` (no owner request in flight, no guest running or waiting), `owner` (no owner
 request in flight; guests wait behind it as behind one), or `nobody` (an owner request). A
-running one is cut when an owner request arrives (D.166): `background_start` hands back an
-event that `owner_start` sets, and the box lane closes the upstream call on it and answers
-503 `owner_first`. Under `nobody` a background request is an owner request and is never cut.
+running one is cut when an owner request arrives, only while `sharing.json` `owner_first` is
+true (D.166; off unless the owner turns it on): `background_start` hands back an event that
+`owner_start` sets, and the box lane closes the upstream call on it and answers 503
+`owner_first`. Under `nobody` a background request is an owner request and is never cut.
 A box request from the `evals` or `scheduler` principal is background without the header,
 since a bench sent none and held the box for hours (2026-11-26).
 
@@ -275,7 +276,8 @@ class Gate:
         """Wait for a background request's turn, then mark it in flight: the release, which is
         idempotent, and an event an owner request sets while it runs, for the caller to cut
         the call on. Under `nobody` it is an owner request and the event is never set."""
-        level = _guests().read_sharing().background_yield
+        sharing = _guests().read_sharing()
+        level = sharing.background_yield
         if level == YIELD_NOBODY:
             await self.clear()
             return self.owner_start(), asyncio.Event()
@@ -288,7 +290,8 @@ class Gate:
                 and self._running is None and not self._queue
             )  # fmt: skip
         self._background = True
-        cut = self._background_cut = asyncio.Event()
+        cut = asyncio.Event()
+        self._background_cut = cut if sharing.owner_first else None
         release_owner = self.owner_start(counted=False) if level == YIELD_OWNER else None
         released = False
 

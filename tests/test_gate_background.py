@@ -136,7 +136,17 @@ async def test_a_background_request_that_leaves_while_waiting_holds_nothing(shar
     release()
 
 
+async def test_by_default_an_owner_request_cuts_nothing(sharing):
+    gate = Gate(poll_s=60)
+    release, cut = await gate.background_start()
+    release_owner = gate.owner_start()
+    assert not cut.is_set(), "owner_first is off unless sharing.json turns it on"
+    release_owner()
+    release()
+
+
 async def test_an_owner_request_cuts_the_background_request_in_flight(sharing):
+    sharing(owner_first=True)
     gate = Gate(poll_s=60)
     release, cut = await gate.background_start()
     assert not cut.is_set()
@@ -147,7 +157,7 @@ async def test_an_owner_request_cuts_the_background_request_in_flight(sharing):
 
 
 async def test_the_background_mark_itself_does_not_cut_under_owner_yield(sharing):
-    sharing(background_yield="owner")
+    sharing(background_yield="owner", owner_first=True)
     gate = Gate(poll_s=60)
     release, cut = await gate.background_start()
     assert not cut.is_set(), "its own uncounted owner mark is not an owner request"
@@ -159,7 +169,7 @@ async def test_the_background_mark_itself_does_not_cut_under_owner_yield(sharing
 
 
 async def test_under_nobody_a_background_request_is_never_cut(sharing):
-    sharing(background_yield="nobody")
+    sharing(background_yield="nobody", owner_first=True)
     gate = Gate(poll_s=60)
     release, cut = await gate.background_start()
     gate.owner_start()
@@ -168,6 +178,7 @@ async def test_under_nobody_a_background_request_is_never_cut(sharing):
 
 
 async def test_an_owner_request_after_the_release_cuts_nothing(sharing):
+    sharing(owner_first=True)
     gate = Gate(poll_s=60)
     release, cut = await gate.background_start()
     release()

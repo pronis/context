@@ -209,6 +209,8 @@ class Sharing:
     queue_wait_s: int = DEFAULT_QUEUE_WAIT_S
     # Behind whom the owner's background jobs wait for the model (`gate.py`).
     background_yield: str = YIELD_EVERYONE
+    # An owner request cuts a running background one on a box (D.166); off unless he asks.
+    owner_first: bool = False
 
 
 def gpu_users(proc: str | Path = "/proc", ignore: tuple[str, ...] = ()) -> list[str]:
@@ -323,6 +325,7 @@ def read_sharing(path: Path | None = None) -> Sharing:
         queue_wait_s=_positive(raw.get("queue_wait_s")) or DEFAULT_QUEUE_WAIT_S,
         background_yield=raw["background_yield"]
         if raw.get("background_yield") in (YIELD_OWNER, YIELD_NOBODY) else YIELD_EVERYONE,
+        owner_first=raw.get("owner_first") is True,
     )
 
 

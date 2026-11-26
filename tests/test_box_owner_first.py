@@ -66,6 +66,14 @@ def tiiny() -> SlowTiiny:
     return SlowTiiny()
 
 
+@pytest.fixture(autouse=True)
+def owner_first_on(sharing_file):
+    """The cut is the owner's choice (`sharing.json` `owner_first`, off by default); these
+    tests are about what it does once on."""
+    sharing_file.write_text(json.dumps({"owner_first": True}))
+    return sharing_file
+
+
 @pytest.fixture
 def owner(config, llama, tiiny, backend_key_file):
     backend_key_file.parent.mkdir(parents=True, exist_ok=True)
@@ -167,3 +175,22 @@ async def test_only_the_evals_and_scheduler_principals_are_background(
         assert (await within(first)).status_code == 200
     assert held["background"] is background
     assert (held["owner_requests"] > 0) is not background
+
+
+async def test_with_owner_first_off_a_running_background_call_is_not_cut(
+    owner, tiiny, box_on, owner_first_on
+):
+    owner_first_on.write_text(json.dumps({"owner_first": False}))
+    tiiny.run(QWEN)
+    async with talk(owner) as c:
+        bg = asyncio.ensure_future(
+            c.post(CHAT, json=box_chat("slow", stream=False), headers=BACKGROUND))
+        await asyncio.sleep(0.1)
+        mine = asyncio.ensure_future(
+            c.post(CHAT, json=box_chat("owner", stream=False), headers=OWNER))
+        await asyncio.sleep(0.2)
+        assert not bg.done() and not mine.done(), "the owner waits behind the running call"
+        tiiny.go.set()
+        assert (await within(bg)).status_code == 200
+        assert (await within(mine)).status_code == 200
+    assert tiiny.chats() == ["slow", "owner"]
