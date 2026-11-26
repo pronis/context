@@ -1298,7 +1298,9 @@ def create_app(
         ):
             model = request_model(await request.body())
             if (target := box_target(model)) is not None:
-                release = box_lane.gate(target[0]).owner_start(counted=False)
+                # A bench's request waits its own turn in the lane too (`BACKGROUND_PRINCIPALS`).
+                if not is_background(request.headers, principal(request.headers, config.tokens)):
+                    release = box_lane.gate(target[0]).owner_start(counted=False)
             elif (
                 request.method == "POST"
                 and request.url.path.endswith("/chat/completions")
@@ -1660,7 +1662,7 @@ def create_app(
         # Held from the send to the end of the stream, so a guest never reaches the model
         # while the owner is using it. Every exit but the stream hands the mark back here.
         if background:
-            release_owner = await gate.background_start()
+            release_owner, _ = await gate.background_start()
         else:
             await gate.clear()  # a transcription holds the card
             release_owner = gate.owner_start()

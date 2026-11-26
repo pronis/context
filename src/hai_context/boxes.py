@@ -44,7 +44,8 @@ import httpx
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from hai_context.guests import Gate, ReleasingStream, named, named_frames
+from hai_context.gate import BACKGROUND_PRINCIPALS
+from hai_context.guests import Gate, ReleasingStream, cuttable, named, named_frames, stop_read
 from hai_context.remotes import tailnet_url
 from hai_context.thinking import StreamFailed, gather
 
@@ -275,11 +276,32 @@ def busy(raw: bytes) -> bool:
     return isinstance(payload, dict) and "choices" not in payload and bool(payload.get("code"))
 
 
-def _error(status: int, message: str, code: str) -> JSONResponse:
+async def _unless_cut(work: Awaitable, cut: asyncio.Event | None):
+    """`work`'s result, or None when `cut` fires first (the work is stopped, as a guest's
+    running answer is, through `cuttable`). A request with no `cut` just awaits."""
+    if cut is None:
+        return await work
+    task, scope = cuttable(work)
+    stop = asyncio.ensure_future(cut.wait())
+    try:
+        await asyncio.wait({task, stop}, return_when=asyncio.FIRST_COMPLETED)
+        return task.result() if task.done() else None
+    finally:
+        stop.cancel()
+        await stop_read(task, scope)
+
+
+def _error(status: int, message: str, code: str, headers: dict[str, str] | None = None
+           ) -> JSONResponse:  # fmt: skip
     return JSONResponse(
         {"error": {"message": message, "type": "invalid_request_error", "code": code}},
-        status_code=status,
+        status_code=status, headers=headers,
     )
+
+OWNER_FIRST_FRAME = (
+    b'data: {"error": {"message": "the owner needs the box now; retry in a minute", '
+    b'"type": "invalid_request_error", "code": "owner_first"}}\n\ndata: [DONE]\n\n'
+)
 
 
 def _ids(listed: object, key: str = "id") -> list[str]:
@@ -561,7 +583,11 @@ class BoxLane:
                           "computer goes in remotes.json, which fences it", "box_not_owned")
         gate = self.gate(name)
         self._owner_at[name] = time.monotonic()
-        mark = await gate.background_start() if background else gate.owner_start()
+        cut = None
+        if background or who in BACKGROUND_PRINCIPALS:  # benches send no header (D.166)
+            mark, cut = await gate.background_start()
+        else:
+            mark = gate.owner_start()
         try:
             free = await self.slot(box)
         except BaseException:
@@ -602,17 +628,29 @@ class BoxLane:
             principal=who,
         )
         handed_off = False
+
+        def owner_first() -> JSONResponse:
+            self._store.finish(exchange_id, status=503, error="owner_first")
+            return _error(503, f"{name}: the owner needs the box now; retry in a minute",
+                          "owner_first", {"Retry-After": "60"})  # fmt: skip
+
         try:
             try:
-                response = await self._client.send(self.request(box, wire), stream=True,
-                                                   auth=None)  # fmt: skip
+                response = await _unless_cut(
+                    self._client.send(self.request(box, wire), stream=True, auth=None), cut)
             except httpx.HTTPError as exc:
                 self._store.finish(exchange_id, status=None, error=f"{type(exc).__name__}: {exc}")
                 return _error(502, f"{name} did not answer; is it plugged in?", "box_unreachable")
+            if response is None:
+                return owner_first()
             content_type = response.headers.get("content-type", "")
             if response.status_code != 200 or "json" in content_type:
-                raw = await response.aread()
-                await response.aclose()
+                try:
+                    raw = await _unless_cut(response.aread(), cut)
+                finally:
+                    await response.aclose()
+                if raw is None:
+                    return owner_first()
                 if box.kind == "tiiny" and response.status_code == 200 and busy(raw):
                     self._store.finish(exchange_id, status=503, body=raw, error="box busy")
                     return _error(503, f"{name} is busy with another request; retry shortly",
@@ -660,7 +698,16 @@ class BoxLane:
 
             async def stream():
                 async def tee():
-                    async for chunk in response.aiter_bytes():
+                    frames = response.aiter_bytes().__aiter__()
+                    while True:
+                        try:
+                            chunk = await _unless_cut(frames.__anext__(), cut)
+                        except StopAsyncIteration:
+                            return
+                        if chunk is None:  # headers are sent: the cut can only end the stream
+                            state["error"] = "owner_first"
+                            yield OWNER_FIRST_FRAME
+                            return
                         chunks.append(chunk)
                         yield chunk
 

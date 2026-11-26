@@ -11,7 +11,11 @@ A background request (`x-hai-priority: background`, sent by the owner's schedule
 held here before it is sent, one at a time, behind whom `sharing.json` `background_yield`
 says: `everyone` (no owner request in flight, no guest running or waiting), `owner` (no owner
 request in flight; guests wait behind it as behind one), or `nobody` (an owner request). A
-running one is never cut, so an owner request arriving meanwhile waits behind one at most.
+running one is cut when an owner request arrives (D.166): `background_start` hands back an
+event that `owner_start` sets, and the box lane closes the upstream call on it and answers
+503 `owner_first`. Under `nobody` a background request is an owner request and is never cut.
+A box request from the `evals` or `scheduler` principal is background without the header,
+since a bench sent none and held the box for hours (2026-11-26).
 
 A lease (`lease`) takes the whole card for work that needs the model unloaded: it waits for
 every request in flight to end, holds back new ones (`clear` for the owner's, the queue for
@@ -41,11 +45,14 @@ BACKGROUND = "background"
 YIELD_EVERYONE = "everyone"
 YIELD_OWNER = "owner"
 YIELD_NOBODY = "nobody"
+BACKGROUND_PRINCIPALS = frozenset({"evals", "scheduler"})  # benches and jobs, never the owner
 
 
-def is_background(headers) -> bool:
-    """Whether a request's headers ask for it to wait as a background job."""
-    return headers.get(PRIORITY_HEADER, "").strip().lower() == BACKGROUND
+def is_background(headers, who: str | None = None) -> bool:
+    """Whether a request waits as a background job: its headers ask, or `who` is a principal
+    that only ever runs jobs."""
+    return who in BACKGROUND_PRINCIPALS or \
+        headers.get(PRIORITY_HEADER, "").strip().lower() == BACKGROUND
 
 
 def _guests():
@@ -155,6 +162,7 @@ class Gate:
     def __init__(self, poll_s: float | None = None) -> None:
         self._owners = 0
         self._background = False  # a background request in flight
+        self._background_cut: asyncio.Event | None = None  # set when an owner request arrives
         self._running: Ticket | None = None
         self._queue: list[Ticket] = []
         self._seq = itertools.count()
@@ -209,6 +217,8 @@ class Gate:
         taken early for a request that marks itself again later is not `counted` as a call."""
         guests = _guests()
         self._owners += 1
+        if counted and self._background_cut is not None:
+            self._background_cut.set()
         if counted and self._queue:
             self._streak += 1
         running = self._running
@@ -261,13 +271,14 @@ class Gate:
                 if waiter in self._waiters:
                     self._waiters.remove(waiter)
 
-    async def background_start(self) -> Callable[[], None]:
-        """Wait for a background request's turn, then mark it in flight; the release is
-        idempotent. Under `nobody` it is an owner request."""
+    async def background_start(self) -> tuple[Callable[[], None], asyncio.Event]:
+        """Wait for a background request's turn, then mark it in flight: the release, which is
+        idempotent, and an event an owner request sets while it runs, for the caller to cut
+        the call on. Under `nobody` it is an owner request and the event is never set."""
         level = _guests().read_sharing().background_yield
         if level == YIELD_NOBODY:
             await self.clear()
-            return self.owner_start()
+            return self.owner_start(), asyncio.Event()
         if level == YIELD_OWNER:
             # The owner mark it takes keeps the next background request out too.
             await self._until(lambda: not self._leased and not self._owners)
@@ -277,6 +288,7 @@ class Gate:
                 and self._running is None and not self._queue
             )  # fmt: skip
         self._background = True
+        cut = self._background_cut = asyncio.Event()
         release_owner = self.owner_start(counted=False) if level == YIELD_OWNER else None
         released = False
 
@@ -286,12 +298,13 @@ class Gate:
                 return
             released = True
             self._background = False
+            self._background_cut = None
             if release_owner is not None:
                 release_owner()  # pumps
             else:
                 self._pump()
 
-        return release
+        return release, cut
 
     async def clear(self) -> None:
         """Owner requests call this before `owner_start`: wait while a lease holds the card."""

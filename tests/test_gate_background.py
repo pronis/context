@@ -54,7 +54,7 @@ async def test_by_default_background_waits_for_a_running_and_a_queued_guest(shar
 
 async def test_background_in_flight_holds_no_guest_by_default(sharing):
     gate = Gate(poll_s=60)
-    release = await gate.background_start()
+    release, _ = await gate.background_start()
     held = await asyncio.wait_for(gate.admit_guest("ana"), 1)
     gate.release_guest(held)
     release()
@@ -64,7 +64,7 @@ async def test_yielding_to_the_owner_only_goes_past_guests_and_holds_them(sharin
     sharing(background_yield="owner")
     gate = Gate(poll_s=60)
     held = await gate.admit_guest("ana")
-    release = await asyncio.wait_for(gate.background_start(), 1)
+    release, _ = await asyncio.wait_for(gate.background_start(), 1)
     gate.release_guest(held)
     ticket = gate.enqueue_guest("ana")
     await settle()
@@ -88,19 +88,19 @@ async def test_yielding_to_nobody_is_an_owner_request(sharing):
 async def test_one_background_request_at_a_time(sharing, level):
     sharing(background_yield=level)
     gate = Gate(poll_s=60)
-    release = await gate.background_start()
+    release, _ = await gate.background_start()
     second = start(gate)
     await settle()
     assert not second.done()
     release()
     await settle()
     assert second.done()
-    second.result()()
+    second.result()[0]()
 
 
 async def test_a_lease_waits_for_a_background_request_in_flight(sharing):
     gate = Gate(poll_s=60)
-    release = await gate.background_start()
+    release, _ = await gate.background_start()
     leased = asyncio.Event()
 
     async def lease() -> None:
@@ -132,5 +132,45 @@ async def test_a_background_request_that_leaves_while_waiting_holds_nothing(shar
     waiting.cancel()
     await settle()
     release_owner()
-    release = await asyncio.wait_for(gate.background_start(), 1)
+    release, _ = await asyncio.wait_for(gate.background_start(), 1)
     release()
+
+
+async def test_an_owner_request_cuts_the_background_request_in_flight(sharing):
+    gate = Gate(poll_s=60)
+    release, cut = await gate.background_start()
+    assert not cut.is_set()
+    release_owner = gate.owner_start()
+    assert cut.is_set()
+    release_owner()
+    release()
+
+
+async def test_the_background_mark_itself_does_not_cut_under_owner_yield(sharing):
+    sharing(background_yield="owner")
+    gate = Gate(poll_s=60)
+    release, cut = await gate.background_start()
+    assert not cut.is_set(), "its own uncounted owner mark is not an owner request"
+    gate.owner_start(counted=False)
+    assert not cut.is_set(), "a mark taken early is not a call either"
+    gate.owner_start()
+    assert cut.is_set()
+    release()
+
+
+async def test_under_nobody_a_background_request_is_never_cut(sharing):
+    sharing(background_yield="nobody")
+    gate = Gate(poll_s=60)
+    release, cut = await gate.background_start()
+    gate.owner_start()
+    assert not cut.is_set()
+    release()
+
+
+async def test_an_owner_request_after_the_release_cuts_nothing(sharing):
+    gate = Gate(poll_s=60)
+    release, cut = await gate.background_start()
+    release()
+    release()  # idempotent
+    gate.owner_start()
+    assert not cut.is_set()

@@ -270,7 +270,7 @@ async def test_the_queue_shows_a_background_request_and_a_held_cloud_call(config
     tokens = {GATEWAY: TOKEN, SURFACE: "surface-only-secret"}
     app = create_app(replace(config, tokens=tokens), httpx.AsyncClient(transport=model))
     auth = {"authorization": "Bearer surface-only-secret"}
-    release = await app.state.gate.background_start()
+    release, _ = await app.state.gate.background_start()
     app.state.ledger.over_cap(Caps(10, 10, 10), "t", 0.01, hold=True)
     async with talk(app) as c:
         busy = (await c.get("/v1/guests/queue", headers=auth)).json()

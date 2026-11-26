@@ -315,7 +315,7 @@ class OwnerDoor:
                                               left=request.is_disconnected)  # fmt: skip
         # This card's model, held as any owner request holds it: guests wait.
         if background:
-            release_owner = await self._gate.background_start()
+            release_owner, _ = await self._gate.background_start()
         else:
             await self._gate.clear()  # a transcription holds the card
             release_owner = self._gate.owner_start()
