@@ -43,8 +43,8 @@ class SlowTiiny(Tiiny):
             self.seen.append(request)
             await self.go.wait()
             return httpx.Response(200, json={"choices": [{"message": {"content": "late"}}]})
-        if sent and sent.get("messages") and not sent.get("stream") \
-                and sent["messages"][-1]["content"] == "slowbody":  # headers now, body later
+        if sent and sent.get("messages") \
+                and sent["messages"][-1]["content"] == "slowbody":  # JSON headers now, body later
             self.seen.append(request)
 
             async def body():

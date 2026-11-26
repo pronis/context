@@ -662,7 +662,8 @@ class BoxLane:
                                 media_type=content_type)  # fmt: skip
             if whole:
                 try:
-                    raw = await gather(response.aiter_lines(), lambda piece: None)
+                    raw = await _unless_cut(gather(response.aiter_lines(), lambda piece: None),
+                                            cut)  # fmt: skip
                 except (StreamFailed, ValueError) as exc:
                     self._store.finish(exchange_id, status=502,
                                        error=f"{type(exc).__name__}: {exc}")  # fmt: skip
@@ -676,6 +677,8 @@ class BoxLane:
                     raise
                 finally:
                     await response.aclose()
+                if raw is None:
+                    return owner_first()
                 self._store.finish(exchange_id, status=200, body=raw,
                                    headers={"content-type": "application/json"})  # fmt: skip
                 return Response(named(raw, shown) if shown else raw, status_code=200,
