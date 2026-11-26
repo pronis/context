@@ -72,10 +72,14 @@ class Pace:
     another's. Release never awaits, as the gate's do.
     """
 
-    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(self, clock: Callable[[], float] = time.monotonic, rest_until: float = 0.0,
+                 on_rest: Callable[[float], None] | None = None) -> None:
+        """`rest_until` (epoch seconds) is a rest a previous run started; `on_rest` is told
+        each new rest's end, in epoch seconds, to keep it across a restart."""
         self._clock = clock
         self._busy = False
-        self._free_at = 0.0
+        self._free_at = clock() + max(0.0, rest_until - time.time())
+        self._on_rest = on_rest
         self._waiting: deque[asyncio.Future[float]] = deque()
         self._timer: asyncio.TimerHandle | None = None
 
@@ -139,6 +143,8 @@ class Pace:
         now = self._clock()
         self._free_at = now + max(pause_s, (now - started) * rest_ratio)
         self._busy = False
+        if self._on_rest is not None:
+            self._on_rest(time.time() + self._free_at - now)
         self._next()
 
     def snapshot(self) -> dict:

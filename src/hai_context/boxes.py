@@ -44,7 +44,7 @@ import httpx
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from hai_context.gate import BACKGROUND_PRINCIPALS
+from hai_context.gate import BACKGROUND_PRINCIPALS, Pace
 from hai_context.guests import Gate, ReleasingStream, cuttable, named, named_frames, stop_read
 from hai_context.remotes import tailnet_url
 from hai_context.thinking import StreamFailed, gather
@@ -56,6 +56,9 @@ DEFAULT_KEY_DIR = "~/.config/hai/credentials"
 DEFAULT_LAST_FILE = "~/.local/state/hai/box-last.json"
 # What each box ran before a guest allowed to pick its model swapped it (`wake`), put back after.
 DEFAULT_SWAP_FILE = "~/.local/state/hai/box-swapped.json"
+#: When each box's rest ends (epoch seconds), so a restart right after long work, which is when
+#: git_sync's restart lands (a bench just ended), does not wipe the rest that keeps it cool.
+DEFAULT_REST_FILE = "~/.local/state/hai/box-rest.json"
 RESTORE_POLL_S = 30.0
 PREFIX = "box/"
 #: A chat naming this answers on the model running on the owner's box, else on this box's own
@@ -161,6 +164,39 @@ def read_last() -> dict[str, dict]:
     return {k: v for k, v in raw.items()
             if isinstance(v, dict) and isinstance(v.get("model"), str)} \
         if isinstance(raw, dict) else {}  # fmt: skip
+
+
+def rest_path() -> Path:
+    return Path(os.environ.get("HAI_BOX_REST_FILE", DEFAULT_REST_FILE)).expanduser()
+
+
+def read_rest() -> dict[str, float]:
+    """box name -> when its rest ends, epoch seconds; an unreadable file is logged and read as
+    none, so a damaged file never stops the proxy from booting."""
+    try:
+        raw = json.loads(rest_path().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        logger.warning("could not read %s; boxes start rested", rest_path(), exc_info=True)
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {k: float(v) for k, v in raw.items()
+            if isinstance(v, int | float) and not isinstance(v, bool)}  # fmt: skip
+
+
+def write_rest(name: str, until: float) -> None:
+    kept = {n: t for n, t in read_rest().items() if n != name and t > time.time()}
+    kept[name] = until
+    path = rest_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(kept), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:  # the rest still holds in memory; only a restart would forget it
+        logger.warning("could not write %s", path, exc_info=True)
 
 
 def swap_path() -> Path:
@@ -470,7 +506,12 @@ class BoxLane:
 
     def gate(self, name: str) -> Gate:
         """The box's own gate, shared with the guest door."""
-        return self._gates.setdefault(name, Gate())
+        gate = self._gates.get(name)
+        if gate is None:
+            gate = self._gates[name] = Gate()
+            gate.pace = Pace(rest_until=read_rest().get(name, 0.0),
+                             on_rest=functools.partial(write_rest, name))  # fmt: skip
+        return gate
 
     async def slot(self, box: Box, front: bool = False) -> Callable[..., None]:
         """Wait for the box to be free and rested, then hold it (`Pace`): every request that

@@ -231,3 +231,37 @@ async def test_a_guest_given_its_turn_goes_before_the_owner_request_that_gave_it
     chats = [json.loads(r.content)["messages"][-1]["content"] for r in tiiny.seen
              if r.url.path == CHAT]  # fmt: skip
     assert chats == ["slow", "hello", "second"]
+
+
+# -- The rest outlives a restart ------------------------------------------------
+
+
+async def test_a_rest_a_previous_run_started_still_holds():
+    """2026-11-26: git_sync restarted hai-context minutes after a 70-minute bench call, when the
+    rest that keeps the box cool is longest, and the restart forgot it."""
+    pace = Pace(rest_until=time.time() + 0.3)
+    began = time.monotonic()
+    (await within(pace.take()))()
+    assert time.monotonic() - began >= 0.28
+
+
+async def test_each_rest_is_handed_on_as_its_end_in_epoch_seconds():
+    told: list[float] = []
+    pace = Pace(on_rest=told.append)
+    (await pace.take(pause_s=60))()
+    assert len(told) == 1 and abs(told[0] - (time.time() + 60)) < 1
+
+
+async def test_a_box_lane_rest_is_read_back_by_the_next_lane(owner, tiiny, box_on):
+    from hai_context.boxes import BoxLane, read_rest
+
+    box_on(pause_s=60)
+    tiiny.run(QWEN)
+    async with talk(owner) as c:
+        assert (await within(c.post(CHAT, json=box_chat("hi", stream=False),
+                                    headers=OWNER))).status_code == 200  # fmt: skip
+    saved = read_rest()["tiiny"]
+    assert abs(saved - (time.time() + 60)) < 2
+    fresh = BoxLane.__new__(BoxLane)  # only its gates: what a restarted lane sees first
+    fresh._gates = {}
+    assert fresh.gate("tiiny").pace.snapshot()["rest_s"] > 55
