@@ -400,9 +400,11 @@ class HeldReply(httpx.AsyncByteStream):
 
     def __init__(self) -> None:
         self.closed = False
+        self.writing = asyncio.Event()
 
     async def __aiter__(self):
         yield sse({"reasoning_content": "hmm"}).split(b"\n\n")[0] + b"\n\n"
+        self.writing.set()
         await asyncio.Event().wait()
 
     async def aclose(self) -> None:
@@ -466,6 +468,9 @@ async def test_stop_cuts_a_call_mid_reply_and_frees_the_model(client, upstream, 
 
     upstream.handle_async_request = writes_forever
     call = asyncio.create_task(ask(client, GATEWAY, body()))
+    # Mid-reply means the model has begun writing: a Stop that lands while the send is still
+    # queued in its task cuts a call that opened nothing, so there is no upstream to close.
+    await asyncio.wait_for(held.writing.wait(), 2)
     await stop_once_held(client)
     assert (await asyncio.wait_for(call, 2)).status_code == 499
     assert held.closed, "the cut never reached llama-server"
