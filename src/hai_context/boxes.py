@@ -45,7 +45,15 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from hai_context.gate import BACKGROUND_PRINCIPALS, Pace
-from hai_context.guests import Gate, ReleasingStream, cuttable, named, named_frames, stop_read
+from hai_context.guests import (
+    Gate,
+    ReleasingStream,
+    cuttable,
+    named,
+    named_frames,
+    read_sharing,
+    stop_read,
+)
 from hai_context.remotes import tailnet_url
 from hai_context.thinking import StreamFailed, gather
 
@@ -604,11 +612,16 @@ class BoxLane:
         answer reports (the door's display id for it). A box running no chat model starts
         `model` first, as a guest's turn does (`wake`): after a power-on the Tiiny runs none,
         and the owner's request answered "not loaded" while a guest's started it (2026-11-11).
-        A model another chat runs is never stopped for it. A `background` request waits its
+        A model another chat runs is stopped for it only while a job declared the box busy and
+        `sharing.json` `owner_swap` is on (2026-11-27: a bench's model refused three `@axela`
+        turns); `restore` puts the job's back once he is quiet. A `background` request waits its
         turn at the box's gate (`Gate.background_start`); one whose caller has `left` by its
         turn is answered 499 and never sent."""
         if name in self._swapped and (box := read_boxes().get(name)) is not None:
-            await self.restore(box)  # the owner's request gets his models back first
+            if self._swapped[name].get("by") != "owner":
+                await self.restore(box)  # the owner's request gets his models back first
+            elif not background:
+                self._guest_at[name] = time.monotonic()  # his own swap stands while he uses it
         send = functools.partial(self._chat_once, name=name, model=model, payload=payload,
                                  path=path, who=who, shown=shown,
                                  background=background, left=left)  # fmt: skip
@@ -617,11 +630,27 @@ class BoxLane:
             return answer
         box = read_boxes().get(name)
         try:
-            if box is None or box.kind == "openai" or await self.loaded(box):
+            if box is None or box.kind == "openai":
                 return answer
+            if running := await self.loaded(box):
+                if background or self.gate(name).busy_until() is None:
+                    return answer
+                sharing = read_sharing()
+                if not sharing.owner_swap:
+                    return answer
+                if name not in self._swapped:
+                    before = await self._instances(box)
+                    self._swapped[name] = {"before": before, "by": "owner",
+                                           "restore_s": sharing.swap_restore_s}  # fmt: skip
+                    _write_swapped(self._swapped)
+                    logger.info("%s: the owner's request swaps out %s, which a job holds",
+                                name, running)  # fmt: skip
         except (httpx.HTTPError, ValueError, AttributeError):
             return answer
         started = await self.load(name, model)
+        if name in self._swapped:
+            self._guest_at[name] = time.monotonic()
+            self._watch_restore()
         return await send() if started.status_code == 200 else started
 
     async def _chat_once(self, *, name: str, model: str, payload: dict, path: str, who: str,
@@ -918,9 +947,10 @@ class BoxLane:
         return None if loaded.status_code == 200 else loaded
 
     async def restore_all(self) -> None:
-        """Puts back every box a guest swapped, before an owner's `any-local` is routed."""
-        for name in list(self._swapped):
-            if (box := read_boxes().get(name)) is not None:
+        """Puts back every box a guest swapped, before an owner's `any-local` is routed; the
+        owner's own swap serves him and stays."""
+        for name, entry in list(self._swapped.items()):
+            if entry.get("by") != "owner" and (box := read_boxes().get(name)) is not None:
                 await self.restore(box)
 
     def owner_idle(self, name: str, idle_s: float) -> bool:
