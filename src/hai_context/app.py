@@ -747,7 +747,9 @@ def create_app(
                 403, f"principal {who!r} may not read the guest queue: that is the {SURFACE}'s",
                 "principal_forbidden",
             )
-        boxes = {name: box_lane.gate(name).snapshot() for name in read_boxes()}
+        # `pace`: the box's rest left and the requests waiting it out, for the model menu
+        boxes = {name: {**(g := box_lane.gate(name)).snapshot(), "pace": g.pace.snapshot()}
+                 for name in read_boxes()}
         # cloud passthrough skips every gate, so only the ledger's held reservations show it
         return JSONResponse(
             {"card": gate.snapshot(), "boxes": boxes, "cloud_in_flight": ledger.in_flight()}

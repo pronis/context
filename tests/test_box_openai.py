@@ -123,6 +123,22 @@ async def test_an_openai_box_lists_its_models_and_answers_a_chat(owner, bare, bo
     assert {r.url.path for r in bare.seen} <= {"/v1/models", CHAT}
 
 
+async def test_the_queue_says_how_long_a_box_rests_and_how_many_wait(owner, bare, box_on):
+    """The cockpit's model menu shows a box's rest counting down and the requests waiting
+    for it: the queue route carries each box's pace, not only its gate."""
+    box_on(kind="openai", pause_s=30)
+    async with talk(owner) as c:
+        idle = (await within(c.get("/v1/guests/queue", headers=COCKPIT))).json()
+        answer = await within(c.post(CHAT, json=chat(model=f"box/bare/{MODEL}", stream=False),
+                                     headers=OWNER))
+        rested = (await within(c.get("/v1/guests/queue", headers=COCKPIT))).json()
+    assert answer.status_code == 200
+    assert idle["boxes"]["bare"]["pace"] == {"busy": False, "waiting": 0, "rest_s": 0.0}
+    pace = rested["boxes"]["bare"]["pace"]
+    assert (pace["busy"], pace["waiting"]) == (False, 0)
+    assert 25 < pace["rest_s"] <= 30
+
+
 async def test_an_openai_box_gets_its_key_when_one_is_saved(owner, bare, box_on, tmp_path):
     keys = tmp_path / "credentials"
     keys.mkdir(exist_ok=True)
