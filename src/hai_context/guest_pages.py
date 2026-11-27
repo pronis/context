@@ -35,7 +35,7 @@ READ_GUIDES = (
     " Also reads this app's guides: page_id guide-guest-app (installing, using and fixing the "
     "app, what it can do) and guide-borrowed-ai (how borrowing someone's model works, what "
     "they can and cannot see). Read the right one before answering any question about this "
-    "app, OpenJarvis, HAI OS, or the model and where it runs."
+    "app, OpenJarvis, Pronis, or the model and where it runs."
 )
 
 TOOLS = [

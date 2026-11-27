@@ -1,8 +1,8 @@
 # hai-context
 
-HAI OS context manager: an OpenAI-compatible proxy sidecar (`:18701`) between the core and the model server — verbatim transcripts, scroll store with reversible eviction, a one-table policy (pinned blocks, section budgets, visible compaction), tool-output pre-prune, llama.cpp KV-slot control. Any core points its engine `base_url` here; that is the whole integration.
+Pronis context manager: an OpenAI-compatible proxy sidecar (`:18701`) between the core and the model server — verbatim transcripts, scroll store with reversible eviction, a one-table policy (pinned blocks, section budgets, visible compaction), tool-output pre-prune, llama.cpp KV-slot control. Any core points its engine `base_url` here; that is the whole integration.
 
-Part of HAI OS — OpenJarvis (fork: EvolveJarvis) is the core; this is a sidecar. Build-week rules: `hai-os/RULES.md`.
+Part of Pronis — OpenJarvis (fork: EvolveJarvis) is the core; this is a sidecar. Build-week rules: `hai-os/RULES.md`.
 
 ## The proxy today
 
@@ -103,7 +103,7 @@ Compaction begins at a request's _second_ call. A model that has been handed a n
 
 ## llama.cpp KV-slot control
 
-A compaction folds loose headlines into one marker; undoing it (`POST .../restore`) should not cost the upstream a full prompt replay. Around both — the proxy's own compaction and its restore — `hai_context.slots.SlotClient` calls llama-server's `POST /slots/{id}?action=save|restore`. There is nothing on the OpenAI-compatible wire that says which slot served a session, so the mapping (`slot_id_for`) is a hash of the session key — correct only when the server runs a single slot (`-np 1`, `HAI_CONTEXT_SLOT_PARALLEL` default `1`), which is HAI OS's one-owner, one-active-session premise. A slot call failure never blocks the request it rides on: the KV cache is a speed optimization, the scroll's SQLite rows are the source of truth. Run llama-server with `--slots --slot-save-path
+A compaction folds loose headlines into one marker; undoing it (`POST .../restore`) should not cost the upstream a full prompt replay. Around both — the proxy's own compaction and its restore — `hai_context.slots.SlotClient` calls llama-server's `POST /slots/{id}?action=save|restore`. There is nothing on the OpenAI-compatible wire that says which slot served a session, so the mapping (`slot_id_for`) is a hash of the session key — correct only when the server runs a single slot (`-np 1`, `HAI_CONTEXT_SLOT_PARALLEL` default `1`), which is Pronis's one-owner, one-active-session premise. A slot call failure never blocks the request it rides on: the KV cache is a speed optimization, the scroll's SQLite rows are the source of truth. Run llama-server with `--slots --slot-save-path
 <dir>` for this to do anything.
 
 ## R10 benchmark
@@ -132,7 +132,7 @@ Spec 5 Stage 4's `escalate` verdict has two lanes; this port is the first one's 
 | `wrap` | `google/gemma-4-31b-it` | `HAI_CLOUD_MODEL_WRAP` |
 | `auto` | `openrouter/auto` | opt-in only: `HAI_CLOUD_ALLOW_AUTO=1` |
 
-The gateway may escalate for any purpose. Any other principal may escalate only for the purposes `PRINCIPAL_PURPOSES` in `cloud.py` names: today the scheduler, for `wrap`, which is how HAI OS's hourly anneal wrap gets compressed, and research, for `reason` and `cheap`, which its source critic and skill drafts use (hai-os D.83).
+The gateway may escalate for any purpose. Any other principal may escalate only for the purposes `PRINCIPAL_PURPOSES` in `cloud.py` names: today the scheduler, for `wrap`, which is how Pronis's hourly anneal wrap gets compressed, and research, for `reason` and `cheap`, which its source critic and skill drafts use (hai-os D.83).
 
 Interim picks favoring cost over the prior top-tier pins (the owner 2026-09-05): these OpenRouter slugs and prices are unverified against the live API (no network reaches OpenRouter from this sandboxed process) and are corrected at the first real call — via the env override above — which is the owner's to make. `auto` picks its model after the request has left, so nothing in the table can name that destination in advance; it is priced at the table's ceiling and the upstream's own reported cost overrides that in the ledger.
 
@@ -226,7 +226,7 @@ Every box of the owner's uses every other one's local models: its card's model a
 
 `src/hai_context/memory/` registers anneal-memory in OpenJarvis's `MemoryRegistry`, reached over MCP, under its own key `"anneal"` — **never** as `tools.storage.default_backend`. That registry's `MemoryBackend` ABC is a document-chunk store/retrieve; anneal is not a chunk store, so making it the default would push `jarvis memory index` chunks into episodes and compress vault text into identity on every wrap. `examples/memory.toml` is the shipped config: it also turns off OpenJarvis's own `FactStore` (`[memory] enabled = false`) and `context_from_memory`, so the only memory always loaded into a prompt is anneal's continuity file — sent once per session as this proxy's pinned `identity` section (`policy.py`, `POLICY.pinned`) — with everything else pulled on demand through the `record` / `recall` tools this backend wraps.
 
-Which store it opens is `HAI_ANNEAL_MCP_COMMAND`, and that variable has no default: anneal keeps one store per `--db`, and left to itself it opens the one the owner's own editor usually has a server holding. Two servers on one SQLite file unlink each other's write-ahead log and both keep reporting success, so a deployment that has not named its store gets no anneal tier and a startup warning saying so. HAI OS names `~/.local/state/hai/anneal/memory.db` on `hai-gateway.service`.
+Which store it opens is `HAI_ANNEAL_MCP_COMMAND`, and that variable has no default: anneal keeps one store per `--db`, and left to itself it opens the one the owner's own editor usually has a server holding. Two servers on one SQLite file unlink each other's write-ahead log and both keep reporting success, so a deployment that has not named its store gets no anneal tier and a startup warning saying so. Pronis names `~/.local/state/hai/anneal/memory.db` on `hai-gateway.service`.
 
 Every episode this backend writes is tagged with the source convention `openjarvis:<operator>` (`anneal_backend.tag_source`) unless the caller already gave it a namespaced one, so anneal's own wrap never mistakes machine-originated writes for something a human said or decided.
 

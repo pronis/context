@@ -536,7 +536,7 @@ class MemoryField:
         frontmatter.update(metadata)
         if shared and (found := personal_mark("\n".join((title, content, source)))):
             raise PersonalPageRefused(
-                f"this page holds {found}; a shared page reaches every HAI OS box, other "
+                f"this page holds {found}; a shared page reaches every Pronis box, other "
                 "people's included, so write the fact as it holds on any box (or keep it in "
                 "private memory) and write again"
             )

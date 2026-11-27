@@ -708,7 +708,7 @@ def where_line(model: str, on_box: bool) -> str:
         f"Where you run: your model is {model}, running on {host}, not a cloud service. "
         "The app reaches it over the host's private network (Tailscale); your tools, files "
         "and conversations stay on the person's own device. Before answering any question "
-        "about this app, OpenJarvis, HAI OS, or the model and where it runs, read the guide "
+        "about this app, OpenJarvis, Pronis, or the model and where it runs, read the guide "
         "with pages_read (page_id guide-guest-app, or guide-borrowed-ai for how borrowing a "
         "model works) and answer from it."
     )
