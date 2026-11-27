@@ -27,6 +27,8 @@ from typing import IO, Any
 
 import httpx
 
+from hai_context.name import NAME
+
 from . import code_seed, proposals, sections, skill_seed
 from .memoryfield import (
     REFUSED_PROVENANCE,
@@ -112,7 +114,7 @@ TOOLS = [
             "later session. One topic per page, under 8 KB. To correct or update a page, "
             "read it, then write the whole new version with `replaces` set to its id: "
             "a write without it always adds a page beside the old one. A page reaches every "
-            "Pronis box, other people's included: write what holds on any box, never this "
+            f"{NAME} box, other people's included: write what holds on any box, never this "
             "box's names or paths, people, or the owner's own life (those stay in private "
             "memory; a page that names them is refused). A page holds what was learned (a "
             "measurement, a seam unlike its docs, an incident and its cause); how a part "

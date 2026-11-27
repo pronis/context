@@ -19,6 +19,7 @@ from typing import Any
 
 from hai_context.memory.mcp_server import MAX_TOP_K, PAGE_ID, PREVIEW_CHARS, PROTOCOL_VERSIONS
 from hai_context.memory.memoryfield import MemoryField, Page, _category
+from hai_context.name import NAME
 
 #: What a guest's app reads when the owner's `sharing.json` names no `pages`.
 DEFAULT_PAGES = ("skills/hai-write", "skills/hai-think", "skills/hai-research")
@@ -35,7 +36,7 @@ READ_GUIDES = (
     " Also reads this app's guides: page_id guide-guest-app (installing, using and fixing the "
     "app, what it can do) and guide-borrowed-ai (how borrowing someone's model works, what "
     "they can and cannot see). Read the right one before answering any question about this "
-    "app, OpenJarvis, Pronis, or the model and where it runs."
+    f"app, OpenJarvis, {NAME}, or the model and where it runs."
 )
 
 TOOLS = [

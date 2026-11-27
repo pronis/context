@@ -43,6 +43,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from hai_context.name import NAME
+
 log = logging.getLogger(__name__)
 
 #: Soft, not enforced: the article's page budget, the size above which a page
@@ -536,7 +538,7 @@ class MemoryField:
         frontmatter.update(metadata)
         if shared and (found := personal_mark("\n".join((title, content, source)))):
             raise PersonalPageRefused(
-                f"this page holds {found}; a shared page reaches every Pronis box, other "
+                f"this page holds {found}; a shared page reaches every {NAME} box, other "
                 "people's included, so write the fact as it holds on any box (or keep it in "
                 "private memory) and write again"
             )
