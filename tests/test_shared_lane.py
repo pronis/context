@@ -527,7 +527,8 @@ async def test_a_live_remote_and_a_dead_one_show_in_one_list(owner, remotes_file
         "id": "shared/eve",
         "object": "model",
         "owned_by": "eve",
-        "hai_shared": {"remote": "eve", "available": False, "reason": "offline"},
+        "hai_shared": {"remote": "eve", "available": False,
+                       "reason": "offline (that box is off, or Tailscale is off on this one)"},
     }
 
 

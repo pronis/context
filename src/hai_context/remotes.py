@@ -365,7 +365,8 @@ class RemoteLane:
         try:
             response = await self._client.get(url + "/v1/models", timeout=LIST_SECONDS, auth=None)
         except httpx.HTTPError:
-            return [], "offline", {}
+            # A ts.net name with Tailscale down here fails the same way as a box that is off.
+            return [], "offline (that box is off, or Tailscale is off on this one)", {}
         if response.status_code != 200:
             message, _ = _refusal_of(response.content, response.status_code)
             return [], message[:120], {}
