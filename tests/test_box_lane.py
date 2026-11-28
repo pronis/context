@@ -635,16 +635,6 @@ async def test_an_owner_request_to_an_idle_box_starts_the_model_then_gets_the_an
     assert any(r.url.raw_path.endswith(b"/Qwen%2FQwen3-8B/launch") for r in tiiny.seen)
 
 
-async def test_an_owner_request_never_stops_another_running_model_to_start_its_own(
-    owner, tiiny, box_on, quick
-):
-    async with talk(owner) as c:  # the box runs Ornith; the request names Qwen
-        response = await within(c.post(CHAT, json=box_chat(stream=False), headers=OWNER))
-    assert response.status_code == 404
-    assert "not loaded" in response.json()["error"]["message"]
-    assert [r for r in tiiny.seen if r.url.path.endswith(("/stop", "/launch"))] == []
-
-
 async def test_a_corrupt_last_model_file_lends_nothing_idle_and_the_door_still_lists(
     door, lent, tiiny
 ):

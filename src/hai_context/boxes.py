@@ -612,9 +612,10 @@ class BoxLane:
         answer reports (the door's display id for it). A box running no chat model starts
         `model` first, as a guest's turn does (`wake`): after a power-on the Tiiny runs none,
         and the owner's request answered "not loaded" while a guest's started it (2026-11-11).
-        A model another chat runs is stopped for it only while a job declared the box busy and
-        `sharing.json` `owner_swap` is on (2026-11-27: a bench's model refused three `@axela`
-        turns); `restore` puts the job's back once he is quiet. A `background` request waits its
+        A model another chat runs is stopped for it unless `sharing.json` `owner_swap` is false,
+        whether or not a job declared the box busy (2026-11-27: a bench's model refused three
+        `@axela` turns; 2026-11-28: one more, two minutes after the bench's declared end while it
+        still ran); `restore` puts back what ran once he is quiet. A `background` request waits its
         turn at the box's gate (`Gate.background_start`); one whose caller has `left` by its
         turn is answered 499 and never sent."""
         if name in self._swapped and (box := read_boxes().get(name)) is not None:
@@ -633,7 +634,7 @@ class BoxLane:
             if box is None or box.kind == "openai":
                 return answer
             if running := await self.loaded(box):
-                if background or self.gate(name).busy_until() is None:
+                if background:
                     return answer
                 sharing = read_sharing()
                 if not sharing.owner_swap:
@@ -643,7 +644,7 @@ class BoxLane:
                     self._swapped[name] = {"before": before, "by": "owner",
                                            "restore_s": sharing.swap_restore_s}  # fmt: skip
                     _write_swapped(self._swapped)
-                    logger.info("%s: the owner's request swaps out %s, which a job holds",
+                    logger.info("%s: the owner's request swaps out %s",
                                 name, running)  # fmt: skip
         except (httpx.HTTPError, ValueError, AttributeError):
             return answer

@@ -1,4 +1,4 @@
-"""The owner's request swaps a model a job holds on a box (`sharing.json` `owner_swap`): on
+"""The owner's request swaps whatever model a box runs for his (`sharing.json` `owner_swap`): on
 2026-11-27 a bench held the Tiiny on one model and three `@axela` turns asking for another
 were answered 404 "is not loaded"."""
 
@@ -71,12 +71,16 @@ async def test_the_owner_request_swaps_out_a_model_a_job_holds_and_it_comes_back
     assert json.loads(boxes.swap_path().read_text()) == {}
 
 
-async def test_owner_swap_leaves_a_box_no_job_declared_alone(owner, tiiny, box_on, quick, swap_on):
-    """The running model may be one the owner chose himself: only a job's model is swapped."""
+async def test_the_owner_request_swaps_a_box_no_job_declared(owner, tiiny, box_on, quick, swap_on):
+    """2026-11-28: a bench outran its declared end by two minutes and an `@axela` turn got 404
+    "not loaded" while the bench still held the box. His request wins whether or not a job
+    declared the box busy; what ran before comes back once he is quiet."""
     async with talk(owner) as c:
         response = await within(c.post(CHAT, json=box_chat(stream=False), headers=OWNER))
-    assert response.status_code == 404
-    assert [r for r in tiiny.seen if r.url.path.endswith(("/stop", "/launch"))] == []
+    assert response.status_code == 200, response.text
+    assert chat_models(tiiny) == [QWEN]
+    saved = json.loads(boxes.swap_path().read_text())["tiiny"]
+    assert saved["by"] == "owner" and BENCH_MODEL in [r["id"] for r in saved["before"]]
 
 
 async def test_a_background_request_never_swaps(owner, tiiny, box_on, quick, swap_on):
@@ -87,13 +91,16 @@ async def test_a_background_request_never_swaps(owner, tiiny, box_on, quick, swa
     assert [r for r in tiiny.seen if r.url.path.endswith(("/stop", "/launch"))] == []
 
 
-async def test_owner_swap_is_off_unless_the_file_says_true(owner, tiiny, box_on, quick,
-                                                          sharing_file):  # fmt: skip
-    sharing_file.write_text(json.dumps({"owner_swap": "true", "owner_first": True}))
-    owner.state.boxes.gate("tiiny").declare_busy(time.time() + 600, "bench")
+async def test_owner_swap_is_on_unless_the_file_says_false(owner, tiiny, box_on, quick,
+                                                           sharing_file):  # fmt: skip
+    sharing_file.write_text(json.dumps({"owner_swap": False}))
     async with talk(owner) as c:
         response = await within(c.post(CHAT, json=box_chat(stream=False), headers=OWNER))
     assert response.status_code == 404
+    sharing_file.write_text(json.dumps({"owner_first": True}))
+    async with talk(owner) as c:
+        response = await within(c.post(CHAT, json=box_chat(stream=False), headers=OWNER))
+    assert response.status_code == 200, response.text
 
 
 async def test_any_local_keeps_the_owners_own_swap(owner, tiiny, box_on, quick, swap_on):

@@ -212,9 +212,9 @@ class Sharing:
     background_yield: str = YIELD_EVERYONE
     # An owner request cuts a running background one on a box (D.166); off unless he asks.
     owner_first: bool = False
-    # An owner request swaps out the model a declared job holds on a box, put back once he
-    # is quiet `swap_restore_s`; off unless he asks.
-    owner_swap: bool = False
+    # An owner request swaps out whatever model a box runs for his, put back once he is quiet
+    # `swap_restore_s`; on unless he turns it off: nothing outranks his request.
+    owner_swap: bool = True
 
 
 def gpu_users(proc: str | Path = "/proc", ignore: tuple[str, ...] = ()) -> list[str]:
@@ -330,7 +330,7 @@ def read_sharing(path: Path | None = None) -> Sharing:
         background_yield=raw["background_yield"]
         if raw.get("background_yield") in (YIELD_OWNER, YIELD_NOBODY) else YIELD_EVERYONE,
         owner_first=raw.get("owner_first") is True,
-        owner_swap=raw.get("owner_swap") is True,
+        owner_swap=raw.get("owner_swap") is not False,
     )
 
 
