@@ -1,5 +1,7 @@
 """The owner goes first on a box (D.166): a bench's request is background without the header,
-and an owner request arriving while a background one runs cuts it with 503 `owner_first`."""
+and an owner request arriving while a background one runs cuts it. A cut call that has sent its
+caller nothing is queued behind the owner and sent again once he is done, as often as he comes
+back; a stream cut after it began ends with an `owner_first` error the caller can retry."""
 
 # ruff: noqa: F811 (the fixtures come from test_box_lane and are named in the signatures)
 from __future__ import annotations
@@ -11,6 +13,7 @@ from dataclasses import replace
 import httpx
 import pytest
 
+from hai_context import boxes
 from hai_context.app import create_app
 from hai_context.auth import GATEWAY, SURFACE
 from tests.conftest import TOKEN
@@ -54,6 +57,15 @@ class SlowTiiny(Tiiny):
 
             return httpx.Response(200, headers={"content-type": "application/json"},
                                   content=body())
+        if sent and sent.get("stream") and sent["messages"][-1]["content"] == "slowfirst":
+            self.seen.append(request)  # headers now, the first frame only after `go`
+
+            async def frames():
+                await self.go.wait()
+                yield b'data: {"choices":[{"delta":{"content":"late"}}]}\n\ndata: [DONE]\n\n'
+
+            return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                  content=frames())
         return await super().handle_async_request(request)
 
     def chats(self) -> list[str]:
@@ -84,41 +96,72 @@ def owner(config, llama, tiiny, backend_key_file):
     return create_app(replace(config, tokens=tokens), client)
 
 
+async def until(ready) -> None:
+    while not ready():
+        await asyncio.sleep(0.01)
+
+
 def bearer(token: str) -> dict:
     return {"authorization": f"Bearer {token}"}
 
 
-async def test_an_owner_request_cuts_a_running_background_one_and_is_sent(
+async def test_a_cut_background_call_waits_behind_each_owner_request_then_is_sent_again(
     owner, tiiny, box_on
 ):
+    """The owner's choice (2026-11-29): a cut lane call queues behind his chat, and another
+    chat of his takes priority again. The caller only waits; it never sees the cut."""
     tiiny.run(QWEN)
     gate = owner.state.boxes.gate("tiiny")
     async with talk(owner) as c:
         bg = asyncio.ensure_future(
             c.post(CHAT, json=box_chat("slow", stream=False), headers=BACKGROUND))
-        await asyncio.sleep(0.1)
-        assert tiiny.chats() == ["slow"] and gate.snapshot()["background"]
-        mine = await within(c.post(CHAT, json=box_chat("owner", stream=False), headers=OWNER))
-        cut = await within(bg)
-    assert cut.status_code == 503
-    assert cut.headers["retry-after"] == "60"
-    assert cut.json()["error"]["code"] == "owner_first"
-    assert mine.status_code == 200 and tiiny.chats() == ["slow", "owner"]
-    assert [r["error"] for r in owner.state.store.exchanges() if r["error"]] == ["owner_first"]
+        for sent in (1, 2):
+            await within(until(lambda n=sent: tiiny.chats().count("slow") == n))
+            assert gate.snapshot()["background"]
+            mine = await within(c.post(CHAT, json=box_chat("owner", stream=False),
+                                       headers=OWNER))  # fmt: skip
+            assert mine.status_code == 200 and not bg.done()
+        await within(until(lambda: tiiny.chats().count("slow") == 3))
+        tiiny.go.set()
+        answer = await within(bg)
+    assert answer.status_code == 200
+    assert tiiny.chats() == ["slow", "owner", "slow", "owner", "slow"]
+    assert [r["error"] for r in owner.state.store.exchanges() if r["error"]] == \
+        ["owner_first", "owner_first"]  # fmt: skip
     assert gate.snapshot()["owner_requests"] == 0 and not gate.snapshot()["background"]
 
 
-async def test_a_background_reply_cut_while_its_body_is_read_is_cut_too(owner, tiiny, box_on):
+async def test_a_background_reply_cut_while_its_body_is_read_is_sent_again(owner, tiiny, box_on):
     tiiny.run(QWEN)
     async with talk(owner) as c:
         bg = asyncio.ensure_future(
             c.post(CHAT, json=box_chat("slowbody", stream=False), headers=BACKGROUND))
-        await asyncio.sleep(0.1)
+        await within(until(lambda: tiiny.chats() == ["slowbody"]))
+        mine = await within(c.post(CHAT, json=box_chat("owner", stream=False), headers=OWNER))
+        await within(until(lambda: tiiny.chats().count("slowbody") == 2))
+        tiiny.go.set()
+        answer = await within(bg)
+    assert mine.status_code == 200
+    assert answer.status_code == 200 and answer.json()["choices"][0]["message"]["content"] == "late"
+    assert owner.state.boxes.gate("tiiny").snapshot()["owner_requests"] == 0
+
+
+async def test_a_background_stream_cut_before_its_first_frame_ends_with_nothing_said(
+    owner, tiiny, box_on
+):
+    """omp replays a turn that failed with a retryable error only while nothing of it was
+    shown: an empty cut stream is retried (omp 19.1.0, 2026-11-29), and the retry queues."""
+    tiiny.run(QWEN)
+    async with talk(owner) as c:
+        bg = asyncio.ensure_future(c.post(CHAT, json=box_chat("slowfirst"), headers=BACKGROUND))
+        await within(until(lambda: tiiny.chats() == ["slowfirst"]))
         mine = await within(c.post(CHAT, json=box_chat("owner", stream=False), headers=OWNER))
         cut = await within(bg)
     assert mine.status_code == 200
-    assert cut.status_code == 503 and cut.json()["error"]["code"] == "owner_first"
-    assert owner.state.boxes.gate("tiiny").snapshot()["owner_requests"] == 0
+    assert cut.status_code == 200 and cut.content == boxes.OWNER_FIRST_FRAME
+    error = json.loads(cut.content.split(b"\n")[0].removeprefix(b"data: "))["error"]
+    assert error["code"] == "owner_first" and error["type"] == "server_error"
+    assert error["message"].startswith("503 service unavailable"), "omp's retryable wording"
 
 
 async def test_a_running_background_stream_ends_with_the_owner_first_error(
@@ -133,6 +176,7 @@ async def test_a_running_background_stream_ends_with_the_owner_first_error(
     assert mine.status_code == 200
     assert cut.status_code == 200 and b'"code": "owner_first"' in cut.content
     assert b'"content":"hi"' in cut.content, "what it said before the cut is kept"
+    assert cut.content.endswith(boxes.OWNER_FIRST_FRAME)
     assert owner.state.boxes.gate("tiiny").snapshot()["owner_requests"] == 0
 
 
@@ -196,12 +240,13 @@ async def test_with_owner_first_off_a_running_background_call_is_not_cut(
     assert tiiny.chats() == ["slow", "owner"]
 
 
-async def test_a_background_request_still_waiting_for_the_box_gives_way_without_touching_it(
+async def test_a_background_request_waiting_for_the_box_gives_way_and_is_sent_after(
     owner, tiiny, box_on
 ):
     """2026-11-26: a bench request held its mark while it waited out the box's rest; the owner
     asked meanwhile, and the bench request reached the box first only to be cut there, and its
-    empty turn cost the owner a full pause. It gives way before it is sent, and owes no rest."""
+    empty turn cost the owner a full pause. It gives way before it is sent, owes no rest, and is
+    sent once the owner is answered."""
     box_on(pause_s=0.5)
     tiiny.run(QWEN)
     gate = owner.state.boxes.gate("tiiny")
@@ -214,12 +259,12 @@ async def test_a_background_request_still_waiting_for_the_box_gives_way_without_
             c.post(CHAT, json=box_chat("owner", stream=False), headers=OWNER))
         await asyncio.sleep(0.1)
         held()  # Pace.take's own release: no pause, so only the bench request's could delay
-        cut = await within(bg)
         freed = asyncio.get_running_loop().time()
         assert (await within(mine)).status_code == 200
         waited = asyncio.get_running_loop().time() - freed
-    assert cut.status_code == 503 and cut.json()["error"]["code"] == "owner_first"
-    assert tiiny.chats() == ["owner"], "the bench request never reached the box"
+        assert tiiny.chats()[0] == "owner", "the bench request did not reach the box first"
+        assert (await within(bg)).status_code == 200
+    assert tiiny.chats() == ["owner", "bench"]
     assert waited < 0.4, f"the owner waited {waited:.2f} s for a rest the box did not need"
 
 

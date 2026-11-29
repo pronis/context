@@ -353,9 +353,11 @@ def _error(status: int, message: str, code: str, headers: dict[str, str] | None 
         status_code=status, headers=headers,
     )
 
+# A stream already under way can only end: omp retries this on its "503 service unavailable"
+# wording when nothing of the turn was shown yet (omp 19.1.0), and its retry queues at the gate.
 OWNER_FIRST_FRAME = (
-    b'data: {"error": {"message": "the owner needs the box now; retry in a minute", '
-    b'"type": "invalid_request_error", "code": "owner_first"}}\n\ndata: [DONE]\n\n'
+    b'data: {"error": {"message": "503 service unavailable: the owner needs the box now; '
+    b'retry in a minute", "type": "server_error", "code": "owner_first"}}\n\ndata: [DONE]\n\n'
 )
 
 
@@ -617,7 +619,8 @@ class BoxLane:
         `@axela` turns; 2026-11-28: one more, two minutes after the bench's declared end while it
         still ran); `restore` puts back what ran once he is quiet. A `background` request waits its
         turn at the box's gate (`Gate.background_start`); one whose caller has `left` by its
-        turn is answered 499 and never sent."""
+        turn is answered 499 and never sent. One cut by the owner before it sent its caller
+        anything waits behind him and is sent again, as often as he comes back (2026-11-29)."""
         if name in self._swapped and (box := read_boxes().get(name)) is not None:
             if self._swapped[name].get("by") != "owner":
                 await self.restore(box)  # the owner's request gets his models back first
@@ -627,6 +630,8 @@ class BoxLane:
                                  path=path, who=who, shown=shown,
                                  background=background, left=left)  # fmt: skip
         answer = await send()
+        while answer.status_code == 503 and b'"owner_first"' in getattr(answer, "body", b""):
+            answer = await send()  # background_start waits until the owner is done
         if answer.status_code != 404 or b"not loaded" not in answer.body:
             return answer
         box = read_boxes().get(name)
