@@ -671,9 +671,10 @@ class BoxLane:
             return _error(403, f"{name} is not one of your own Tailscale nodes; a friend's "
                           "computer goes in remotes.json, which fences it", "box_not_owned")
         gate = self.gate(name)
-        self._owner_at[name] = time.monotonic()
         cut = None
         person = not (background or who in BACKGROUND_PRINCIPALS)  # benches send no header
+        if person:  # a bench's calls are not him using the box (2026-11-30)
+            self._owner_at[name] = time.monotonic()
         if not person:
             mark, cut = await gate.background_start()
         else:
@@ -951,6 +952,12 @@ class BoxLane:
             self._guest_at[box.name] = time.monotonic()
             self._watch_restore()
         return None if loaded.status_code == 200 else loaded
+
+    async def restore_guest_swap(self, box: Box) -> None:
+        """Puts back what a guest swapped out on `box`; the owner's own swap stays."""
+        entry = self._swapped.get(box.name)
+        if entry is not None and entry.get("by") != "owner":
+            await self.restore(box)
 
     async def restore_all(self) -> None:
         """Puts back every box a guest swapped, before an owner's `any-local` is routed; the

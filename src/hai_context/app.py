@@ -121,6 +121,31 @@ def busy_path() -> Path:
     return Path(os.environ.get("HAI_BUSY_FILE", DEFAULT_BUSY_FILE)).expanduser()
 
 
+def _until_or_refusal(raw: object) -> float | None | Response:
+    """A declared end as epoch seconds (None clears it), or the 400 that refuses it: epoch
+    seconds or an ISO-8601 time with its zone, within the next 48 hours."""
+    if raw is None:
+        return None
+    try:
+        if isinstance(raw, bool):
+            raise ValueError
+        if isinstance(raw, int | float):
+            until = float(raw)
+        elif isinstance(raw, str):
+            stamp = datetime.fromisoformat(raw)
+            if stamp.tzinfo is None:  # a local time is a guess at the zone
+                raise ValueError
+            until = stamp.timestamp()
+        else:
+            raise TypeError
+    except (ValueError, TypeError, OverflowError, OSError):
+        return _error(400, "until must be epoch seconds, an ISO-8601 time or null",
+                      "invalid_request")  # fmt: skip
+    if not time.time() < until <= time.time() + BUSY_MAX_S:
+        return _error(400, "until must be within the next 48 hours", "invalid_request")
+    return until
+
+
 def read_busy() -> dict[str, dict]:
     """`{lane: {"until": epoch, "label": str, "models"?: [str]}}`, absent when none. An unreadable
     file is logged and read as none: a display flag never stops the proxy from booting."""
@@ -786,23 +811,9 @@ def create_app(
                 and all(isinstance(m, str) and 0 < len(m) <= 200 for m in models)):
             return _error(400, f"models must be a list of at most {BUSY_MAX_MODELS} model ids",
                           "invalid_request")  # fmt: skip
-        until: float | None = None
-        if raw is not None:
-            try:
-                if isinstance(raw, bool):
-                    raise ValueError
-                if isinstance(raw, int | float):
-                    until = float(raw)
-                else:
-                    stamp = datetime.fromisoformat(raw)
-                    if stamp.tzinfo is None:  # a local time is a guess at the zone
-                        raise ValueError
-                    until = stamp.timestamp()
-            except (ValueError, TypeError, OverflowError, OSError):
-                return _error(400, "until must be epoch seconds, an ISO-8601 time or null",
-                              "invalid_request")  # fmt: skip
-            if not time.time() < until <= time.time() + BUSY_MAX_S:
-                return _error(400, "until must be within the next 48 hours", "invalid_request")
+        until = _until_or_refusal(raw)
+        if isinstance(until, Response):
+            return until
         lanes[name].declare_busy(until, label, models)
         try:
             write_busy(name, until, label, models)
@@ -810,6 +821,33 @@ def create_app(
             logger.warning("could not keep the busy-until of %s past a restart", name,
                            exc_info=True)
         return JSONResponse({"box": name, "busy_until": until})
+
+    async def guests_hold(request: Request) -> JSONResponse:
+        """A bench holds a box for one cell: `{"box": "<name>", "until": <epoch seconds or
+        ISO-8601>|null}`, null at the cell's end. A friend who picks another model waits for
+        the gap between cells, and a new hold returns only once the friend has had the answer
+        and the box runs what it ran before. Only the cockpit's backend, which benches use."""
+        who = principal(request.headers, config.tokens)
+        if who is None:
+            return _error(401, "local token missing or wrong", "invalid_api_key")
+        if who != SURFACE:
+            return _error(403, f"principal {who!r} may not hold a box: that is the {SURFACE}'s",
+                          "principal_forbidden")  # fmt: skip
+        try:
+            body = await request.json()
+            name, raw = body["box"], body["until"]
+        except (ValueError, KeyError, TypeError):
+            return _error(400, "expected a JSON body with box and until", "invalid_request")
+        box = read_boxes().get(name) if isinstance(name, str) else None
+        if box is None:
+            return _error(400, "box must be a box in boxes.json", "invalid_request")
+        until = _until_or_refusal(raw)
+        if isinstance(until, Response):
+            return until
+        await box_lane.gate(name).hold(until)
+        if until is not None:
+            await box_lane.restore_guest_swap(box)  # before the cell's first call, not in it
+        return JSONResponse({"box": name, "held_until": until})
 
     async def guests_usage(request: Request) -> JSONResponse:
         """What the owner's guests used, from the door's token counts: per login today and over
@@ -2083,6 +2121,7 @@ def create_app(
             Route("/v1/tokens/spent", tokens_spent),
             Route("/v1/guests/usage", guests_usage),
             Route("/v1/guests/busy", guests_busy, methods=["POST"]),
+            Route("/v1/guests/hold", guests_hold, methods=["POST"]),
             Route("/v1/guests/queue", guests_queue),
             Route("/v1/guests/reviews", guests_reviews),
             Route("/v1/models", models_route, methods=["GET"]),

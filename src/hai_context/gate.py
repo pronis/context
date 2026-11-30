@@ -188,6 +188,7 @@ class Ticket:
     ready: asyncio.Future[None]
     cancel: asyncio.Event = field(default_factory=asyncio.Event)
     turn: bool = False  # sent on its turn past the owner, so an owner request does not cut it
+    swap: bool = False  # needs another model than the box runs: waits while a job holds it
 
 
 class Gate:
@@ -213,6 +214,8 @@ class Gate:
         self._busy_label = ""
         self._busy_models: frozenset[str] | None = None  # what the job needs; None: not said
         self._waiters: list[asyncio.Future[None]] = []  # woken at every change, they re-check
+        self._held_until: float | None = None  # epoch seconds: a job's cell runs (`hold`)
+        self._held_timer: asyncio.TimerHandle | None = None
         self.pace = Pace()
 
     @property
@@ -376,7 +379,11 @@ class Gate:
         turn = after is not None and self._streak >= after
         if self._owners and not turn:
             return
-        ticket = self.order()[0]
+        held = self.held()
+        ready = [t for t in self.order() if not (held and t.swap)]
+        if not ready:
+            return
+        ticket = ready[0]
         self._queue.remove(ticket)
         self._running = ticket
         ticket.turn = bool(self._owners)
@@ -385,9 +392,11 @@ class Gate:
         self._watch = asyncio.get_running_loop().create_task(self._yield_to_gpu(ticket.cancel))
         ticket.ready.set_result(None)
 
-    def enqueue_guest(self, login: str = "") -> Ticket:
-        """Join the queue; `admitted` waits for the turn."""
-        ticket = Ticket(login, next(self._seq), asyncio.get_running_loop().create_future())
+    def enqueue_guest(self, login: str = "", swap: bool = False) -> Ticket:
+        """Join the queue; `admitted` waits for the turn. A `swap` ticket also waits while a
+        job holds the box (`hold`)."""
+        ticket = Ticket(login, next(self._seq), asyncio.get_running_loop().create_future(),
+                        swap=swap)  # fmt: skip
         self._queue.append(ticket)
         self._pump()
         return ticket
@@ -440,6 +449,27 @@ class Gate:
         self._busy_models = frozenset(models) if until is not None and models is not None \
             else None
 
+    def held(self) -> bool:
+        """A job's cell runs on this box: a guest who needs another model waits for the gap."""
+        return self._held_until is not None and self._held_until > time.time()
+
+    async def hold(self, until: float | None) -> None:
+        """A job (a bench) holds the box for one cell, until it clears the hold (None) or
+        `until` (epoch seconds) passes, so a killed job frees it by itself. A new hold waits
+        until every guest who was waiting for a model swap has had its answer: that is the gap
+        between two cells, and the next cell starts after it."""
+        if until is not None:
+            await self._until(lambda: not any(t.swap for t in self._queue)
+                              and not (self._running is not None and self._running.swap))
+        self._held_until = until
+        if self._held_timer is not None:
+            self._held_timer.cancel()
+            self._held_timer = None
+        if until is not None:
+            loop = asyncio.get_running_loop()
+            self._held_timer = loop.call_later(max(0.0, until - time.time()), self._pump)
+        self._pump()
+
     def busy_needs(self, model: str) -> bool:
         """Whether the declared job may need `model`: always while it named no models."""
         if self.busy_until() is None:
@@ -467,6 +497,9 @@ class Gate:
             "waiting": [t.login for t in self.order()],
             **({"busy_label": self._busy_label} if self.busy_until() is not None else {}),
             **self._declared(),
+            # A job's cell holds the box (`hold`), and the guests waiting for the gap after it.
+            **({"held_until": self._held_until} if self.held() else {}),
+            **({"gap_waiting": n} if (n := sum(t.swap for t in self._queue)) else {}),
         }
 
     def load(self) -> dict:

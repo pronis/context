@@ -1413,14 +1413,24 @@ def create_guest_app(
                 media_type=content_type,
             )
 
-        ticket = holder.enqueue_guest(login)
+        swap = False
+        if on_box is not None and boxes is not None and login in settings.pickers:
+            try:
+                running = await boxes.loaded(on_box[0])
+            except (httpx.HTTPError, ValueError, AttributeError):
+                running = []  # `wake` answers that the box did not answer
+            swap = bool(running) and body["model"] not in running
+        ticket = holder.enqueue_guest(login, swap=swap)
+        # A swap waits for the gap between a job's cells, however long the cell (run U's ran
+        # up to 46 min): no `queue_timeout` for it, the stream's comments keep it alive.
+        wait_s = None if swap else settings.queue_wait_s
         if not ticket.ready.done() and body["stream"]:
-            return queued(holder, ticket, settings.queue_wait_s, unmark, answer)
+            return queued(holder, ticket, wait_s, unmark, answer)
         cancel: asyncio.Event | None = None
         handed_off = False
         try:
             try:
-                cancel = await holder.admitted(ticket, settings.queue_wait_s)
+                cancel = await holder.admitted(ticket, wait_s)
             except TimeoutError:
                 return JSONResponse(QUEUE_TIMEOUT_ERROR, status_code=503)
             if await request.is_disconnected():
@@ -1438,7 +1448,7 @@ def create_guest_app(
     def queued(
         holder: Gate,
         ticket: Ticket,
-        wait_s: float,
+        wait_s: float | None,
         unmark: Callable[[], None],
         answer: Callable[[asyncio.Event], Awaitable[Response]],
     ) -> ReleasingStream:
@@ -1462,7 +1472,7 @@ def create_guest_app(
 
         async def frames() -> AsyncIterator[bytes]:
             loop = asyncio.get_running_loop()
-            deadline = loop.time() + wait_s
+            deadline = loop.time() + (float("inf") if wait_s is None else wait_s)
             while not ticket.ready.done():
                 left = deadline - loop.time()
                 if left <= 0:
