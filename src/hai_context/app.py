@@ -52,10 +52,12 @@ from hai_context.egress import (
     AUTO,
     CLOUD_EXCLUDED_PROVENANCE,
     LOCAL,
+    PRIVATE_REFUSAL,
     announce_egress,
     describe,
     excluded,
     is_local,
+    private_unapproved,
     provenance_of,
     redact_messages,
     redact_secrets,
@@ -1532,10 +1534,21 @@ def create_app(
                     and (refused := not_cleared(model, True)):
                 return refused
 
+            # A conversation holding the owner's notes, messages or mail leaves his computers
+            # only with his yes, which the engine asks for on this refusal (G4).
+            private = private_unapproved(request.headers)
+
+            def kept_home(where_to: str) -> JSONResponse:
+                return _error(403, f"this conversation holds the owner's private material"
+                                   f" ({private}); sending it to {where_to} needs his approval",
+                              PRIVATE_REFUSAL)  # fmt: skip
+
             # The metered cloud lane for an agent: a body naming one of the few
             # pass-through models leaves the box from here instead of going to the local
             # upstream, with the caps, the fence, the descriptor and the ledger on it.
             if cloud_config.passes_through(model) and isinstance(payload, dict):
+                if private:
+                    return kept_home("a cloud model")
                 place = (f"a cloud service ({cloud_config.service}): this conversation leaves the"
                          " owner's computers, and it is paid for")
                 request.state.answered_by = model
@@ -1543,6 +1556,8 @@ def create_app(
             # `any-shared` is whichever model a remote lends right now, so a tier can carry it
             # without a friend's name (a bench-only tier, D.141).
             if model == ANY_SHARED and isinstance(payload, dict):
+                if private:
+                    return kept_home("a friend's model")
                 if (lent := await remote_lane.first()) is None:
                     return _error(503, "no remote lends a model right now", "model_not_found")
                 model = lent
@@ -1550,7 +1565,14 @@ def create_app(
                     return refused
             # The menu's "any shared": one of the owner's boxes or a friend's, free first.
             if model == ANY_LENT and isinstance(payload, dict):
-                if (found := lent_first(await lent_listing())) is None:
+                listing = await lent_listing()
+                if private:
+                    # Only the owner's own boxes: a friend's is never picked for it unasked.
+                    listing = [e for e in listing if isinstance(e.get("hai_shared"), dict)
+                               and e["hai_shared"].get("own")]
+                    if lent_first(listing) is None:
+                        return kept_home("a friend's model (none of the owner's own boxes is free)")
+                if (found := lent_first(listing)) is None:
                     return _error(503, "no shared model is free right now: none of your boxes"
                                        " and none of your friends lends one", "model_not_found")
                 model = found["id"]
@@ -1567,6 +1589,8 @@ def create_app(
                         payload=where(target[1], f"{target[0]}, another of the owner's computers"),
                         background=background,
                     )
+                if private:
+                    return kept_home(f"{target[0]}, a computer a friend lends the owner")
                 return await remote_lane.chat(
                     name=target[0],
                     model=target[1],

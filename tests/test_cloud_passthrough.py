@@ -256,3 +256,16 @@ async def test_a_code_request_to_a_cloud_model_is_never_held_to_the_local_table(
     response = await coded(client, {**BODY, "model": model}, {"x-hai-kind": "code"})
     assert response.status_code == 200
     assert [b["model"] for b in upstream.cloud_bodies()] == [model]
+
+
+async def test_a_private_conversation_is_kept_from_the_cloud_without_the_owners_yes(
+    client, upstream
+):
+    """Security review G4: the engine names what the conversation holds of the owner's."""
+    refused = await coded(client, headers={"x-hai-taint": "user_private"})
+    assert refused.status_code == 403
+    assert refused.json()["error"]["code"] == "private_context"
+    assert upstream.cloud_bodies() == []
+
+    await coded(client, headers={"x-hai-taint": "user_private", "x-hai-private-ok": "1"})
+    assert len(upstream.cloud_bodies()) == 1
