@@ -35,6 +35,7 @@ from hai_context.egress import (
     settle_egress,
 )
 from hai_context.guests import STRICT_HEADER, ReleasingStream
+from hai_context.wire import wire_field
 
 DEFAULT_REMOTES_FILE = "~/.config/hai/remotes.json"
 PREFIX = "shared/"
@@ -374,7 +375,7 @@ class RemoteLane:
             listed = response.json()["data"]
             ids = [m["id"] for m in listed if isinstance(m.get("id"), str)]
             loads = {m["id"]: seen for m in listed
-                     if isinstance(m.get("id"), str) and (seen := valid_load(m.get("hai_load")))}
+                     if isinstance(m.get("id"), str) and (seen := valid_load(wire_field(m, "hai_load")))}
             for m in listed:
                 if isinstance(size := m.get("context_length"), int) and size > 0 and m["id"] in ids:
                     self._windows[name, m["id"]] = size

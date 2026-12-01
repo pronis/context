@@ -25,6 +25,7 @@ from hai_context.egress import LOCAL, excluded, provenance_of
 from hai_context.policy import HISTORY, POLICY, Policy, section_of
 from hai_context.refine import Refiner
 from hai_context.window import CONFIGURED
+from hai_context.wire import header
 
 DEFAULT_WINDOW_TOKENS = 8192
 EVICT_AT = POLICY.evict_at
@@ -34,7 +35,7 @@ HEADLINE_QUOTE = 80
 
 # A caller that knows its own conversation says so; nothing in the OpenAI request
 # model does (Fabric Specs §"threadId / runId are not on the wire").
-SESSION_HEADERS = ("x-hai-session", "x-session-id")
+SESSION_HEADERS = ("x-hai-session", "x-session-id")  # read through wire.header: x-pronis-session too
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS compactions (
@@ -120,7 +121,7 @@ def session_key(headers, messages: list[dict]) -> str:
     truncates the middle of the history it resends, so it identifies the scroll to append to.
     """
     for name in SESSION_HEADERS:
-        value = (headers.get(name) or "").strip()
+        value = header(headers, name).strip()
         if value:
             return value
     seed: list[str] = []

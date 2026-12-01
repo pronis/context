@@ -38,6 +38,8 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
+from hai_context.wire import header
+
 PRIORITY_STRICT = "strict"
 PRIORITY_TURNS = "turns"
 OWNER = "owner"
@@ -53,7 +55,7 @@ def is_background(headers, who: str | None = None) -> bool:
     """Whether a request waits as a background job: its headers ask, or `who` is a principal
     that only ever runs jobs."""
     return who in BACKGROUND_PRINCIPALS or \
-        headers.get(PRIORITY_HEADER, "").strip().lower() == BACKGROUND
+        header(headers, PRIORITY_HEADER).strip().lower() == BACKGROUND
 
 
 def _guests():

@@ -37,6 +37,7 @@ from websockets.exceptions import ConnectionClosed
 
 from hai_context import guest_engines, guest_pages, guest_research
 from hai_context.cloud import usage_of, usage_of_answer
+from hai_context.wire import header
 from hai_context.config import Config, reviews_path
 from hai_context.gate import (
     PRIORITY_STRICT,
@@ -1130,7 +1131,7 @@ def create_guest_app(
             return app_readable(request, refusal)
         offers = await boxes.offered(settings.boxes, who in settings.pickers) \
             if boxes is not None and settings.boxes else {}  # fmt: skip
-        strict = request.headers.get(STRICT_HEADER, "").strip() == "1"
+        strict = header(request.headers, STRICT_HEADER, "").strip() == "1"
         on_box = pick_box(offers, settings, request.query_params.get("model", "").lower(), strict)
         lane = boxes.gate(on_box[0].name) if on_box is not None and boxes is not None else gate
         seen = lane.counts()
@@ -1275,7 +1276,7 @@ def create_guest_app(
         if body is None:
             return _error(400, "expected a JSON chat body with messages", "invalid_request")
         wanted = str(body.get("model", "")).lower()
-        strict = request.headers.get(STRICT_HEADER, "").strip() == "1"
+        strict = header(request.headers, STRICT_HEADER, "").strip() == "1"
         from hai_context.boxes import image_count  # boxes.py imports this module
 
         pictured = image_count(body) > 0
@@ -1323,7 +1324,7 @@ def create_guest_app(
         # neither be refused for that guest's chat nor refuse it; the research itself runs one
         # at a time for everyone, so this adds at most one request to a login.
         if hmac.compare_digest(
-            request.headers.get(guest_research.KEY_HEADER, "").encode(), lent_research.key.encode()
+            header(request.headers, guest_research.KEY_HEADER, "").encode(), lent_research.key.encode()
         ):
             marks: set[object] = set()
         else:

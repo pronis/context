@@ -35,6 +35,12 @@ async def test_a_valid_load_rides_beside_hai_shared(config, remotes_file):
     assert entry["hai_shared"] == {"remote": "friend", "available": True}
 
 
+async def test_a_load_in_the_new_spelling_is_read_as_the_old(config, remotes_file):
+    load = {"loaded": True, "waiting": 2, "busy_until": SOON}
+    entry = await listed(config, remotes_file, {"pronis_load": load})
+    assert entry["hai_load"] == load
+
+
 async def test_a_door_that_sends_none_gives_none_not_zeros(config, remotes_file):
     assert "hai_load" not in await listed(config, remotes_file, {})
 

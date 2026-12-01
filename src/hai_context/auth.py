@@ -15,7 +15,7 @@ GATEWAY = "gateway"
 SURFACE = "surface"
 
 # An OpenAI client sends the key as a bearer; the sense adapters send a plain header.
-CREDENTIAL_HEADERS = ("authorization", "x-api-key", "api-key", "x-hai-token")
+CREDENTIAL_HEADERS = ("authorization", "x-api-key", "api-key", "x-pronis-token", "x-hai-token")
 
 
 def presented_token(headers) -> str | None:

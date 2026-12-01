@@ -35,6 +35,7 @@ from hai_context.guests import (
 )
 from hai_context.modeltier import cleared
 from hai_context.remotes import NAME, PREFIX, TAILNET_HOST, _refusal_of, valid_load
+from hai_context.wire import wire_field
 
 if TYPE_CHECKING:
     from hai_context.boxes import BoxLane
@@ -278,7 +279,7 @@ class OwnerDoor:
                                "hai_load": self._gate.load()}]  # fmt: skip
         if self._boxes is not None and read_boxes():
             for row in await self._boxes.models():
-                box = row.get("hai_box")
+                box = wire_field(row, "hai_box")
                 listed.append({**row, "hai_load": self._boxes.gate(box["box"]).load()}
                               if isinstance(box, dict) else row)  # fmt: skip
         return JSONResponse({"object": "list", "data": listed})
@@ -481,7 +482,7 @@ class OwnLane:
             )
             rows = response.json().get("data") if response.status_code == 200 else None
             row = next(r for r in rows if isinstance(r, dict) and r.get("id") == model)
-            seen = row["hai_load"]
+            seen = wire_field(row, "hai_load")
             return int(seen["running"]) + int(seen["queued"])
         except (httpx.HTTPError, TimeoutError, ValueError, AttributeError, TypeError,
                 StopIteration, KeyError):  # fmt: skip
@@ -519,7 +520,7 @@ class OwnLane:
             ident = row.get("id") if isinstance(row, dict) else None
             if not isinstance(ident, str):
                 continue
-            box, own = row.get("hai_box"), row.get("hai_own")
+            box, own = wire_field(row, "hai_box"), wire_field(row, "hai_own")
             if isinstance(box, dict):
                 info: dict[str, object] = {
                     "available": bool(box.get("available")),
@@ -539,7 +540,7 @@ class OwnLane:
                 }
             else:
                 continue  # a door that lists for a guest: not the owner's answer
-            load = valid_load(_friend_words(row.get("hai_load"), bool(info["loaded"])))
+            load = valid_load(_friend_words(wire_field(row, "hai_load"), bool(info["loaded"])))
             out.append({"id": f"{PREFIX}{name}/{ident}", "object": "model", "owned_by": name,
                         "hai_shared": {"remote": name, "own": True, **info},
                         **({"hai_load": load} if load else {})})  # fmt: skip

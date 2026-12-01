@@ -23,6 +23,7 @@ from starlette.routing import Route
 
 from hai_context import thinking, toolcalls
 from hai_context.auth import CREDENTIAL_HEADERS, GATEWAY, SURFACE, principal, redact
+from hai_context.wire import has_header, header
 from hai_context.boxes import ANY_LOCAL, BoxLane, box_target, read_boxes, read_last
 from hai_context.cloud import (
     PASSTHROUGH_PURPOSE,
@@ -1011,8 +1012,8 @@ def create_app(
                 f" is the {GATEWAY}'s, and cloud.PRINCIPAL_PURPOSES names what else may use it",
                 "principal_forbidden",
             )
-        reason = request.headers.get(REASON_HEADER, "").strip() or "unstated"
-        task = request.headers.get(TASK_HEADER, "").strip() or key
+        reason = header(request.headers, REASON_HEADER, "").strip() or "unstated"
+        task = header(request.headers, TASK_HEADER, "").strip() or key
         if not config.cloud.configured:
             return _error(
                 503,
@@ -1193,8 +1194,8 @@ def create_app(
                 "cloud_unconfigured",
             )
         model = str(payload.get("model") or "")
-        task = request.headers.get(TASK_HEADER, "").strip() or key
-        reason = request.headers.get(REASON_HEADER, "").strip() or "an agent's own request"
+        task = header(request.headers, TASK_HEADER, "").strip() or key
+        reason = header(request.headers, REASON_HEADER, "").strip() or "an agent's own request"
 
         # The exit half of the fence, over the body that actually goes on the wire.
         redactions, prompt_tokens = redact_messages(payload)
@@ -1344,7 +1345,7 @@ def create_app(
             elif (
                 request.method == "POST"
                 and request.url.path.endswith("/chat/completions")
-                and ESCALATE_HEADER not in request.headers
+                and not has_header(request.headers, ESCALATE_HEADER)
                 and model != ANY_LOCAL  # resolved later, to a box or to this card
                 and model != ANY_SHARED  # resolved later, to a friend's door
                 and shared_target(model) is None
@@ -1364,7 +1365,7 @@ def create_app(
             answer.headers[ANSWERED_BY_HEADER] = served
         if isinstance(answer, StreamingResponse) and thinking.lane_of(
             principal(request.headers, config.tokens) or "",
-            request.headers.get(TASK_HEADER, "").strip(),
+            header(request.headers, TASK_HEADER, "").strip(),
         ) == thinking.CHAT:
             answer.body_iterator = cut_off(answer.body_iterator)
         return answer
@@ -1421,7 +1422,7 @@ def create_app(
             # What we are about to forward, by our own count — the header below compares
             # this against the configured window, never against what the upstream actually has.
             tracked_tokens = scroll.live_tokens(key)
-            purpose = request.headers.get(ESCALATE_HEADER, "").strip()
+            purpose = header(request.headers, ESCALATE_HEADER, "").strip()
             if purpose:
                 return await escalate(request, key, purpose, who)
             # Four additive rewrites of the same parsed payload, none touching the scroll
@@ -1454,8 +1455,8 @@ def create_app(
             # loop already carries its persona from the builder, and a caller
             # that names no audience keeps exactly today's behaviour.
             if isinstance(payload, dict) and isinstance(payload.get("messages"), list):
-                audience = resolve_audience(request.headers.get(AUDIENCE_HEADER), who)
-                kind = (request.headers.get(KIND_HEADER) or "").strip().lower() or None
+                audience = resolve_audience(header(request.headers, AUDIENCE_HEADER), who)
+                kind = (header(request.headers, KIND_HEADER) or "").strip().lower() or None
                 identified = inject_identity(payload["messages"], audience, kind=kind)
                 if identified is not payload["messages"]:
                     payload["messages"] = identified
@@ -1492,15 +1493,15 @@ def create_app(
                     events,
                     caps_now(),
                     key,
-                    request.headers.get(TASK_HEADER, "").strip() or key,
+                    header(request.headers, TASK_HEADER, "").strip() or key,
                 )
             ):
                 payload_changed = True
             # The owner's chat is told which model answers and where (objective 3, 2026-11-12):
             # the engine cannot know, since the lane is picked here, after it asked.
             # A caller naming an audience is composed a persona here, so it is not the engine.
-            chat_lane = thinking.lane_of(who, request.headers.get(TASK_HEADER, "").strip()) \
-                == thinking.CHAT and not request.headers.get(AUDIENCE_HEADER)
+            chat_lane = thinking.lane_of(who, header(request.headers, TASK_HEADER, "").strip()) \
+                == thinking.CHAT and not header(request.headers, AUDIENCE_HEADER)
 
             def where(answering: str, place: str) -> Any:
                 # The engine's chat always opens on its system prompt; a bare body is a script's.
@@ -1513,7 +1514,7 @@ def create_app(
 
             # A request that names its kind of work is served only by a model cleared for it
             # (D.150); a header outside `KINDS` is no kind, so it is not checked.
-            need = (request.headers.get(KIND_HEADER) or "").strip().lower()
+            need = (header(request.headers, KIND_HEADER) or "").strip().lower()
             need = need if need in KINDS else None
 
             def not_cleared(name: str | None, named: bool = False) -> JSONResponse | None:
@@ -1572,8 +1573,8 @@ def create_app(
                     payload=where(target[1], f"{target[0]}, a computer a friend lends the owner"),
                     path=path,
                     key=key,
-                    task=request.headers.get(TASK_HEADER, "").strip() or key,
-                    reason=request.headers.get(REASON_HEADER, "").strip()
+                    task=header(request.headers, TASK_HEADER, "").strip() or key,
+                    reason=header(request.headers, REASON_HEADER, "").strip()
                     or "an agent's own request on a shared model",
                     who=who,
                 )
@@ -1623,13 +1624,13 @@ def create_app(
                 payload = where(card, "the owner's own computer, this one")
                 payload_changed = True
             if isinstance(payload, dict) and thinking.turn_on(
-                payload, who, request.headers.get(TASK_HEADER, "").strip()
+                payload, who, header(request.headers, TASK_HEADER, "").strip()
             ):
                 thinking_on = payload_changed = True
             # The engine's chat asks for a whole reply. Read as a stream it is the same
             # reply, and the reasoning can be shown while it is written.
             if (messages is not None and isinstance(payload, dict) and not payload.get("stream")
-                    and thinking.lane_of(who, request.headers.get(TASK_HEADER, "").strip())
+                    and thinking.lane_of(who, header(request.headers, TASK_HEADER, "").strip())
                     == thinking.CHAT):
                 payload["stream"] = True
                 payload["stream_options"] = {"include_usage": True}
