@@ -42,6 +42,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from hai_context.name import NAME
 
@@ -142,26 +143,40 @@ def _private_words() -> list[tuple[str, str]]:
                     for line in lines if line.strip() and not line.lstrip().startswith("#")]
 
 
-def _forgejo_login(repo: Path) -> str:
-    """The account this box pushes the shared pages as, or "" when none is stored.
+# The names git_sync.py syncs with: forgejo until a box moves to GitHub, then origin.
+_SYNC_REMOTES = ("forgejo", "origin")
 
-    Read through `git credential fill` for the `forgejo` remote, so the token never
-    leaves git's own helper; prompts are off, so a box with no stored credential
-    gets "" rather than a password window."""
+
+def _push_login(repo: Path) -> tuple[str, str]:
+    """The account this box pushes the shared pages as, and the noreply address naming it.
+
+    Read through `git credential fill` for the checkout's sync remote (`forgejo`, else
+    `origin`), so the token never leaves git's own helper; prompts are off, so a box with
+    no stored credential gets ("", "") rather than a password window. A GitHub remote gets
+    `<login>@users.noreply.github.com`: GitHub links a commit to the account only with the
+    numeric-id form `<id>+<login>@...`, which needs a network call, so the author name
+    carries the attribution."""
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "true",
            "SSH_ASKPASS": "true"}
     try:
-        url = subprocess.run(["git", "-C", str(repo), "config", "--get", "remote.forgejo.url"],
-                             capture_output=True, text=True, timeout=10).stdout.strip()
+        for remote in _SYNC_REMOTES:
+            url = subprocess.run(
+                ["git", "-C", str(repo), "config", "--get", f"remote.{remote}.url"],
+                capture_output=True, text=True, timeout=10).stdout.strip()
+            if url:
+                break
         if not url.startswith(("http://", "https://")):
-            return ""
+            return "", ""
         filled = subprocess.run(["git", "-C", str(repo), "credential", "fill"],
                                 input=f"url={url}\n\n", capture_output=True, text=True,
                                 timeout=10, env=env).stdout
     except (OSError, subprocess.SubprocessError):
-        return ""
-    return next((line.removeprefix("username=") for line in filled.splitlines()
-                 if line.startswith("username=")), "")
+        return "", ""
+    login = next((line.removeprefix("username=") for line in filled.splitlines()
+                  if line.startswith("username=")), "")
+    github = urlsplit(url).hostname == "github.com"
+    domain = "users.noreply.github.com" if github else "noreply.forgejo"
+    return login, f"{login}@{domain}" if login else ""
 
 
 def personal_mark(text: str) -> str | None:
@@ -521,10 +536,10 @@ class MemoryField:
         }
         shared = self.shared_dir is not None and "generated_by" not in metadata
         if shared:
-            # The person (D.52) by the Forgejo account the shared repository already
+            # The person (D.52) by the account the shared repository already
             # shows on every push (D.147): a hostname or login would name this box
             # on every box that pulls the page.
-            if login := _forgejo_login(self.shared_root):
+            if login := _push_login(self.shared_root)[0]:
                 frontmatter["author"] = login
         else:
             # The box that wrote it (D.35): a page seeded from local repos or
@@ -665,9 +680,8 @@ class MemoryField:
         repo = str(self.shared_root)
         # The commit names the same account as the page (D.147), not the box's git
         # identity, which carries a personal email into every box's history.
-        login = _forgejo_login(Path(repo))
-        who = ["-c", f"user.name={login}", "-c", f"user.email={login}@noreply.forgejo"] \
-            if login else []
+        login, email = _push_login(Path(repo))
+        who = ["-c", f"user.name={login}", "-c", f"user.email={email}"] if login else []
         steps = [
             ["add", "-A", "--", str(path)],
             [*who, "commit", "-q", "-m", message, "--", str(path)],

@@ -59,6 +59,21 @@ def test_a_learned_page_lands_in_the_shared_checkout_committed(field, shared):
     assert f"pages/{page.page_id}.md" in _git(shared, "show", "--name-only", "HEAD")
 
 
+def test_a_github_sync_remote_names_the_author_with_githubs_noreply_address(field, shared):
+    """After the move to GitHub the checkout has `origin` only.
+
+    The commit author is the login, at GitHub's noreply domain."""
+    _git(shared, "remote", "remove", "forgejo")
+    _git(shared, "remote", "add", "origin", "https://github.com/pronis/memoryfield.git")
+
+    page = field.write("The sync remote is origin after the cutover.", provenance="tool_observed",
+                       metadata={"title": "sync remote"})
+
+    assert page.frontmatter["author"] == "tester-login"
+    name, address = _git(shared, "log", "-1", "--format=%an%n%ae").split()
+    assert (name, address) == ("tester-login", f"{name}@users.noreply.github.com")
+
+
 def test_a_box_with_no_stored_credential_names_no_author(field, shared):
     _git(shared, "config", "--unset-all", "credential.helper")
     _git(shared, "config", "--add", "credential.helper", "")
