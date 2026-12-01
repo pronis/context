@@ -736,7 +736,7 @@ async def test_any_shared_from_the_menu_with_nothing_lent_is_a_503_and_no_menu_r
     assert net.local.chats == [] and owner.state.ledger.egress_entries() == []
 
 
-# --- a conversation holding the owner's private material (security review G4) ----------------
+# --- a conversation holding the owner's private material ---------------------------------------
 
 PRIVATE = {**OWNER, "x-pronis-taint": "external,user_private"}
 

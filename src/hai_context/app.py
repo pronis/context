@@ -1534,13 +1534,14 @@ def create_app(
                     and (refused := not_cleared(model, True)):
                 return refused
 
-            # A conversation holding the owner's notes, messages or mail leaves his computers
-            # only with his yes, which the engine asks for on this refusal (G4).
+            # A conversation holding the owner's notes, messages or mail leaves the owner's
+            # computers only with a yes, which the engine asks for on this refusal.
             private = private_unapproved(request.headers)
 
             def kept_home(where_to: str) -> JSONResponse:
                 return _error(403, f"this conversation holds the owner's private material"
-                                   f" ({private}); sending it to {where_to} needs his approval",
+                                   f" ({private}); sending it to {where_to} needs"
+                                   " the owner's approval",
                               PRIVATE_REFUSAL)  # fmt: skip
 
             # The metered cloud lane for an agent: a body naming one of the few

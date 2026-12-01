@@ -258,9 +258,9 @@ def provenance_of(message: dict) -> str:
     return value if isinstance(value, str) and value else LOCAL
 
 
-# The engine names what a conversation holds of the owner's (security review G4): his notes,
-# messages, mail, or what looks like PII or a secret. Such a conversation never leaves his own
-# computers, to a friend's box or a cloud model, unless the engine asked him and he said yes.
+# The engine names what a conversation holds of the owner's: notes, messages, mail, or what
+# looks like PII or a secret. Such a conversation never leaves the owner's own computers, to a
+# friend's box or a cloud model, unless the engine asked and the owner said yes.
 # Spelled the old way for wire.header, which also reads (and prefers) x-pronis-taint and
 # x-pronis-private-ok, the spelling the engine sends.
 TAINT_HEADER = "x-hai-taint"
