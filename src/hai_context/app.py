@@ -23,7 +23,6 @@ from starlette.routing import Route
 
 from hai_context import thinking, toolcalls
 from hai_context.auth import CREDENTIAL_HEADERS, GATEWAY, SURFACE, principal, redact
-from hai_context.wire import has_header, header
 from hai_context.boxes import ANY_LOCAL, BoxLane, box_target, read_boxes, read_last
 from hai_context.cloud import (
     PASSTHROUGH_PURPOSE,
@@ -108,6 +107,7 @@ from hai_context.tokenjuice import JuiceStash, parse_range, squeeze
 from hai_context.tokens import TokenCounter, estimate
 from hai_context.toolschemas import compact_tools
 from hai_context.window import WindowProbe
+from hai_context.wire import has_header, header
 
 logger = logging.getLogger(__name__)
 

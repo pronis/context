@@ -35,7 +35,8 @@ HEADLINE_QUOTE = 80
 
 # A caller that knows its own conversation says so; nothing in the OpenAI request
 # model does (Fabric Specs §"threadId / runId are not on the wire").
-SESSION_HEADERS = ("x-hai-session", "x-session-id")  # read through wire.header: x-pronis-session too
+# Read through wire.header, so x-pronis-session counts too.
+SESSION_HEADERS = ("x-hai-session", "x-session-id")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS compactions (

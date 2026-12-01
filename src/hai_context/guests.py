@@ -37,7 +37,6 @@ from websockets.exceptions import ConnectionClosed
 
 from hai_context import guest_engines, guest_pages, guest_research
 from hai_context.cloud import usage_of, usage_of_answer
-from hai_context.wire import header
 from hai_context.config import Config, reviews_path
 from hai_context.gate import (
     PRIORITY_STRICT,
@@ -52,6 +51,7 @@ from hai_context.instructions import stamp_system
 from hai_context.memory.memoryfield import MemoryField, field_from_env
 from hai_context.name import NAME
 from hai_context.reviews import Reviews, valid
+from hai_context.wire import header
 
 if TYPE_CHECKING:
     from hai_context.boxes import BoxLane
@@ -1324,7 +1324,8 @@ def create_guest_app(
         # neither be refused for that guest's chat nor refuse it; the research itself runs one
         # at a time for everyone, so this adds at most one request to a login.
         if hmac.compare_digest(
-            header(request.headers, guest_research.KEY_HEADER, "").encode(), lent_research.key.encode()
+            header(request.headers, guest_research.KEY_HEADER, "").encode(),
+            lent_research.key.encode(),
         ):
             marks: set[object] = set()
         else:

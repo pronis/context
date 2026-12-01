@@ -1,4 +1,4 @@
-"""The `x-pronis-*` headers and `pronis_*` fields are read exactly as the older `x-hai-*` and `hai_*`.
+"""The `x-pronis-*` headers and `pronis_*` fields are read exactly as the older `x-hai-*`, `hai_*`.
 
 An older peer still sends the old names and a newer one the new, so each reader takes both.
 """
