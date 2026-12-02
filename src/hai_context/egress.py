@@ -24,11 +24,13 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from hai_context.policy import IDENTITY, RETRIEVED, TASK
 from hai_context.tokens import estimate
+from hai_context.wire import header
 
 LOCAL = "local"
 # Prefixes, matched against a turn's provenance tag. `texting:whatsapp`, `texting:discord`,
@@ -256,11 +258,35 @@ def provenance_of(message: dict) -> str:
     return value if isinstance(value, str) and value else LOCAL
 
 
+# The engine names what a conversation holds of the owner's: notes, messages, mail, or what
+# looks like PII or a secret. Such a conversation never leaves the owner's own computers, to a
+# friend's box or a cloud model, unless the engine asked and the owner said yes.
+# Spelled the old way for wire.header, which also reads (and prefers) x-pronis-taint and
+# x-pronis-private-ok, the spelling the engine sends.
+TAINT_HEADER = "x-hai-taint"
+PRIVATE_OK_HEADER = "x-hai-private-ok"
+PRIVATE_LABELS = frozenset({"user_private", "pii", "secret"})
+PRIVATE_REFUSAL = "private_context"
+
+
+def private_unapproved(headers: Mapping[str, str]) -> str:
+    """The private labels a request carries without the owner's yes, joined; "" when none."""
+    said = {label.strip().lower() for label in header(headers, TAINT_HEADER).split(",")}
+    labels = said & PRIVATE_LABELS
+    if not labels or header(headers, PRIVATE_OK_HEADER).strip() == "1":
+        return ""
+    return ", ".join(sorted(labels))
+
+
 def excluded(provenance: str, prefixes: tuple[str, ...] = CLOUD_EXCLUDED_PROVENANCE) -> bool:
     return any(provenance.startswith(prefix) for prefix in prefixes)
 
 
 __all__ = [
+    "PRIVATE_OK_HEADER",
+    "PRIVATE_REFUSAL",
+    "TAINT_HEADER",
+    "private_unapproved",
     "AUTO",
     "CLOUD_EXCLUDED_PROVENANCE",
     "EXEMPT_ENV",

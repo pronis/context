@@ -734,3 +734,46 @@ async def test_any_shared_from_the_menu_with_nothing_lent_is_a_503_and_no_menu_r
     assert response.status_code == 503
     assert response.json()["error"]["message"].startswith("no shared model is free right now")
     assert net.local.chats == [] and owner.state.ledger.egress_entries() == []
+
+
+# --- a conversation holding the owner's private material ---------------------------------------
+
+PRIVATE = {**OWNER, "x-pronis-taint": "external,user_private"}
+
+
+@pytest.mark.parametrize("model", ["shared/friend/model-a", "any-shared", "shared/any"])
+async def test_a_private_conversation_never_reaches_a_friend_unapproved(
+    owner, remotes_on, net, friend_model, model
+):
+    response = await post(owner, asked(model=model), PRIVATE)
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "private_context"
+    assert friend_model.chats == []
+    assert [p for m, p, _, _ in net.seen if m == "POST"] == []
+
+
+async def test_the_owners_yes_lets_it_go_to_the_friend(owner, remotes_on, net, friend_model):
+    response = await post(owner, asked(), {**PRIVATE, "x-pronis-private-ok": "1"})
+
+    assert response.status_code == 200
+    assert len(friend_model.chats) == 1
+    # The labels stay home: the friend's door sees neither header.
+    (_, _, sent, _) = [s for s in net.seen if s[0] == "POST"][0]
+    assert sent and not [name for name in sent if name.endswith(("-taint", "-private-ok"))]
+
+
+@pytest.mark.parametrize("taint", ["", "external,chat"])
+async def test_a_conversation_with_nothing_private_goes_as_before(
+    owner, remotes_on, friend_model, taint
+):
+    response = await post(owner, asked(), {**OWNER, "x-pronis-taint": taint})
+
+    assert response.status_code == 200 and len(friend_model.chats) == 1
+
+
+async def test_a_private_conversation_still_runs_on_this_box(owner, remotes_on, net):
+    response = await post(owner, asked(model="hai-local"), PRIVATE)
+
+    assert response.status_code == 200
+    assert len(net.local.chats) == 1 and net.seen == []
