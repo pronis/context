@@ -190,6 +190,7 @@ def memoryfield_elsewhere(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("PRONIS_MEMORYFIELD_SHARED_ROOT", str(tmp_path / "no-shared-memoryfield"))
     # The owner's private-words list would otherwise decide which test pages may be shared.
     monkeypatch.setenv("PRONIS_PRIVATE_WORDS", str(tmp_path / "no-private-words.txt"))
+    monkeypatch.setenv("PRONIS_MEMORYFIELD_TRUSTED", str(tmp_path / "memoryfield-trusted.txt"))
 
 
 @pytest.fixture(autouse=True)

@@ -390,3 +390,42 @@ def test_category_within_matches_a_kit_package_in_either_spelling():
     assert within("skills/dev/x", "skills/hai-dev") and within("skills/hai-dev", "skills")
     assert not within("skills/devs", "skills/dev") and not within("skills/hai-devs", "skills/dev")
     assert not within("code/dev", "skills/dev") and not within("skills/hai-foo", "skills/foo")
+
+
+def _arrives(shared, name: str, text: str):
+    """A page another box wrote, as the sync's pull leaves it in the checkout."""
+    path = shared / "pages" / f"{name}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"---\ntitle: \"{name}\"\n---\n\n{text}\n")
+    return path
+
+
+def test_a_page_from_another_box_is_hidden_until_this_box_trusts_it(field, shared):
+    old = _arrives(shared, "there-before", "Present when the list began.")
+    assert field.read("there-before") is not None  # the first look trusts what was there
+
+    mine = field.write("This box measured it.", provenance="tool_observed",
+                       metadata={"title": "mine"})
+    theirs = _arrives(shared, "from-elsewhere", "Another box wrote this.")
+    field.reindex()
+
+    assert field.read(mine.page_id) is not None
+    assert field.read("from-elsewhere") is None
+    assert "from-elsewhere" not in [p.page_id for p, _ in field.search("another box wrote", 10)]
+
+    memoryfield.trust(theirs)
+    assert field.read("from-elsewhere") is not None
+    assert old.exists()
+
+
+def test_a_trusted_page_changed_afterwards_is_hidden_again(field, shared):
+    path = _arrives(shared, "edited", "First text.")
+    assert field.read("edited") is not None
+    path.write_text("---\ntitle: \"edited\"\n---\n\nRewritten by someone else.\n")
+    assert field.read("edited") is None
+
+
+def test_a_box_local_page_is_never_gated(field):
+    page = field.write("Generated here.", provenance="tool_observed",
+                       metadata={"title": "local", "generated_by": "seed"})
+    assert field.read(page.page_id) is not None
