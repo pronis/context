@@ -13,11 +13,11 @@ from dataclasses import replace
 import httpx
 import pytest
 
-from hai_context.app import create_app
-from hai_context.cloud import AUTO_MODEL, CloudConfig
-from hai_context.config import Config
-from hai_context.egress import EXEMPT_ENV, LOCAL_ONLY_ENV, LocalOnlyError, Privacy, describe
-from hai_context.ledger import MATCH, MISMATCH, PENDING, UNREPORTED
+from pronis_context.app import create_app
+from pronis_context.cloud import AUTO_MODEL, CloudConfig
+from pronis_context.config import Config
+from pronis_context.egress import EXEMPT_ENV, LOCAL_ONLY_ENV, LocalOnlyError, Privacy, describe
+from pronis_context.ledger import MATCH, MISMATCH, PENDING, UNREPORTED
 from tests.conftest import CLOUD_KEY, TOKEN
 
 CHAT = "/v1/chat/completions"

@@ -23,9 +23,9 @@ import httpx
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response
 
-from hai_context.boxes import MAX_IMAGE_BODY, box_target, guest_name, read_boxes
-from hai_context.gate import BACKGROUND, PRIORITY_HEADER, is_background
-from hai_context.guests import (
+from pronis_context.boxes import MAX_IMAGE_BODY, box_target, guest_name, read_boxes
+from pronis_context.gate import BACKGROUND, PRIORITY_HEADER, is_background
+from pronis_context.guests import (
     ReleasingStream,
     _asleep,
     _read_capped,
@@ -33,14 +33,14 @@ from hai_context.guests import (
     named,
     named_frames,
 )
-from hai_context.modeltier import cleared
-from hai_context.remotes import NAME, PREFIX, TAILNET_HOST, _refusal_of, valid_load
-from hai_context.wire import wire_field
+from pronis_context.modeltier import cleared
+from pronis_context.remotes import NAME, PREFIX, TAILNET_HOST, _refusal_of, valid_load
+from pronis_context.wire import wire_field
 
 if TYPE_CHECKING:
-    from hai_context.boxes import BoxLane
-    from hai_context.config import Config
-    from hai_context.guests import Gate
+    from pronis_context.boxes import BoxLane
+    from pronis_context.config import Config
+    from pronis_context.guests import Gate
 
 CHAT = "/v1/chat/completions"
 LOAD = "/v1/load"

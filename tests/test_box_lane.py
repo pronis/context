@@ -15,13 +15,13 @@ from dataclasses import replace
 import httpx
 import pytest
 
-from hai_context import boxes
-from hai_context.app import create_app
-from hai_context.auth import GATEWAY, SURFACE
-from hai_context.boxes import box_target, read_boxes, usb_url
-from hai_context.cloud import CloudConfig
-from hai_context.egress import Privacy
-from hai_context.guests import create_guest_app
+from pronis_context import boxes
+from pronis_context.app import create_app
+from pronis_context.auth import GATEWAY, SURFACE
+from pronis_context.boxes import box_target, read_boxes, usb_url
+from pronis_context.cloud import CloudConfig
+from pronis_context.egress import Privacy
+from pronis_context.guests import create_guest_app
 from tests.conftest import TOKEN
 from tests.test_guest_door import CHAT, LOGIN, SHARING, ModelServer, chat, talk, within
 
@@ -530,7 +530,7 @@ async def test_a_guest_naming_the_box_model_gets_it_from_the_box(door, lent, tii
 
 
 async def test_a_game_on_the_card_does_not_hold_back_the_box(door, lent, monkeypatch):
-    monkeypatch.setattr("hai_context.guests.gpu_users", lambda **_: ["game"])
+    monkeypatch.setattr("pronis_context.guests.gpu_users", lambda **_: ["game"])
     async with talk(door) as g:
         on_box = await within(g.post(CHAT, json=chat(model="Qwen3-8B"), headers=LOGIN))
         on_card = await within(g.post(CHAT, json=chat(model="model-a"), headers=LOGIN))
@@ -1039,7 +1039,7 @@ async def test_a_picker_swaps_an_idle_box_and_the_owner_gets_his_models_back(
     owner, door, picker, tiiny, quick, caplog
 ):
     owner_away(owner)
-    caplog.set_level(logging.INFO, logger="hai_context.boxes")
+    caplog.set_level(logging.INFO, logger="pronis_context.boxes")
     async with talk(door) as g:
         response = await within(g.post(CHAT, json=chat(model="Qwen3-8B", stream=False),
                                        headers=LOGIN))  # fmt: skip

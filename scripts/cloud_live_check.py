@@ -35,8 +35,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import httpx  # noqa: E402
 
-from hai_context.cloud import CloudConfig, CloudUpstream, usage_of  # noqa: E402
-from hai_context.ledger import ESTIMATE, SENT, UPSTREAM, CloudCall, Ledger  # noqa: E402
+from pronis_context.cloud import CloudConfig, CloudUpstream, usage_of  # noqa: E402
+from pronis_context.ledger import ESTIMATE, SENT, UPSTREAM, CloudCall, Ledger  # noqa: E402
 
 PURPOSE = "cheap"
 # Short enough that the answer cannot run away with the budget, and specific enough

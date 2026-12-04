@@ -1,6 +1,6 @@
 """Activation shim for OpenJarvis's `[plugins] modules` list.
 
-Name *this* module there (`hai_context.memory.plugin`), not `anneal_backend` —
+Name *this* module there (`pronis_context.memory.plugin`), not `anneal_backend` —
 importing this one launches the anneal MCP server and registers it, which is
 exactly the side effect a plugin import is for
 (`openjarvis.system.plugins.load_plugins` imports each configured module once
@@ -25,9 +25,9 @@ from __future__ import annotations
 import os
 import shlex
 
-from hai_context.memory.anneal_backend import register
-from hai_context.memory.composite import register as register_composite
-from hai_context.memory.memoryfield import register_from_env
+from pronis_context.memory.anneal_backend import register
+from pronis_context.memory.composite import register as register_composite
+from pronis_context.memory.memoryfield import register_from_env
 
 #: The shape a deployment sets `HAI_ANNEAL_MCP_COMMAND` to. `--db` is a global
 #: flag and comes *before* the subcommand; there is no `--stdio` (anneal 0.9.9,

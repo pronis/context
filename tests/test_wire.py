@@ -9,11 +9,11 @@ import json
 
 import httpx
 
-from hai_context.app import create_app
-from hai_context.auth import presented_token, redact
-from hai_context.gate import is_background
-from hai_context.scroll import session_key
-from hai_context.wire import has_header, header, wire_field
+from pronis_context.app import create_app
+from pronis_context.auth import presented_token, redact
+from pronis_context.gate import is_background
+from pronis_context.scroll import session_key
+from pronis_context.wire import has_header, header, wire_field
 from tests.conftest import TOKEN
 from tests.test_identity_proxy import CHAT, JUDGE_SOUL, _payload, personas  # noqa: F401
 
@@ -67,7 +67,7 @@ async def test_a_request_with_only_the_new_spelling_is_handled_as_the_old(
 
 
 async def test_an_own_box_row_in_the_new_spelling_is_listed_as_the_old():
-    from hai_context.own import OwnLane
+    from pronis_context.own import OwnLane
 
     rows = [{"id": "qwen", "pronis_box": {"available": True, "loaded": True},
              "pronis_load": {"running": 1, "queued": 2}},

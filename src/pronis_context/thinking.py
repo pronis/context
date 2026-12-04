@@ -22,7 +22,7 @@ import os
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 
-from hai_context.auth import GATEWAY, SURFACE
+from pronis_context.auth import GATEWAY, SURFACE
 
 logger = logging.getLogger(__name__)
 

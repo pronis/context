@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import pytest
 
-from hai_context.cloud import CloudConfig
-from hai_context.egress import LocalOnlyError, Privacy
-from hai_context.refine import CloudRefiner, StubRefiner
-from hai_context.scroll import ScrollStore, Turn, headline_for
+from pronis_context.cloud import CloudConfig
+from pronis_context.egress import LocalOnlyError, Privacy
+from pronis_context.refine import CloudRefiner, StubRefiner
+from pronis_context.scroll import ScrollStore, Turn, headline_for
 
 SESSION = "s1"
 

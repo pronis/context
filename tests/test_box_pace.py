@@ -13,8 +13,8 @@ import time
 import httpx
 
 import tests.test_box_lane as lane
-from hai_context.boxes import read_boxes
-from hai_context.gate import Pace
+from pronis_context.boxes import read_boxes
+from pronis_context.gate import Pace
 from tests.test_box_lane import BOX_URL, OWNER, QWEN, Tiiny, box_chat
 from tests.test_guest_door import CHAT, LOGIN, SHARING, chat, talk, within
 
@@ -128,8 +128,8 @@ async def test_two_owner_chats_reach_the_box_one_after_the_other(config, llama, 
     """The defect behind both drops: requests reached the box together."""
     from dataclasses import replace
 
-    from hai_context.app import create_app
-    from hai_context.auth import GATEWAY, SURFACE
+    from pronis_context.app import create_app
+    from pronis_context.auth import GATEWAY, SURFACE
     from tests.conftest import TOKEN
     from tests.test_box_lane import SURFACE_TOKEN, Net
 
@@ -152,8 +152,8 @@ async def test_two_owner_chats_reach_the_box_one_after_the_other(config, llama, 
 async def test_the_next_request_waits_out_the_rest_the_box_names(config, llama, box_on):
     from dataclasses import replace
 
-    from hai_context.app import create_app
-    from hai_context.auth import GATEWAY, SURFACE
+    from pronis_context.app import create_app
+    from pronis_context.auth import GATEWAY, SURFACE
     from tests.conftest import TOKEN
     from tests.test_box_lane import SURFACE_TOKEN, Net
 
@@ -253,7 +253,7 @@ async def test_each_rest_is_handed_on_as_its_end_in_epoch_seconds():
 
 
 async def test_a_box_lane_rest_is_read_back_by_the_next_lane(owner, tiiny, box_on):
-    from hai_context.boxes import BoxLane, read_rest
+    from pronis_context.boxes import BoxLane, read_rest
 
     box_on(pause_s=60)
     tiiny.run(QWEN)
@@ -315,7 +315,7 @@ async def test_a_person_goes_ahead_of_a_background_request_still_resting():
 
 
 def test_the_person_rest_settings_default_to_the_whole_rest_and_are_checked(boxes_file):
-    from hai_context.boxes import read_boxes
+    from pronis_context.boxes import read_boxes
 
     def write(**extra) -> None:
         boxes_file.write_text(json.dumps({"boxes": {"tiiny": {"url": BOX_URL, **extra}}}))

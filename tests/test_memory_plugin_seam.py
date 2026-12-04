@@ -1,4 +1,4 @@
-"""The `[plugins] modules` seam: does naming `hai_context.memory.plugin` in a
+"""The `[plugins] modules` seam: does naming `pronis_context.memory.plugin` in a
 REAL OpenJarvis system actually land a usable `MemoryRegistry` key?
 
 This is the seam the task asking for this file called out by name, with
@@ -36,7 +36,7 @@ passes) the assertions below are genuine, not a stub. On a machine or CI
 image without that sibling checkout, `pytestmark` below skips the whole file
 with this same explanation instead of failing to collect.
 
-Even with a real `openjarvis` importable, `hai_context.memory.plugin` cannot
+Even with a real `openjarvis` importable, `pronis_context.memory.plugin` cannot
 be exercised end to end here as-is: its module-level code registers
 "anneal" *first*, unconditionally, by launching `HAI_ANNEAL_MCP_COMMAND`
 and only afterwards registers
@@ -49,11 +49,11 @@ already documents as never touching anneal-memory — never at the real
 binary.
 
 The whole harness runs in a subprocess, not in this pytest process:
-importing `hai_context.memory.plugin` mutates process-global state
+importing `pronis_context.memory.plugin` mutates process-global state
 (`openjarvis.system.plugins`'s own `_attempted` cache, the real
 `MemoryRegistry`'s class-level dict) that must never leak into the rest of
 this suite, and a module already attempted once is never retried in the
-same process — a second `load_plugins(["hai_context.memory.plugin"])` in
+same process — a second `load_plugins(["pronis_context.memory.plugin"])` in
 this same interpreter would just replay the first attempt's cached result.
 """
 
@@ -110,7 +110,7 @@ from openjarvis.core.registry import MemoryRegistry
 # The exact call openjarvis.system.builder.SystemBuilder._build() makes,
 # before any registry lookup, with the exact module name examples/memory.toml
 # tells a deployment to put in `[plugins] modules`.
-warnings = load_plugins(["hai_context.memory.plugin"])
+warnings = load_plugins(["pronis_context.memory.plugin"])
 
 print("WARNINGS", warnings)
 print("ANNEAL", MemoryRegistry.contains("anneal"))

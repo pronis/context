@@ -28,10 +28,10 @@ sys.path.insert(0, str(REPO))
 import httpx  # noqa: E402
 import pytest  # noqa: E402
 
-from hai_context.app import create_app  # noqa: E402
-from hai_context.config import Config  # noqa: E402
-from hai_context.policy import HISTORY, IDENTITY, RETRIEVED, TASK  # noqa: E402
-from hai_context.tokenjuice import FLOOR_BYTES, MARKER_RE  # noqa: E402
+from pronis_context.app import create_app  # noqa: E402
+from pronis_context.config import Config  # noqa: E402
+from pronis_context.policy import HISTORY, IDENTITY, RETRIEVED, TASK  # noqa: E402
+from pronis_context.tokenjuice import FLOOR_BYTES, MARKER_RE  # noqa: E402
 from tests.conftest import CLOUD_KEY, TOKEN, FakeUpstream  # noqa: E402
 from tests.support import fake_mcp, fake_openjarvis  # noqa: E402
 
@@ -62,7 +62,7 @@ def anneal_continuity() -> tuple[str, tuple, str]:
     registry._entries = {}
     client = fake_mcp.FakeAnnealClient()
     client.initialize()
-    from hai_context.memory.anneal_backend import register
+    from pronis_context.memory.anneal_backend import register
 
     register(client, operator="integration")
     keys = registry.keys()
@@ -340,7 +340,7 @@ async def main() -> int:
         db_path=tmp / "transcripts.sqlite3",
         window_tokens=400,
     )
-    from hai_context.cloud import CloudConfig
+    from pronis_context.cloud import CloudConfig
 
     config = replace(config, cloud=CloudConfig(api_key=CLOUD_KEY))
     app = create_app(config, httpx.AsyncClient(transport=upstream))

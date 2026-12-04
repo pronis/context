@@ -11,8 +11,8 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from hai_context.app import local_day_bounds
-from hai_context.store import TranscriptStore
+from pronis_context.app import local_day_bounds
+from pronis_context.store import TranscriptStore
 from tests.conftest import TOKEN
 
 AUTH = {"authorization": f"Bearer {TOKEN}"}

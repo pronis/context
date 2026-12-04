@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from hai_context.config import DEFAULT_PORT, Config, ConfigError, read_token
+from pronis_context.config import DEFAULT_PORT, Config, ConfigError, read_token
 
 
 def test_token_is_read_from_its_file(tmp_path):

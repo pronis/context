@@ -20,7 +20,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from hai_context.identity import KINDS
+from pronis_context.identity import KINDS
 
 logger = logging.getLogger(__name__)
 

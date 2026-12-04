@@ -13,9 +13,9 @@ from pathlib import Path
 import httpx
 import pytest
 
-from hai_context.app import create_app
-from hai_context.auth import GATEWAY, principal
-from hai_context.config import Config, ConfigError, read_tokens, token_for
+from pronis_context.app import create_app
+from pronis_context.auth import GATEWAY, principal
+from pronis_context.config import Config, ConfigError, read_tokens, token_for
 from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"
@@ -209,7 +209,7 @@ async def test_an_unknown_token_is_still_a_401_not_a_403(peers):
 async def test_the_omp_agents_spend_on_the_code_lane_and_nothing_wider(config, upstream):
     """The agents' own token (`omp`): what a cloud coding tier calls through, and no
     escalation for any other purpose — it is a secret the agent can read."""
-    from hai_context.cloud import PASSTHROUGH_MODELS
+    from pronis_context.cloud import PASSTHROUGH_MODELS
 
     app = create_app(replace(config, tokens={GATEWAY: TOKEN, "omp": "omp-only-secret"}),
                      httpx.AsyncClient(transport=upstream))

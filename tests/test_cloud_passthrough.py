@@ -19,9 +19,9 @@ from dataclasses import replace
 import httpx
 import pytest
 
-from hai_context.app import create_app
-from hai_context.cloud import PASSTHROUGH_MODELS, PASSTHROUGH_RESERVE_USD
-from hai_context.ledger import BLOCKED, ESTIMATE, SENT, UPSTREAM, Caps
+from pronis_context.app import create_app
+from pronis_context.cloud import PASSTHROUGH_MODELS, PASSTHROUGH_RESERVE_USD
+from pronis_context.ledger import BLOCKED, ESTIMATE, SENT, UPSTREAM, Caps
 from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"

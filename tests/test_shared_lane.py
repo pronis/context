@@ -17,12 +17,12 @@ import httpx
 import pytest
 from starlette.requests import ClientDisconnect
 
-from hai_context import remotes
-from hai_context.app import create_app
-from hai_context.cloud import CloudConfig
-from hai_context.egress import Privacy
-from hai_context.guests import STRICT_HEADER, create_guest_app
-from hai_context.remotes import read_remotes, shared_target
+from pronis_context import remotes
+from pronis_context.app import create_app
+from pronis_context.cloud import CloudConfig
+from pronis_context.egress import Privacy
+from pronis_context.guests import STRICT_HEADER, create_guest_app
+from pronis_context.remotes import read_remotes, shared_target
 from tests.conftest import CLOUD_KEY, TOKEN
 from tests.test_guest_door import (
     CHAT,

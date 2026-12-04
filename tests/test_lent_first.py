@@ -3,7 +3,7 @@ box, a friend; a box's load read over all its rows (owner, 2026-11-26)."""
 
 from __future__ import annotations
 
-from hai_context.remotes import lent_first
+from pronis_context.remotes import lent_first
 
 AHEAD = "2999-01-01T00:00:00Z"
 

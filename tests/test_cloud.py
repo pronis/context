@@ -18,16 +18,16 @@ from pathlib import Path
 import httpx
 import pytest
 
-from hai_context.app import create_app
-from hai_context.cloud import (
+from pronis_context.app import create_app
+from pronis_context.cloud import (
     DEFAULT_ROUTES,
     RESERVED_COMPLETION_TOKENS,
     CloudConfig,
     read_api_key,
 )
-from hai_context.egress import CLOUD_EXCLUDED_PROVENANCE, redact_secrets
-from hai_context.ledger import BLOCKED, ESTIMATE, FAILED, SENT, UPSTREAM
-from hai_context.scroll import ScrollStore
+from pronis_context.egress import CLOUD_EXCLUDED_PROVENANCE, redact_secrets
+from pronis_context.ledger import BLOCKED, ESTIMATE, FAILED, SENT, UPSTREAM
+from pronis_context.scroll import ScrollStore
 from tests.conftest import CLOUD_KEY, TOKEN
 
 CHAT = "/v1/chat/completions"

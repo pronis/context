@@ -14,9 +14,9 @@ import httpx
 import pytest
 from starlette.responses import JSONResponse
 
-from hai_context import guest_engines
-from hai_context.guest_engines import APP_ORIGINS, guest_may, login_dir
-from hai_context.guests import create_guest_app
+from pronis_context import guest_engines
+from pronis_context.guest_engines import APP_ORIGINS, guest_may, login_dir
+from pronis_context.guests import create_guest_app
 from tests.test_guest_door import LOGIN, ModelServer, talk  # noqa: F401  (fixtures below)
 
 FAKE = Path(__file__).parent / "support" / "fake_engine.py"
@@ -75,7 +75,7 @@ async def make_door(engine_config):
     def build(**changes):
         cfg = replace(engine_config, **changes)
         model = ModelServer()
-        from hai_context.app import create_app
+        from pronis_context.app import create_app
 
         owner_app = create_app(cfg, httpx.AsyncClient(transport=model))
         app = create_guest_app(cfg, owner_app.state.gate, owner_app.state.client,

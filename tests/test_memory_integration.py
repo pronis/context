@@ -20,7 +20,7 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from hai_context.memory.memoryfield import MemoryField, Provenance, ollama_embedder
+from pronis_context.memory.memoryfield import MemoryField, Provenance, ollama_embedder
 
 OLLAMA_URL = "http://127.0.0.1:11434"
 

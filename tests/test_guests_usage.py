@@ -9,9 +9,9 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 
-from hai_context.app import create_app
-from hai_context.auth import GATEWAY, SURFACE
-from hai_context.guests import GuestUsage
+from pronis_context.app import create_app
+from pronis_context.auth import GATEWAY, SURFACE
+from pronis_context.guests import GuestUsage
 from tests.conftest import TOKEN
 
 SURFACE_TOKEN = "surface-only-secret"

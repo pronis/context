@@ -12,8 +12,8 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 
-from hai_context import guest_research
-from hai_context.guests import (
+from pronis_context import guest_research
+from pronis_context.guests import (
     DEFAULT_DAILY_SEARCHES,
     LOGIN_HEADER,
     MAX_QUERY_CHARS,

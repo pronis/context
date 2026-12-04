@@ -9,9 +9,9 @@ import sys
 
 SCRIPT = """
 import logging
-from hai_context.__main__ import log_to_journal
+from pronis_context.__main__ import log_to_journal
 log_to_journal()
-logging.getLogger("hai_context.guests").info("guest app check: marker")
+logging.getLogger("pronis_context.guests").info("guest app check: marker")
 logging.getLogger("httpx").info("third-party chatter")
 """
 

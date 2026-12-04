@@ -138,7 +138,7 @@ async def test_a_declaration_outlives_a_restart_and_a_clear_is_kept_too(
     owner, config, tiiny, box_on, sharing_file
 ):
     # A sync or the cockpit's restart button restarts this service mid-bench (2026-11-23).
-    from hai_context.app import create_app
+    from pronis_context.app import create_app
 
     sharing_file.write_text(json.dumps(BOXES))
     end = time.time() + 7200
@@ -158,7 +158,7 @@ async def test_a_declaration_outlives_a_restart_and_a_clear_is_kept_too(
 async def test_the_models_a_job_declares_outlive_a_restart(
     owner, config, tiiny, box_on, sharing_file
 ):
-    from hai_context.app import create_app
+    from pronis_context.app import create_app
 
     sharing_file.write_text(json.dumps(BOXES))
     bench = {"box": "tiiny", "until": time.time() + 7200, "label": "bench", "models": ["Qwen/A"]}
