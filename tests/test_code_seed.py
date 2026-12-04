@@ -14,7 +14,7 @@ import textwrap
 
 import pytest
 
-from hai_context.memory import code_seed, memoryfield
+from pronis_context.memory import code_seed, memoryfield
 from tests.support.fake_embedder import embed
 
 

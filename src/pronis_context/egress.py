@@ -28,9 +28,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-from hai_context.policy import IDENTITY, RETRIEVED, TASK
-from hai_context.tokens import estimate
-from hai_context.wire import header
+from pronis_context.policy import IDENTITY, RETRIEVED, TASK
+from pronis_context.tokens import estimate
+from pronis_context.wire import header
 
 LOCAL = "local"
 # Prefixes, matched against a turn's provenance tag. `texting:whatsapp`, `texting:discord`,

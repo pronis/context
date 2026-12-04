@@ -25,8 +25,8 @@ from urllib.parse import urlsplit
 import httpx
 from starlette.responses import JSONResponse, Response
 
-from hai_context.auth import redact
-from hai_context.egress import (
+from pronis_context.auth import redact
+from pronis_context.egress import (
     LocalOnlyError,
     Privacy,
     announce_egress,
@@ -34,8 +34,8 @@ from hai_context.egress import (
     service_of,
     settle_egress,
 )
-from hai_context.guests import STRICT_HEADER, ReleasingStream
-from hai_context.wire import wire_field
+from pronis_context.guests import STRICT_HEADER, ReleasingStream
+from pronis_context.wire import wire_field
 
 DEFAULT_REMOTES_FILE = "~/.config/hai/remotes.json"
 PREFIX = "shared/"

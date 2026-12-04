@@ -11,7 +11,7 @@ import os
 
 import pytest
 
-from hai_context.memory import memoryfield
+from pronis_context.memory import memoryfield
 from tests.support.fake_embedder import embed
 from tests.support.fake_openjarvis import install as install_fake_openjarvis
 

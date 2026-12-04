@@ -58,10 +58,10 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from hai_context.app import create_app  # noqa: E402
-from hai_context.config import Config  # noqa: E402
-from hai_context.tokens import TokenCounter  # noqa: E402
-from hai_context.window import WindowProbe  # noqa: E402
+from pronis_context.app import create_app  # noqa: E402
+from pronis_context.config import Config  # noqa: E402
+from pronis_context.tokens import TokenCounter  # noqa: E402
+from pronis_context.window import WindowProbe  # noqa: E402
 
 LLAMA_SERVER = Path(
     os.environ.get(

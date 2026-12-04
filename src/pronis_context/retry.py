@@ -9,9 +9,9 @@ from __future__ import annotations
 import json
 import re
 
-from hai_context.artifacts import squeeze_tool_messages, with_fetch_tool
-from hai_context.tokenjuice import JuiceStash
-from hai_context.toolschemas import compact_tools
+from pronis_context.artifacts import squeeze_tool_messages, with_fetch_tool
+from pronis_context.tokenjuice import JuiceStash
+from pronis_context.toolschemas import compact_tools
 
 # Enough of the wording real upstreams use (llama.cpp, vLLM, OpenAI-compatible servers)
 # to catch a context-length rejection without hard-coding every vendor's own error code

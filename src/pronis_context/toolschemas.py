@@ -20,7 +20,7 @@ drift from what the client thinks it sent.
 
 from __future__ import annotations
 
-from hai_context.scroll import message_text
+from pronis_context.scroll import message_text
 
 SKILL_SEP = "__"
 

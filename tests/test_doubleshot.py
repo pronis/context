@@ -12,9 +12,9 @@ from dataclasses import replace
 
 import httpx
 
-from hai_context.app import create_app
-from hai_context.refine import StubRefiner
-from hai_context.tokens import estimate
+from pronis_context.app import create_app
+from pronis_context.refine import StubRefiner
+from pronis_context.tokens import estimate
 from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"

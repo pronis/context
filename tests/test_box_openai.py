@@ -11,9 +11,9 @@ from dataclasses import replace
 import httpx
 import pytest
 
-from hai_context.app import create_app
-from hai_context.auth import GATEWAY, SURFACE
-from hai_context.boxes import read_boxes
+from pronis_context.app import create_app
+from pronis_context.auth import GATEWAY, SURFACE
+from pronis_context.boxes import read_boxes
 from tests.conftest import TOKEN
 from tests.test_guest_door import CHAT, ModelServer, chat, talk, within
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from hai_context.scroll import EVICT_AT, ScrollStore, Turn, session_key
+from pronis_context.scroll import EVICT_AT, ScrollStore, Turn, session_key
 
 SESSION = "s1"
 

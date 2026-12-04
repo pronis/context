@@ -7,10 +7,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from hai_context.auth import GATEWAY
-from hai_context.cloud import CloudConfig
-from hai_context.egress import Privacy
-from hai_context.tokenjuice import FLOOR_BYTES
+from pronis_context.auth import GATEWAY
+from pronis_context.cloud import CloudConfig
+from pronis_context.egress import Privacy
+from pronis_context.tokenjuice import FLOOR_BYTES
 
 DEFAULT_PORT = 18701
 # The guest door (guests.py): always loopback, so the Tailscale-User-Login header it trusts can

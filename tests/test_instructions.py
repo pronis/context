@@ -4,7 +4,7 @@ an already one-line block, and an unrecognized model all pass through untouched.
 
 from __future__ import annotations
 
-from hai_context.instructions import compact_instructions
+from pronis_context.instructions import compact_instructions
 
 FULL_TASK = "Ship the fix.\nCheck the other callers before patching one.\nRun the tests."
 

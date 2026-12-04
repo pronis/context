@@ -2,13 +2,13 @@
 # "OpenJarvis's MemoryRegistry ... under its own key, via the MCP client,
 # never as default_backend"). Drop the blocks below into
 # ~/.openjarvis/config.toml. hai-context ships the plugin module that does the
-# registration (src/hai_context/memory/); nothing in EvolveJarvis's own tree
+# registration (src/pronis_context/memory/); nothing in EvolveJarvis's own tree
 # is touched to add this.
 
 [plugins]
 # Importing this module is what registers anneal — see
-# src/hai_context/memory/plugin.py for the launch + registration it does.
-modules = ["hai_context.memory.plugin"]
+# src/pronis_context/memory/plugin.py for the launch + registration it does.
+modules = ["pronis_context.memory.plugin"]
 
 # Anneal is registered under its own key ("anneal"), never here. The document-
 # chunk default stays the built-in backend: making anneal default_backend
@@ -31,7 +31,7 @@ context_from_memory = false
 
 # ---------------------------------------------------------------------------
 # The one piece of memory that IS always loaded: anneal's continuity file,
-# pinned in hai-context's own policy (src/hai_context/policy.py — the
+# pinned in hai-context's own policy (src/pronis_context/policy.py — the
 # `identity` section is in `POLICY.pinned` and is never evicted). Send it once
 # per session as the first message on the chat request hai-context proxies:
 #
@@ -43,7 +43,7 @@ context_from_memory = false
 # ---------------------------------------------------------------------------
 # The plugin above launches anneal's MCP server itself (stdio transport) and
 # tags every episode it writes with the source convention `openjarvis:<operator>`
-# (src/hai_context/memory/anneal_backend.py: tag_source), so anneal's own wrap
+# (src/pronis_context/memory/anneal_backend.py: tag_source), so anneal's own wrap
 # never mistakes machine-originated writes for something a human said:
 #
 # The command is required and has no default: left to itself anneal opens the
@@ -75,7 +75,7 @@ context_from_memory = false
 #   HAI_MEMORYFIELD_EMBED_MODEL="nomic-embed-text"   # default
 #   HAI_OLLAMA_URL="http://127.0.0.1:11434"          # default
 #
-# Write boundary, enforced in code (src/hai_context/memory/memoryfield.py):
+# Write boundary, enforced in code (src/pronis_context/memory/memoryfield.py):
 # every write declares one of hai-os memory_policy's four provenance labels —
 # owner_decision, external_untrusted, tool_observed, model_inferred — and an
 # external_untrusted write is refused and staged as JSON under <root>/staged

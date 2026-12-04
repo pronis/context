@@ -8,9 +8,9 @@ import json
 import httpx
 import pytest
 
-from hai_context import toolcalls
-from hai_context.auth import GATEWAY
-from hai_context.config import Config
+from pronis_context import toolcalls
+from pronis_context.auth import GATEWAY
+from pronis_context.config import Config
 
 CHAT = "/v1/chat/completions"
 TOKENS = {GATEWAY: "tok-gateway"}

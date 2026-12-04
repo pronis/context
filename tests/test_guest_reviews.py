@@ -11,9 +11,9 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 
-from hai_context.guests import REVIEWS_PER_HOUR, Gate, create_guest_app
-from hai_context.own import OwnerDoor, Tailnet
-from hai_context.reviews import Reviews, valid
+from pronis_context.guests import REVIEWS_PER_HOUR, Gate, create_guest_app
+from pronis_context.own import OwnerDoor, Tailnet
+from pronis_context.reviews import Reviews, valid
 from tests.conftest import TOKEN
 
 FRIEND = "friend@example"
@@ -173,8 +173,8 @@ def test_the_owner_read_orders_by_hour_then_shuffles_and_names_no_one(tmp_path):
 
 
 async def test_the_owner_route_needs_the_surface_token(config, tmp_path):
-    from hai_context.app import create_app
-    from hai_context.auth import SURFACE
+    from pronis_context.app import create_app
+    from pronis_context.auth import SURFACE
 
     cfg = replace(config, guest_reviews=str(tmp_path / "reviews.sqlite3"),
                   tokens={**config.tokens, SURFACE: "surface-secret"})  # fmt: skip

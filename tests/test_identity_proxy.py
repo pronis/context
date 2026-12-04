@@ -13,8 +13,8 @@ from dataclasses import replace
 import httpx
 import pytest
 
-from hai_context.app import create_app
-from hai_context.identity import AUDIENCE_HEADER, IDENTITY, KIND_HEADER
+from pronis_context.app import create_app
+from pronis_context.identity import AUDIENCE_HEADER, IDENTITY, KIND_HEADER
 from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"

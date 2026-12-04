@@ -12,11 +12,11 @@ from pathlib import Path
 import httpx
 import pytest
 
-from hai_context import cloud as cloud_module
-from hai_context.app import create_app
-from hai_context.auth import GATEWAY
-from hai_context.cloud import CloudConfig
-from hai_context.config import Config
+from pronis_context import cloud as cloud_module
+from pronis_context.app import create_app
+from pronis_context.auth import GATEWAY
+from pronis_context.cloud import CloudConfig
+from pronis_context.config import Config
 
 TOKEN = "test-shared-local-token"
 # A fake key against a fake upstream: no real credential is ever needed to test the lane.
@@ -219,7 +219,7 @@ async def client(app) -> AsyncIterator[httpx.AsyncClient]:
 def no_gpu_users(monkeypatch) -> None:
     """No test reads this box's `/proc` for programs on the card: a game left running would
     hold every guest test back. A test that wants one patches `guests.gpu_users` itself."""
-    monkeypatch.setattr("hai_context.guests.gpu_users", lambda **_: [])
+    monkeypatch.setattr("pronis_context.guests.gpu_users", lambda **_: [])
 
 
 @pytest.fixture(autouse=True)
@@ -278,7 +278,7 @@ def tailnet_status(monkeypatch) -> dict:
     async def fake() -> dict:
         return status
 
-    monkeypatch.setattr("hai_context.own.tailscale_status", fake)
+    monkeypatch.setattr("pronis_context.own.tailscale_status", fake)
     return status
 
 
@@ -296,4 +296,4 @@ def no_real_unload(monkeypatch) -> None:
     async def refuse() -> None:
         raise AssertionError("a test reached the real model unload")
 
-    monkeypatch.setattr("hai_context.guests.unload_model", refuse, raising=False)
+    monkeypatch.setattr("pronis_context.guests.unload_model", refuse, raising=False)

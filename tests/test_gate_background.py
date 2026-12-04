@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from hai_context.gate import Gate
+from pronis_context.gate import Gate
 from tests.test_guest_door import SHARING, settle
 
 GUESTS = {"ana@example": {"daily_tokens": 10_000}}

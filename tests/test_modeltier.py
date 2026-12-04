@@ -4,7 +4,7 @@ not seen."""
 
 from __future__ import annotations
 
-from hai_context.modeltier import FULL, TERSE, tier_for
+from pronis_context.modeltier import FULL, TERSE, tier_for
 
 
 def test_small_known_model_is_terse():

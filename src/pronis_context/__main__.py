@@ -12,10 +12,10 @@ from contextlib import contextmanager
 import uvicorn
 from uvicorn.protocols.http.auto import AutoHTTPProtocol
 
-from hai_context.app import create_app
-from hai_context.config import Config, ConfigError
-from hai_context.guests import create_guest_app
-from hai_context.own import OwnerDoor
+from pronis_context.app import create_app
+from pronis_context.config import Config, ConfigError
+from pronis_context.guests import create_guest_app
+from pronis_context.own import OwnerDoor
 
 
 class _QuietServer(uvicorn.Server):
@@ -108,7 +108,7 @@ def log_to_journal() -> None:
     """hai-context's info lines go to stderr, the journal; uvicorn sets up only its own loggers."""
     handler = logging.StreamHandler()
     handler.setFormatter(logging.Formatter("%(levelname)s:     %(name)s: %(message)s"))
-    ours = logging.getLogger("hai_context")
+    ours = logging.getLogger("pronis_context")
     ours.setLevel(logging.INFO)
     ours.addHandler(handler)
 

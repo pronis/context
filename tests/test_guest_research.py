@@ -13,8 +13,8 @@ import sys
 import httpx
 import pytest
 
-from hai_context import guest_research
-from hai_context.guests import LOGIN_HEADER, Gate, create_guest_app
+from pronis_context import guest_research
+from pronis_context.guests import LOGIN_HEADER, Gate, create_guest_app
 
 MCP = "/mcp"
 LOGIN = {LOGIN_HEADER: "friend@github"}

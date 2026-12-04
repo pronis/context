@@ -20,10 +20,10 @@ from dataclasses import replace
 import httpx
 import pytest
 
-from hai_context import boxes
-from hai_context.app import create_app
-from hai_context.auth import GATEWAY, SURFACE
-from hai_context.guests import create_guest_app
+from pronis_context import boxes
+from pronis_context.app import create_app
+from pronis_context.auth import GATEWAY, SURFACE
+from pronis_context.guests import create_guest_app
 from tests import test_box_lane
 from tests.conftest import TOKEN
 from tests.test_box_lane import KEY, QWEN, SURFACE_TOKEN, Tiiny

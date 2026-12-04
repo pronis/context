@@ -6,8 +6,8 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from hai_context.policy import HISTORY, IDENTITY, POLICY, RETRIEVED, TASK, section_of
-from hai_context.scroll import KEEP_LATEST, ScrollStore, Turn
+from pronis_context.policy import HISTORY, IDENTITY, POLICY, RETRIEVED, TASK, section_of
+from pronis_context.scroll import KEEP_LATEST, ScrollStore, Turn
 from tests.conftest import TOKEN
 
 SESSION = "s1"
@@ -148,7 +148,7 @@ def test_restoring_twice_is_harmless_and_unknown_is_none(scroll):
 async def test_the_marker_is_on_the_port_and_restore_needs_the_token(config, upstream):
     from dataclasses import replace
 
-    from hai_context.app import create_app
+    from pronis_context.app import create_app
 
     app = create_app(replace(config, window_tokens=20), httpx.AsyncClient(transport=upstream))
     auth = {"x-hai-token": TOKEN, "x-hai-session": "chat-1"}

@@ -9,8 +9,8 @@ from dataclasses import replace
 import httpx
 import pytest
 
-from hai_context.app import create_app
-from hai_context.slots import SlotClient, slot_filename, slot_id_for
+from pronis_context.app import create_app
+from pronis_context.slots import SlotClient, slot_filename, slot_id_for
 from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"
