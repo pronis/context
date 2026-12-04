@@ -37,5 +37,8 @@ line-length = 100
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
 
+[tool.ruff.lint.per-file-ignores]
+"src/hai_context/__init__.py" = ["E501"]  # the shim is the shared template, kept verbatim
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
