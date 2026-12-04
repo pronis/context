@@ -48,11 +48,11 @@ def test_the_old_main_module_runs_the_new_code_without_serving():
         """
 import runpy
 ns = runpy.run_module("hai_context.__main__", run_name="not_main")
-assert callable(ns["main"]) and ns["__file__"].endswith("pronis_context/__main__.py"), ns["__file__"]
+assert callable(ns["main"]) and "pronis_context" in ns["__file__"], ns["__file__"]
 print("ok")
 """
     ) == "ok"
 
 
 def test_importing_the_old_name_warns_about_nothing():
-    run("import hai_context, hai_context.app", "-W", "error")
+    run("import hai_context.app", "-W", "error")

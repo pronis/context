@@ -41,11 +41,14 @@ def test_a_free_friend_is_taken_before_a_busy_one():
 
 
 def test_when_everyone_is_busy_the_owners_box_is_the_last_resort():
-    assert picked(friend("friend", "m", until=AHEAD), own("local", waiting=1)) == "shared/hai/local"
-    assert picked(friend("friend", "m", waiting=1), friend("eve", "n", waiting=1)) == "shared/friend/m"
+    got = picked(friend("friend", "m", until=AHEAD), own("local", waiting=1))
+    assert got == "shared/hai/local"
+    both_busy = picked(friend("friend", "m", waiting=1), friend("eve", "n", waiting=1))
+    assert both_busy == "shared/friend/m"
 
 
 def test_nothing_lent_is_none_and_an_own_box_without_its_local_is_not_picked():
     assert picked() is None
-    assert picked(own("local", available=False), friend("friend", "m", waiting=1)) == "shared/friend/m"
+    lent = friend("friend", "m", waiting=1)
+    assert picked(own("local", available=False), lent) == "shared/friend/m"
     assert picked(own("box/tiiny/Q")) is None  # an older door with no `local` row
