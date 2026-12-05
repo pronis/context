@@ -6,6 +6,9 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from pathlib import Path
+
+SRC = Path(__file__).resolve().parent.parent / "src"
 
 
 def run(script: str, *flags: str) -> str:
@@ -48,7 +51,7 @@ def test_the_old_main_module_runs_the_new_code_without_serving():
         """
 import runpy
 ns = runpy.run_module("hai_context.__main__", run_name="not_main")
-assert callable(ns["main"]) and "context" in ns["__file__"], ns["__file__"]
+assert callable(ns["main"]) and ns["__file__"].endswith("context/__main__.py"), ns["__file__"]
 print("ok")
 """
     ) == "ok"
@@ -56,3 +59,15 @@ print("ok")
 
 def test_importing_the_old_name_warns_about_nothing():
     run("import hai_context.app", "-W", "error")
+
+
+def test_the_plain_name_is_this_repos_package_not_another_folder_called_context():
+    # `context` is also a checkout folder in the composition root, on sys.path for some root code
+    got = run(
+        """
+import context
+assert context.__file__ is not None, "namespace package"
+print(context.__file__)
+"""
+    )
+    assert Path(got).resolve().parent == (SRC / "context").resolve()
