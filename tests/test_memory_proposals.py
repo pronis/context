@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from pronis_context.memory import mcp_server, memoryfield, proposals
+from context.memory import mcp_server, memoryfield, proposals
 from tests.support.fake_embedder import embed
 
 PROPOSALS_PY = Path(__file__).resolve().parents[2] / "machine" / "proposals.py"

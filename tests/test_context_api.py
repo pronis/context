@@ -7,8 +7,8 @@ from dataclasses import replace
 import httpx
 import pytest
 
-from pronis_context.app import create_app
-from pronis_context.scroll import session_key
+from context.app import create_app
+from context.scroll import session_key
 from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"

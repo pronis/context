@@ -15,10 +15,10 @@ import httpx
 import pytest
 
 import tests.test_box_lane as lane
-from pronis_context import boxes
-from pronis_context.boxes import unglued
-from pronis_context.guests import create_guest_app
-from pronis_context.own import OwnerDoor
+from context import boxes
+from context.boxes import unglued
+from context.guests import create_guest_app
+from context.own import OwnerDoor
 from tests.test_box_lane import BOX_IP, KEY, OWNER, Tiiny
 from tests.test_guest_door import LOGIN, SHARING, talk, within
 

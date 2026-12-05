@@ -16,7 +16,7 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from pronis_context.memory.memoryfield import (
+from context.memory.memoryfield import (
     DEFAULT_LLAMACPP_EMBED_URL,
     PAGE_SOFT_CAP,
     MemoryField,

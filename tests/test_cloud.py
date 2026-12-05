@@ -18,16 +18,16 @@ from pathlib import Path
 import httpx
 import pytest
 
-from pronis_context.app import create_app
-from pronis_context.cloud import (
+from context.app import create_app
+from context.cloud import (
     DEFAULT_ROUTES,
     RESERVED_COMPLETION_TOKENS,
     CloudConfig,
     read_api_key,
 )
-from pronis_context.egress import CLOUD_EXCLUDED_PROVENANCE, redact_secrets
-from pronis_context.ledger import BLOCKED, ESTIMATE, FAILED, SENT, UPSTREAM
-from pronis_context.scroll import ScrollStore
+from context.egress import CLOUD_EXCLUDED_PROVENANCE, redact_secrets
+from context.ledger import BLOCKED, ESTIMATE, FAILED, SENT, UPSTREAM
+from context.scroll import ScrollStore
 from tests.conftest import CLOUD_KEY, TOKEN
 
 CHAT = "/v1/chat/completions"

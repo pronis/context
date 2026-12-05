@@ -21,10 +21,10 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 from starlette.routing import Route
 
-from pronis_context import thinking, toolcalls
-from pronis_context.auth import CREDENTIAL_HEADERS, GATEWAY, SURFACE, principal, redact
-from pronis_context.boxes import ANY_LOCAL, BoxLane, box_target, read_boxes, read_last
-from pronis_context.cloud import (
+from context import thinking, toolcalls
+from context.auth import CREDENTIAL_HEADERS, GATEWAY, SURFACE, principal, redact
+from context.boxes import ANY_LOCAL, BoxLane, box_target, read_boxes, read_last
+from context.cloud import (
     PASSTHROUGH_PURPOSE,
     PASSTHROUGH_RESERVE_USD,
     PRINCIPAL_PURPOSES,
@@ -35,10 +35,10 @@ from pronis_context.cloud import (
     usage_of,
     usage_of_answer,
 )
-from pronis_context.concepts import SOURCES as CONCEPT_SOURCES
-from pronis_context.concepts import compose_concepts
-from pronis_context.concepts import summarize as summarize_concepts
-from pronis_context.config import (
+from context.concepts import SOURCES as CONCEPT_SOURCES
+from context.concepts import compose_concepts
+from context.concepts import summarize as summarize_concepts
+from context.config import (
     DOUBLESHOT_EVERY_TURN,
     DOUBLESHOT_FIRST_TURN,
     DOUBLESHOT_OFF,
@@ -47,7 +47,7 @@ from pronis_context.config import (
     backend_key,
     reviews_path,
 )
-from pronis_context.egress import (
+from context.egress import (
     AUTO,
     CLOUD_EXCLUDED_PROVENANCE,
     LOCAL,
@@ -63,19 +63,19 @@ from pronis_context.egress import (
     service_of,
     settle_egress,
 )
-from pronis_context.events import EventHub
-from pronis_context.gate import is_background
-from pronis_context.gpu_speech import GpuSpeech
-from pronis_context.guests import USAGE_ZERO, Gate, GuestUsage, ReleasingStream, read_sharing
-from pronis_context.identity import (
+from context.events import EventHub
+from context.gate import is_background
+from context.gpu_speech import GpuSpeech
+from context.guests import USAGE_ZERO, Gate, GuestUsage, ReleasingStream, read_sharing
+from context.identity import (
     AUDIENCE_HEADER,
     KIND_HEADER,
     KINDS,
     inject_identity,
     resolve_audience,
 )
-from pronis_context.instructions import compact_instructions, owner_where_line, stamp_system
-from pronis_context.ledger import (
+from context.instructions import compact_instructions, owner_where_line, stamp_system
+from context.ledger import (
     BLOCKED,
     ESTIMATE,
     FAILED,
@@ -86,11 +86,11 @@ from pronis_context.ledger import (
     Ledger,
     local_today,
 )
-from pronis_context.modeltier import cleared
-from pronis_context.own import FALL_THROUGH, OwnLane, Tailnet, any_local, card_name
-from pronis_context.policy import HISTORY, RETRIEVED
-from pronis_context.refine import CloudRefiner, Refiner
-from pronis_context.remotes import (
+from context.modeltier import cleared
+from context.own import FALL_THROUGH, OwnLane, Tailnet, any_local, card_name
+from context.policy import HISTORY, RETRIEVED
+from context.refine import CloudRefiner, Refiner
+from context.remotes import (
     ANY_LENT,
     ANY_SHARED,
     RemoteLane,
@@ -98,16 +98,16 @@ from pronis_context.remotes import (
     read_remotes,
     shared_target,
 )
-from pronis_context.retry import CONTEXT_LENGTH_STATUSES, compact_body, is_context_length_error
-from pronis_context.reviews import Reviews
-from pronis_context.scroll import ScrollStore, Turn, message_text, session_key
-from pronis_context.slots import SlotClient, slot_filename
-from pronis_context.store import TranscriptStore
-from pronis_context.tokenjuice import JuiceStash, parse_range, squeeze
-from pronis_context.tokens import TokenCounter, estimate
-from pronis_context.toolschemas import compact_tools
-from pronis_context.window import WindowProbe
-from pronis_context.wire import has_header, header
+from context.retry import CONTEXT_LENGTH_STATUSES, compact_body, is_context_length_error
+from context.reviews import Reviews
+from context.scroll import ScrollStore, Turn, message_text, session_key
+from context.slots import SlotClient, slot_filename
+from context.store import TranscriptStore
+from context.tokenjuice import JuiceStash, parse_range, squeeze
+from context.tokens import TokenCounter, estimate
+from context.toolschemas import compact_tools
+from context.window import WindowProbe
+from context.wire import has_header, header
 
 logger = logging.getLogger(__name__)
 

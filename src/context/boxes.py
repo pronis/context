@@ -44,8 +44,8 @@ import httpx
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from pronis_context.gate import BACKGROUND_PRINCIPALS, Pace
-from pronis_context.guests import (
+from context.gate import BACKGROUND_PRINCIPALS, Pace
+from context.guests import (
     Gate,
     ReleasingStream,
     cuttable,
@@ -54,8 +54,8 @@ from pronis_context.guests import (
     read_sharing,
     stop_read,
 )
-from pronis_context.remotes import tailnet_url
-from pronis_context.thinking import StreamFailed, gather
+from context.remotes import tailnet_url
+from context.thinking import StreamFailed, gather
 
 logger = logging.getLogger(__name__)
 DEFAULT_BOXES_FILE = "~/.config/hai/boxes.json"

@@ -13,7 +13,7 @@ import textwrap
 
 import pytest
 
-from pronis_context.memory import memoryfield, skill_seed
+from context.memory import memoryfield, skill_seed
 from tests.support.fake_embedder import embed
 
 

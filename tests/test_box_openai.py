@@ -11,9 +11,9 @@ from dataclasses import replace
 import httpx
 import pytest
 
-from pronis_context.app import create_app
-from pronis_context.auth import GATEWAY, SURFACE
-from pronis_context.boxes import read_boxes
+from context.app import create_app
+from context.auth import GATEWAY, SURFACE
+from context.boxes import read_boxes
 from tests.conftest import TOKEN
 from tests.test_guest_door import CHAT, ModelServer, chat, talk, within
 

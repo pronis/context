@@ -58,7 +58,7 @@ def _hit(content, score, source=""):
 
 def build(registry, **tiers):
     """Register the given fake tiers, then create the composite over them."""
-    from pronis_context.memory.composite import register
+    from context.memory.composite import register
 
     for name, tier in tiers.items():
         registry.register_value(name, lambda _t=tier, **_: _t)
@@ -249,7 +249,7 @@ def test_clear_refuses_rather_than_wiping_only_the_tier_that_can_be_wiped(regist
 
 def test_db_path_reaches_sqlite_only_and_a_broken_tier_is_skipped(registry, tmp_path):
     """`cli/serve.py` and `system/builder.py` pass db_path whatever the key is."""
-    from pronis_context.memory.composite import open_tiers
+    from context.memory.composite import open_tiers
 
     seen: dict = {}
 

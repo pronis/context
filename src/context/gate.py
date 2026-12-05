@@ -38,7 +38,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
-from pronis_context.wire import header
+from context.wire import header
 
 PRIORITY_STRICT = "strict"
 PRIORITY_TURNS = "turns"
@@ -60,7 +60,7 @@ def is_background(headers, who: str | None = None) -> bool:
 
 def _guests():
     # Imported when called: guests imports this module for the door's gate.
-    from pronis_context import guests
+    from context import guests
 
     return guests
 

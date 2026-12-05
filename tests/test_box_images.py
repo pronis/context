@@ -11,9 +11,9 @@ import httpx
 import pytest
 
 import tests.test_box_lane as lane
-from pronis_context.boxes import PNG_MAGIC
-from pronis_context.guests import create_guest_app
-from pronis_context.own import OwnerDoor
+from context.boxes import PNG_MAGIC
+from context.guests import create_guest_app
+from context.own import OwnerDoor
 from tests.test_box_lane import CHAT, KEY, OWNER, QWEN, Tiiny, box_chat
 from tests.test_guest_door import LOGIN, SHARING, chat, talk, within
 

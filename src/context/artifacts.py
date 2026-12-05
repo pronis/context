@@ -8,8 +8,8 @@ can fetch more of it itself instead of a human doing it over HTTP by hand.
 
 from __future__ import annotations
 
-from pronis_context.scroll import message_text
-from pronis_context.tokenjuice import FLOOR_BYTES, JuiceStash, squeeze
+from context.scroll import message_text
+from context.tokenjuice import FLOOR_BYTES, JuiceStash, squeeze
 
 FETCH_ARTIFACT_TOOL = {
     "type": "function",

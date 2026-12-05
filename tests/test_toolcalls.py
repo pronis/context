@@ -8,9 +8,9 @@ import json
 import httpx
 import pytest
 
-from pronis_context import toolcalls
-from pronis_context.auth import GATEWAY
-from pronis_context.config import Config
+from context import toolcalls
+from context.auth import GATEWAY
+from context.config import Config
 
 CHAT = "/v1/chat/completions"
 TOKENS = {GATEWAY: "tok-gateway"}

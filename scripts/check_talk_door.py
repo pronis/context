@@ -15,10 +15,10 @@ from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
-from pronis_context.__main__ import door_config
-from pronis_context.app import create_app
-from pronis_context.config import Config
-from pronis_context.guests import LOGIN_HEADER, create_guest_app
+from context.__main__ import door_config
+from context.app import create_app
+from context.config import Config
+from context.guests import LOGIN_HEADER, create_guest_app
 
 OWNER = "@".join(("test-harness", "hai.invalid"))
 

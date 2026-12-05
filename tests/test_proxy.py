@@ -9,8 +9,8 @@ from dataclasses import replace
 import httpx
 import pytest
 
-from pronis_context.app import BUDGET_HEADER, BackendKey, create_app
-from pronis_context.tokens import estimate
+from context.app import BUDGET_HEADER, BackendKey, create_app
+from context.tokens import estimate
 from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"

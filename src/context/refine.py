@@ -24,7 +24,7 @@ from typing import Protocol
 
 import httpx
 
-from pronis_context.cloud import CloudConfig
+from context.cloud import CloudConfig
 
 
 class Refiner(Protocol):

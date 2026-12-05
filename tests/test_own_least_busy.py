@@ -9,7 +9,7 @@ import json
 import httpx
 import pytest
 
-from pronis_context.own import OwnLane, Tailnet
+from context.own import OwnLane, Tailnet
 from tests.test_own_boxes import (  # noqa: F401  (fixtures the door test needs)
     OWNER_LOGIN,
     QWEN,

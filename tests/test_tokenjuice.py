@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from pronis_context.tokenjuice import FLOOR_BYTES, MARKER_RE, JuiceStash, parse_range, squeeze
+from context.tokenjuice import FLOOR_BYTES, MARKER_RE, JuiceStash, parse_range, squeeze
 
 
 @pytest.fixture

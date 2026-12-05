@@ -27,7 +27,7 @@ from typing import IO, Any
 
 import httpx
 
-from pronis_context.name import NAME
+from context.name import NAME
 
 from . import code_seed, proposals, sections, skill_seed
 from .memoryfield import (

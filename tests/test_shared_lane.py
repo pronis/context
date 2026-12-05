@@ -17,12 +17,12 @@ import httpx
 import pytest
 from starlette.requests import ClientDisconnect
 
-from pronis_context import remotes
-from pronis_context.app import create_app
-from pronis_context.cloud import CloudConfig
-from pronis_context.egress import Privacy
-from pronis_context.guests import STRICT_HEADER, create_guest_app
-from pronis_context.remotes import read_remotes, shared_target
+from context import remotes
+from context.app import create_app
+from context.cloud import CloudConfig
+from context.egress import Privacy
+from context.guests import STRICT_HEADER, create_guest_app
+from context.remotes import read_remotes, shared_target
 from tests.conftest import CLOUD_KEY, TOKEN
 from tests.test_guest_door import (
     CHAT,

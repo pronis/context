@@ -7,8 +7,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from pronis_context.artifacts import FETCH_ARTIFACT_TOOL, squeeze_tool_messages, with_fetch_tool
-from pronis_context.tokenjuice import MARKER_RE, JuiceStash
+from context.artifacts import FETCH_ARTIFACT_TOOL, squeeze_tool_messages, with_fetch_tool
+from context.tokenjuice import MARKER_RE, JuiceStash
 
 
 def _stash(tmp_path: Path) -> JuiceStash:

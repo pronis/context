@@ -17,8 +17,8 @@ from dataclasses import replace
 import httpx
 import pytest
 
-from pronis_context.app import create_app
-from pronis_context.auth import GATEWAY, SURFACE
+from context.app import create_app
+from context.auth import GATEWAY, SURFACE
 from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"

@@ -11,10 +11,10 @@ import json
 import httpx
 import pytest
 
-from pronis_context import thinking
-from pronis_context.auth import GATEWAY, SURFACE
-from pronis_context.config import Config
-from pronis_context.store import TranscriptStore
+from context import thinking
+from context.auth import GATEWAY, SURFACE
+from context.config import Config
+from context.store import TranscriptStore
 
 CHAT = "/v1/chat/completions"
 TOKENS = {GATEWAY: "tok-gateway", SURFACE: "tok-surface", "research": "tok-research"}
