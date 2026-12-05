@@ -5,9 +5,9 @@ from __future__ import annotations
 
 import httpx
 
-from pronis_context.app import BUDGET_HEADER, create_app
-from pronis_context.tokens import estimate
-from pronis_context.window import CONFIGURED, MEASURED
+from context.app import BUDGET_HEADER, create_app
+from context.tokens import estimate
+from context.window import CONFIGURED, MEASURED
 from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"

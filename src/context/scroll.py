@@ -21,11 +21,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from pronis_context.egress import LOCAL, excluded, provenance_of
-from pronis_context.policy import HISTORY, POLICY, Policy, section_of
-from pronis_context.refine import Refiner
-from pronis_context.window import CONFIGURED
-from pronis_context.wire import header
+from context.egress import LOCAL, excluded, provenance_of
+from context.policy import HISTORY, POLICY, Policy, section_of
+from context.refine import Refiner
+from context.window import CONFIGURED
+from context.wire import header
 
 DEFAULT_WINDOW_TOKENS = 8192
 EVICT_AT = POLICY.evict_at

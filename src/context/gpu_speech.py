@@ -16,9 +16,9 @@ import logging
 
 import httpx
 
-from pronis_context import guests
-from pronis_context.config import Config
-from pronis_context.gate import Gate
+from context import guests
+from context.config import Config
+from context.gate import Gate
 
 logger = logging.getLogger(__name__)
 

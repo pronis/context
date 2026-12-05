@@ -31,7 +31,7 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from pronis_context.scroll import message_text
+from context.scroll import message_text
 
 LEXICAL = "lexical"
 

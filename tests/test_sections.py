@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from pronis_context.memory import sections
+from context.memory import sections
 
 COMPOSE = Path(__file__).resolve().parents[2] / "machine" / "alignment" / "compose.py"
 

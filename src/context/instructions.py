@@ -18,8 +18,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from pronis_context.modeltier import FULL, tier_for
-from pronis_context.policy import SECTIONS
+from context.modeltier import FULL, tier_for
+from context.policy import SECTIONS
 
 
 def _first_line(content: str) -> str:

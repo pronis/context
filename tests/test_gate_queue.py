@@ -10,11 +10,11 @@ from dataclasses import replace
 import httpx
 import pytest
 
-from pronis_context.app import create_app
-from pronis_context.auth import GATEWAY, SURFACE
-from pronis_context.gate import Gate
-from pronis_context.guests import create_guest_app
-from pronis_context.ledger import Caps
+from context.app import create_app
+from context.auth import GATEWAY, SURFACE
+from context.gate import Gate
+from context.guests import create_guest_app
+from context.ledger import Caps
 from tests.conftest import TOKEN
 from tests.test_guest_door import CHAT, SHARING, ModelServer, chat, owner_chat, settle, within
 
@@ -130,7 +130,7 @@ def talk(app) -> httpx.AsyncClient:
 async def test_a_waiting_streaming_guest_hears_its_place_then_gets_the_answer(
     door, owner_app, sharing, model, monkeypatch
 ):
-    monkeypatch.setattr("pronis_context.guests.QUEUED_EVERY_S", 0.02)
+    monkeypatch.setattr("context.guests.QUEUED_EVERY_S", 0.02)
     async with talk(owner_app) as owner, talk(door) as guest:
         owner_call = owner_chat(owner, "slow")
         await settle()
@@ -154,7 +154,7 @@ async def test_a_streaming_guest_past_the_limit_gets_an_error_frame(
     door, owner_app, sharing, model, monkeypatch
 ):
     sharing(queue_wait_s=1)
-    monkeypatch.setattr("pronis_context.guests.QUEUED_EVERY_S", 0.2)
+    monkeypatch.setattr("context.guests.QUEUED_EVERY_S", 0.2)
     async with talk(owner_app) as owner, talk(door) as guest:
         owner_call = owner_chat(owner, "slow")
         await settle()

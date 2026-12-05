@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import pytest
 
-from pronis_context.cloud import CloudConfig
-from pronis_context.egress import LocalOnlyError, Privacy
-from pronis_context.refine import CloudRefiner, StubRefiner
-from pronis_context.scroll import ScrollStore, Turn, headline_for
+from context.cloud import CloudConfig
+from context.egress import LocalOnlyError, Privacy
+from context.refine import CloudRefiner, StubRefiner
+from context.scroll import ScrollStore, Turn, headline_for
 
 SESSION = "s1"
 

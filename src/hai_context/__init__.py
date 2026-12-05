@@ -1,6 +1,6 @@
-"""The old name of `pronis_context`, kept while configs and other repositories still import `hai_context` (rename plan R2; removed in R7).
+"""The old name of `context`, kept while configs and other repositories still import `hai_context` (rename plan R2; removed in R7).
 
-`import hai_context.x` gives the very module `pronis_context.x`, never a second copy, so module state, `mock.patch`
+`import hai_context.x` gives the very module `context.x`, never a second copy, so module state, `mock.patch`
 targets and class identity stay shared, and `python -m hai_context...` runs the new module's code.
 """
 
@@ -9,7 +9,7 @@ import importlib.abc
 import importlib.util
 import sys
 
-_OLD, _NEW = __name__, "pronis_context"
+_OLD, _NEW = __name__, "context"
 
 
 class _Alias(importlib.abc.MetaPathFinder, importlib.abc.Loader):

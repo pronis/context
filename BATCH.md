@@ -68,7 +68,7 @@ Same 6529-token golden figure the B5 line quotes.
 - In the benchmark the oversized request is forwarded upstream and `response.raise_for_status()` passes; the script computes `over_budget` itself, afterwards, from `app.state.scroll`.
 - Confirmed live: a 30-turn scripted session assembled past its budgets (`over_budget ['identity', 'retrieved']`, 316 live tokens against a 320 evict line) and every one of the 30 `POST /v1/chat/completions` calls still returned 200.
 
-**The one thing that refuses an over-window assembly on the `/v1/chat/completions` path is B9's retry, and it is upstream-driven, not budget-driven.** The enforcing line is `src/pronis_context/app.py:602`:
+**The one thing that refuses an over-window assembly on the `/v1/chat/completions` path is B9's retry, and it is upstream-driven, not budget-driven.** The enforcing line is `src/context/app.py:602`:
 
 ```python
                 status_code=422,
@@ -87,7 +87,7 @@ So, plainly: **nothing in this repo refuses to send an over-window assembly.** T
 - **B3** — compaction marker `id 2` folded the loose headlines; `identity` and `task` stayed live throughout.
 - **B4** — 10 of 10 retrieved turns pre-pruned to a `⟦tj:…⟧` marker; the stash came back whole (200, 5642 bytes) and by byte range (206, 20 bytes).
 - **B7/B8** — one `X-HAI-Escalate: reason` request: model sent was our pinned `anthropic/claude-opus-4.1`, not the caller's `qwen3`; the `texting:whatsapp` turn and the `vault:private` turn were absent from the cloud body; the planted key was `[redacted:…]`; the descriptor `{"service": "openrouter.ai", "model_selection": "pinned", "data_kinds": ["history","identity","retrieved","task"], "risk": "high"}` was on the ledger before the send and live on `GET /v1/cloud/egress` as `event: egress`; the answering model was written back to the same row as `match`; one ledger row `status=sent … redactions=1`.
-- **W1** — the fake anneal MCP server (a real stdio JSON-RPC subprocess) registered through `pronis_context.memory.anneal_backend.register`, `MemoryRegistry.keys() == ('anneal',)`, the write tagged `openjarvis:continuity`, and the continuity text it returned went into the same proxied session as `{"role": "system", "name": "identity", …}` — still live in the `identity` section after 12 evictions and a compaction.
+- **W1** — the fake anneal MCP server (a real stdio JSON-RPC subprocess) registered through `context.memory.anneal_backend.register`, `MemoryRegistry.keys() == ('anneal',)`, the write tagged `openjarvis:continuity`, and the continuity text it returned went into the same proxied session as `{"role": "system", "name": "identity", …}` — still live in the `identity` section after 12 evictions and a compaction.
 
 ### What stays unverified
 

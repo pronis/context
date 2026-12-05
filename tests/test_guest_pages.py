@@ -8,9 +8,9 @@ import json
 import httpx
 import pytest
 
-from pronis_context.guest_pages import DEFAULT_PAGES, categories_of
-from pronis_context.guests import Gate, create_guest_app, read_sharing
-from pronis_context.memory import memoryfield
+from context.guest_pages import DEFAULT_PAGES, categories_of
+from context.guests import Gate, create_guest_app, read_sharing
+from context.memory import memoryfield
 from tests.support.fake_embedder import embed
 
 MCP = "/mcp"

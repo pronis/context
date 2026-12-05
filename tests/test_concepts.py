@@ -4,7 +4,7 @@ sources agreeing about the same concept still yields one message, one decision."
 
 from __future__ import annotations
 
-from pronis_context.concepts import ConceptDecision, compose_concepts, lexical_source, summarize
+from context.concepts import ConceptDecision, compose_concepts, lexical_source, summarize
 
 CATALOG = {
     "commit-hygiene": "Commit locally, never push without asking.",

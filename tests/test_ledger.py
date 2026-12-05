@@ -11,8 +11,8 @@ from datetime import UTC, datetime
 
 import pytest
 
-from pronis_context import ledger as ledger_module
-from pronis_context.ledger import SENT, CloudCall, Ledger
+from context import ledger as ledger_module
+from context.ledger import SENT, CloudCall, Ledger
 from tests.conftest import TOKEN
 
 

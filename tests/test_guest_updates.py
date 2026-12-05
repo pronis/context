@@ -10,7 +10,7 @@ from dataclasses import replace
 import httpx
 import pytest
 
-from pronis_context.guests import Gate, create_guest_app
+from context.guests import Gate, create_guest_app
 
 LOGIN = {"tailscale-user-login": "friend@github"}
 SHARING = {"on": True, "models": ["model-a"], "guests": {"friend@github": {"daily_tokens": 100}}}
@@ -39,7 +39,7 @@ def talk(app) -> httpx.AsyncClient:
 
 
 async def test_a_guest_gets_the_manifest_and_the_installer_and_the_check_is_logged(door, caplog):
-    caplog.set_level(logging.INFO, logger="pronis_context.guests")
+    caplog.set_level(logging.INFO, logger="context.guests")
     async with talk(door) as guest:
         manifest = await guest.get("/updates/latest.json", headers=LOGIN,
                                    params={"current": "1.0.5"})  # fmt: skip

@@ -11,9 +11,9 @@ from dataclasses import replace
 import httpx
 import pytest
 
-from pronis_context.app import create_app
-from pronis_context.policy import RETRIEVED
-from pronis_context.tokenjuice import FLOOR_BYTES, MARKER_RE
+from context.app import create_app
+from context.policy import RETRIEVED
+from context.tokenjuice import FLOOR_BYTES, MARKER_RE
 from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"

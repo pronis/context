@@ -2,7 +2,7 @@
 
 The composition's context and cloud lane: the OpenAI-compatible proxy on 18701, the memory tiers the engine composes, and the escalation fence. The composition's own rules are in `../CLAUDE.md`; the memoryfield and `hai-memory` are documented in `README.md`.
 
-- Only `gateway` may escalate to the cloud lane for any purpose; another principal only for what `cloud.PRINCIPAL_PURPOSES` names (`scheduler` → `wrap`). The 403 lives at `escalate()`'s entrance in `src/pronis_context/app.py`, never at a call site.
+- Only `gateway` may escalate to the cloud lane for any purpose; another principal only for what `cloud.PRINCIPAL_PURPOSES` names (`scheduler` → `wrap`). The 403 lives at `escalate()`'s entrance in `src/context/app.py`, never at a call site.
 - `escalate()` assembles its own messages from the scroll and forwards role and content only, with no tools and no stream, so an agent's tool loop never fits through it (DECISIONS D.24).
 - An agent reaches a cloud model through `cloud_passthrough` instead: a body naming a `cloud.PASSTHROUGH_MODELS` slug is forwarded whole — tools and stream included — under the caps, the redaction pass, the egress descriptor and the ledger (DECISIONS D.43).
 - That lane cannot assert provenance, because the body is not one this proxy assembled; a new cloud socket is classified `metered-no-provenance` in `machine/contracts/test_every_outbound_route_is_fenced.py`, never `fenced`.

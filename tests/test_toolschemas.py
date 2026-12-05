@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 
-from pronis_context.toolschemas import compact_tools, skill_of
+from context.toolschemas import compact_tools, skill_of
 from tests.conftest import TOKEN
 
 TOOLS = [

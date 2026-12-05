@@ -13,9 +13,9 @@ from dataclasses import replace
 import httpx
 import pytest
 
-from pronis_context import boxes
-from pronis_context.app import create_app
-from pronis_context.auth import GATEWAY, SURFACE
+from context import boxes
+from context.app import create_app
+from context.auth import GATEWAY, SURFACE
 from tests.conftest import TOKEN
 from tests.test_box_lane import (  # noqa: F401
     CHAT,

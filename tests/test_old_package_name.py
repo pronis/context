@@ -1,4 +1,4 @@
-"""`hai_context` still imports, as an alias of `pronis_context` (rename plan R2; removed in R7).
+"""`hai_context` still imports, as an alias of `context` (rename plan R2; removed in R7).
 
 Each check runs in a fresh interpreter: import order is what the alias has to survive."""
 
@@ -20,10 +20,10 @@ def test_the_old_module_is_the_very_new_module():
     assert run(
         """
 import hai_context.tokenjuice as old
-import pronis_context.tokenjuice as new
-assert old is new and new.__spec__.name.startswith("pronis_context"), new.__spec__
-import hai_context, pronis_context
-assert hai_context is pronis_context
+import context.tokenjuice as new
+assert old is new and new.__spec__.name.startswith("context"), new.__spec__
+import hai_context, context
+assert hai_context is context
 print("ok")
 """
     ) == "ok"
@@ -33,7 +33,7 @@ def test_a_patch_on_the_old_name_changes_the_new_module():
     assert run(
         """
 from unittest import mock
-import pronis_context.tokenjuice as new
+import context.tokenjuice as new
 with mock.patch("hai_context.tokenjuice._now", lambda: "patched"):
     assert new._now() == "patched"
 assert new._now() != "patched"
@@ -48,7 +48,7 @@ def test_the_old_main_module_runs_the_new_code_without_serving():
         """
 import runpy
 ns = runpy.run_module("hai_context.__main__", run_name="not_main")
-assert callable(ns["main"]) and "pronis_context" in ns["__file__"], ns["__file__"]
+assert callable(ns["main"]) and "context" in ns["__file__"], ns["__file__"]
 print("ok")
 """
     ) == "ok"
