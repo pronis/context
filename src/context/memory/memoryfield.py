@@ -44,7 +44,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from hai_context.name import NAME
+from context.name import NAME
 
 log = logging.getLogger(__name__)
 
@@ -786,7 +786,7 @@ def llamacpp_embedder(
     def embed(texts: Sequence[str]) -> list[list[float]]:
         import httpx
 
-        from hai_context.config import backend_key
+        from context.config import backend_key
 
         key = backend_key()
         headers = {"Authorization": f"Bearer {key}"} if key else {}

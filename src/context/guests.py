@@ -35,10 +35,10 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 from websockets.asyncio.client import connect as surface_connect
 from websockets.exceptions import ConnectionClosed
 
-from hai_context import guest_engines, guest_pages, guest_research
-from hai_context.cloud import usage_of, usage_of_answer
-from hai_context.config import Config, reviews_path
-from hai_context.gate import (
+from context import guest_engines, guest_pages, guest_research
+from context.cloud import usage_of, usage_of_answer
+from context.config import Config, reviews_path
+from context.gate import (
     PRIORITY_STRICT,
     PRIORITY_TURNS,
     YIELD_EVERYONE,
@@ -47,15 +47,15 @@ from hai_context.gate import (
     Gate,
     Ticket,
 )
-from hai_context.instructions import stamp_system
-from hai_context.memory.memoryfield import MemoryField, field_from_env
-from hai_context.name import NAME
-from hai_context.reviews import Reviews, valid
-from hai_context.wire import header
+from context.instructions import stamp_system
+from context.memory.memoryfield import MemoryField, field_from_env
+from context.name import NAME
+from context.reviews import Reviews, valid
+from context.wire import header
 
 if TYPE_CHECKING:
-    from hai_context.boxes import BoxLane
-    from hai_context.own import OwnerDoor
+    from context.boxes import BoxLane
+    from context.own import OwnerDoor
 
 logger = logging.getLogger(__name__)
 
@@ -1277,7 +1277,7 @@ def create_guest_app(
             return _error(400, "expected a JSON chat body with messages", "invalid_request")
         wanted = str(body.get("model", "")).lower()
         strict = header(request.headers, STRICT_HEADER, "").strip() == "1"
-        from hai_context.boxes import image_count  # boxes.py imports this module
+        from context.boxes import image_count  # boxes.py imports this module
 
         pictured = image_count(body) > 0
         on_box = pick_box(offers, settings, wanted, strict, pictured)

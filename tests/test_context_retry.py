@@ -9,9 +9,9 @@ import json
 
 import pytest
 
-from hai_context.config import DEFAULT_WINDOW_TOKENS
-from hai_context.retry import compact_body, is_context_length_error
-from hai_context.tokenjuice import MARKER_RE, JuiceStash
+from context.config import DEFAULT_WINDOW_TOKENS
+from context.retry import compact_body, is_context_length_error
+from context.tokenjuice import MARKER_RE, JuiceStash
 from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"

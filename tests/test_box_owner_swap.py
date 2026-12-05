@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from hai_context import boxes
+from context import boxes
 from tests.test_box_lane import (  # noqa: F401
     CHAT,
     LLAMA_KEY,

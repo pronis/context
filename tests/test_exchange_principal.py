@@ -8,8 +8,8 @@ import json
 
 import httpx
 
-from hai_context.app import create_app
-from hai_context.auth import GATEWAY
+from context.app import create_app
+from context.auth import GATEWAY
 from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"

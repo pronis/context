@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import json
 
-from hai_context.cloud import PASSTHROUGH_MODELS
-from hai_context.instructions import owner_where_line, stamp_system
+from context.cloud import PASSTHROUGH_MODELS
+from context.instructions import owner_where_line, stamp_system
 from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"

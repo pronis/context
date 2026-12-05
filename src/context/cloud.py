@@ -24,7 +24,7 @@ from pathlib import Path
 
 import httpx
 
-from hai_context.egress import Privacy, service_of
+from context.egress import Privacy, service_of
 
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 AUTO_MODEL = "openrouter/auto"

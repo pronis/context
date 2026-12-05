@@ -17,9 +17,9 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
-from hai_context.memory.mcp_server import MAX_TOP_K, PAGE_ID, PREVIEW_CHARS, PROTOCOL_VERSIONS
-from hai_context.memory.memoryfield import MemoryField, Page, _category
-from hai_context.name import NAME
+from context.memory.mcp_server import MAX_TOP_K, PAGE_ID, PREVIEW_CHARS, PROTOCOL_VERSIONS
+from context.memory.memoryfield import MemoryField, Page, _category
+from context.name import NAME
 
 #: What a guest's app reads when the owner's `sharing.json` names no `pages`.
 DEFAULT_PAGES = ("skills/hai-write", "skills/hai-think", "skills/hai-research")

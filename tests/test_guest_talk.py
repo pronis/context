@@ -17,8 +17,8 @@ from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 from websockets.asyncio.server import serve
 
-from hai_context.app import create_app
-from hai_context.guests import LOGIN_HEADER, TALK_FRAME_BYTES, create_guest_app
+from context.app import create_app
+from context.guests import LOGIN_HEADER, TALK_FRAME_BYTES, create_guest_app
 
 OWNER = "@".join(("test-harness", "hai.invalid"))  # an email literal trips the key-scan test
 GUEST = "friend@github"

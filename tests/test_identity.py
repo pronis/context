@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from hai_context.identity import (
+from context.identity import (
     AUDIENCES,
     IDENTITY,
     identity_text,
@@ -89,7 +89,7 @@ def test_nothing_is_injected_into_an_empty_request(root):
 
 
 def test_a_kind_reads_its_own_folder_and_nothing_else_becomes_a_path(tmp_path):
-    from hai_context.identity import identity_text
+    from context.identity import identity_text
 
     (tmp_path / "owner" / "code").mkdir(parents=True)
     (tmp_path / "owner" / "SOUL.md").write_text("whole")

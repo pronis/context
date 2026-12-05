@@ -9,8 +9,8 @@ import logging
 
 import pytest
 
-from hai_context import boxes, own
-from hai_context.modeltier import KIND_MIN_PARAMS_B, clearance, cleared, params_b
+from context import boxes, own
+from context.modeltier import KIND_MIN_PARAMS_B, clearance, cleared, params_b
 from tests.test_box_lane import OWNER, box_on, llama, owner, tiiny  # noqa: F401  (fixtures)
 from tests.test_guest_door import CHAT, chat, talk, within
 

@@ -12,9 +12,9 @@ import httpx
 import pytest
 from starlette.requests import ClientDisconnect
 
-from hai_context import guest_research
-from hai_context.app import create_app
-from hai_context.guests import (
+from context import guest_research
+from context.app import create_app
+from context.guests import (
     ALLOWED_FIELDS,
     LOGIN_HEADER,
     SOURCES_LABEL,
@@ -765,7 +765,7 @@ async def test_the_door_keeps_no_access_log_while_the_owners_server_does(capfd):
     from starlette.responses import PlainTextResponse
     from starlette.routing import Route
 
-    from hai_context.__main__ import door_config
+    from context.__main__ import door_config
 
     ok = PlainTextResponse("ok")
     app = Starlette(routes=[Route(p, lambda _r: ok) for p in ("/door", "/owner")])
@@ -817,7 +817,7 @@ async def test_a_program_on_the_card_holds_a_new_guest_answer_back(
     door, sharing, model, monkeypatch, gpu_yield
 ):
     sharing(gpu_yield=gpu_yield)
-    monkeypatch.setattr("hai_context.guests.gpu_users", lambda **_: ["game"])
+    monkeypatch.setattr("context.guests.gpu_users", lambda **_: ["game"])
     async with talk(door) as guest:
         answer = await guest.post(CHAT, headers=LOGIN, json=chat())
         listing = await guest.get("/v1/models", headers=LOGIN)
@@ -839,7 +839,7 @@ async def test_a_program_taking_the_card_cuts_a_running_answer_only_under_stop(
     sharing(policy=policy)
     owner_app.state.gate._poll_s = 0.01
     users: list[str] = []
-    monkeypatch.setattr("hai_context.guests.gpu_users", lambda **_: users)
+    monkeypatch.setattr("context.guests.gpu_users", lambda **_: users)
     async with talk(door) as guest:
         guest_call = asyncio.ensure_future(guest.post(CHAT, headers=LOGIN, json=chat("slow")))
         await settle()
@@ -876,7 +876,7 @@ async def watch(gate: Gate, unloads: list[str]) -> asyncio.Task:
 
 async def test_a_game_starting_unloads_the_model_once(owner_app, sharing, monkeypatch):
     users: list[str] = []
-    monkeypatch.setattr("hai_context.guests.gpu_users", lambda **_: users)
+    monkeypatch.setattr("context.guests.gpu_users", lambda **_: users)
     unloads: list[str] = []
     task = await watch(owner_app.state.gate, unloads)
     await settle()
@@ -899,7 +899,7 @@ async def test_a_game_starting_unloads_the_model_once(owner_app, sharing, monkey
 async def test_the_model_unloads_only_once_the_answer_in_flight_ends(
     owner_app, sharing, monkeypatch
 ):
-    monkeypatch.setattr("hai_context.guests.gpu_users", lambda **_: ["game"])
+    monkeypatch.setattr("context.guests.gpu_users", lambda **_: ["game"])
     gate = owner_app.state.gate
     release = gate.owner_start()
     unloads: list[str] = []
@@ -914,7 +914,7 @@ async def test_the_model_unloads_only_once_the_answer_in_flight_ends(
 
 async def test_gpu_unload_off_leaves_the_model_loaded(owner_app, sharing, monkeypatch):
     sharing(gpu_unload=False)
-    monkeypatch.setattr("hai_context.guests.gpu_users", lambda **_: ["game"])
+    monkeypatch.setattr("context.guests.gpu_users", lambda **_: ["game"])
     unloads: list[str] = []
     task = await watch(owner_app.state.gate, unloads)
     await settle()

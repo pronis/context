@@ -8,9 +8,9 @@ import json
 import httpx
 import pytest
 
-from hai_context.guest_pages import DEFAULT_PAGES, categories_of
-from hai_context.guests import Gate, create_guest_app, read_sharing
-from hai_context.memory import memoryfield
+from context.guest_pages import DEFAULT_PAGES, categories_of
+from context.guests import Gate, create_guest_app, read_sharing
+from context.memory import memoryfield
 from tests.support.fake_embedder import embed
 
 MCP = "/mcp"

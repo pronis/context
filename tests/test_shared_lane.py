@@ -17,12 +17,12 @@ import httpx
 import pytest
 from starlette.requests import ClientDisconnect
 
-from hai_context import remotes
-from hai_context.app import create_app
-from hai_context.cloud import CloudConfig
-from hai_context.egress import Privacy
-from hai_context.guests import STRICT_HEADER, create_guest_app
-from hai_context.remotes import read_remotes, shared_target
+from context import remotes
+from context.app import create_app
+from context.cloud import CloudConfig
+from context.egress import Privacy
+from context.guests import STRICT_HEADER, create_guest_app
+from context.remotes import read_remotes, shared_target
 from tests.conftest import CLOUD_KEY, TOKEN
 from tests.test_guest_door import (
     CHAT,
@@ -402,7 +402,8 @@ async def test_a_model_name_the_remote_no_longer_shares_names_the_current_one(
     for response in (named, bare):
         assert response.status_code == 404
         assert response.json()["error"]["code"] == "model_not_found"
-        assert response.json()["error"]["message"].startswith("friend: the owner now shares model-a")
+        message = response.json()["error"]["message"]
+        assert message.startswith("friend: the owner now shares model-a")
     assert friend_model.chats == []
 
 

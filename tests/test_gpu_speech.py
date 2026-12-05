@@ -10,12 +10,12 @@ from dataclasses import replace
 import httpx
 import pytest
 
-from hai_context import guests
-from hai_context.app import create_app
-from hai_context.auth import GATEWAY, SURFACE
-from hai_context.gate import Gate
-from hai_context.gpu_speech import WHISPER_UNITS
-from hai_context.guests import GuestUsage, create_guest_app, gpu_users, read_sharing
+from context import guests
+from context.app import create_app
+from context.auth import GATEWAY, SURFACE
+from context.gate import Gate
+from context.gpu_speech import WHISPER_UNITS
+from context.guests import GuestUsage, create_guest_app, gpu_users, read_sharing
 from tests.conftest import TOKEN
 from tests.test_box_lane import BOX_IP, OWNER
 from tests.test_box_speech import ASR, TRANSCRIBE, WAV, SpeakingTiiny, box_on, lane  # noqa: F401
@@ -98,10 +98,10 @@ def card(monkeypatch) -> Card:
         else:
             card.stopped.append(units)
 
-    monkeypatch.setattr("hai_context.guests._asleep", asleep)
-    monkeypatch.setattr("hai_context.own._asleep", asleep)
-    monkeypatch.setattr("hai_context.gpu_speech.free_mib", free)
-    monkeypatch.setattr("hai_context.guests.unload_model", unload)
+    monkeypatch.setattr("context.guests._asleep", asleep)
+    monkeypatch.setattr("context.own._asleep", asleep)
+    monkeypatch.setattr("context.gpu_speech.free_mib", free)
+    monkeypatch.setattr("context.guests.unload_model", unload)
     return card
 
 
