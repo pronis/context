@@ -1,5 +1,5 @@
 [project]
-name = "hai-context"
+name = "context"
 version = "0.1.0"
 license = "Apache-2.0"
 description = "HAI OS context manager: OpenAI-compatible recording proxy in front of the model server"
@@ -19,21 +19,26 @@ dev = [
 ]
 
 [project.scripts]
-hai-context = "hai_context.__main__:main"
-hai-memory = "hai_context.memory.mcp_server:main"
+hai-context = "context.__main__:main"
+pronis-context = "context.__main__:main"
+hai-memory = "context.memory.mcp_server:main"
+pronis-memory = "context.memory.mcp_server:main"
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/hai_context"]
+packages = ["src/context", "src/hai_context"]
 
 [tool.ruff]
 line-length = 100
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/hai_context/__init__.py" = ["E501"]  # the shim is the shared template, kept verbatim
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

@@ -22,7 +22,7 @@ Callers do their own work: a core integrates by pointing its engine `base_url` h
 Two ways, one live:
 
 - The engine's `[engine.llamacpp] host = "http://127.0.0.1:18701"` — the whole proxy integration, no upstream edit.
-- `hai_context.memory.plugin`, named in `[plugins] modules`, registers anneal-memory under `MemoryRegistry` key `anneal` and the agent's own pages under `memoryfield`, and a composite over both plus the engine's own sqlite documents tier under `hai`. Only the composite is ever built by the engine: every instantiation site reads one value, `[memory] default_backend`, so `default_backend = "hai"` is what turns the other tiers on. The store is whichever one `HAI_ANNEAL_MCP_COMMAND` names — required, never guessed (`DECISIONS.md` D.9, closed 2026-09-08).
+- `context.memory.plugin`, named in `[plugins] modules`, registers anneal-memory under `MemoryRegistry` key `anneal` and the agent's own pages under `memoryfield`, and a composite over both plus the engine's own sqlite documents tier under `hai`. Only the composite is ever built by the engine: every instantiation site reads one value, `[memory] default_backend`, so `default_backend = "hai"` is what turns the other tiers on. The store is whichever one `HAI_ANNEAL_MCP_COMMAND` names — required, never guessed (`DECISIONS.md` D.9, closed 2026-09-08).
 
 ## Seams
 
@@ -39,37 +39,37 @@ Two ways, one live:
 
 | path | what it is |
 | --- | --- |
-| `src/hai_context/app.py` | the proxy: authenticate, forward, stream through, record verbatim |
-| `src/hai_context/auth.py` | shared-local-token check (Spec 2 rule 5) |
-| `src/hai_context/config.py` | runtime configuration, all of it from the environment or one secret file |
-| `src/hai_context/store.py` | verbatim transcript store — request and response bytes as they crossed the port |
-| `src/hai_context/scroll.py` | the scroll: every turn in SQLite FTS5, evicted by sequence span |
-| `src/hai_context/policy.py` | the policy table — pinned sections, evict order, when headlines fold |
-| `src/hai_context/refine.py` | optional condensation of an evicted span, layered on the scroll |
-| `src/hai_context/window.py` | the upstream's real context window, and where each number came from |
-| `src/hai_context/tokens.py` | token counts, and their provenance |
-| `src/hai_context/tokenjuice.py` | a tool output over the size floor is stashed verbatim under its own handle |
-| `src/hai_context/artifacts.py` | a tool result over a configurable size lives outside the window |
-| `src/hai_context/toolschemas.py` | progressive tool schema loading — tools group into skills by name |
-| `src/hai_context/instructions.py` | instruction-block detail tiering |
-| `src/hai_context/modeltier.py` | which detail tier a model gets, from arithmetic over its own spec |
-| `src/hai_context/concepts.py` | concept composition, a fourth outbound rewrite |
-| `src/hai_context/slots.py` | llama.cpp KV-slot control (`POST /slots/{id}?action=save\|restore`) |
-| `src/hai_context/retry.py` | one compacted retry on an upstream context-length error |
-| `src/hai_context/cloud.py` | the cloud escalation lane — OpenRouter as one more configured upstream |
-| `src/hai_context/ledger.py` | every cloud call logged as an exception, with its budget |
-| `src/hai_context/egress.py` | the egress fence, in Spec 4 rule 2's two halves |
-| `src/hai_context/events.py` | the local event stream |
-| `src/hai_context/guests.py` | the guest door (`POST /v1/images/generations`: 403 `images_not_shared` unless `sharing.json` `images` is `true`, off by default, and `image_box` is in `boxes`; the owner always; the daily cap refuses a spent guest; images are not counted in `guest_usage`): sharing settings, the owner-first gate, per-guest token counts, the guests' web search through the host's SearXNG (`HAI_SEARXNG_URL`; `q`, `language` and `pageno` passed on as a form, `daily_searches` per login, 200 by default, counted in `guest_searches` with no query; when SearXNG errors or returns no results for a first page, the door runs hai-research's `search` subcommand, ddgs, as a subprocess, its `HAI_RESEARCH_SEARXNG_URL` removed since SearXNG was just tried, `SEARCH_TIMEOUT_S` 20 s, and a 502 only when both found nothing), and `POST /mcp` for the lent pages; the owner's own phone engine, calling back as him, gets `/mcp`, `/v1/search`, `/v1/audio/speech` and `/v1/images/generations` too, every switch on and uncapped (`OWNER_LENT`), and `OwnerDoor` answers the rest |
-| `src/hai_context/guest_research.py` | the owner's hai-research lent as the `research` tool at the same `POST /mcp` (`sharing.json` `research`, on by default): hai-research's CLI in a subprocess, `ask --no-save --no-critic --where web --depth <depth> --max-sources N` (depth `normal` or `extended`; N from `HAI_GUEST_RESEARCH_SOURCES`, default 6 pages a pass; an extended run makes up to 4 passes), its model calls sent back through the door as the guest (`HAI_RESEARCH_PROXY`, `HAI_RESEARCH_HEADERS`), carrying the door's per-process key in `x-hai-lent-research` so they count against the guest's day but not against `requests_per_login` (a chat of that guest and the run's next step must not refuse each other; Tailscale Serve passes client headers through, so only the key, never the header name, is trusted) and its searches to the door's SearXNG (`HAI_RESEARCH_SEARXNG_URL`, from `HAI_SEARXNG_URL`; then hai-research's ddgs fallback), one run at a time across guests, a timeout per depth, the answer built from the digest and cited claims, a failure told without the CLI's text |
-| `src/hai_context/guest_pages.py` | the owner's memoryfield pages lent read-only at the door's `POST /mcp`: `pages_search` and `pages_read` over the categories `sharing.json` `pages` lists (default the hai-write, hai-think and hai-research skills); a skill page answers with its `SKILL.md` from `hai-memoryfield/plugins`, any other with title and body only; JSON-RPC methods as `memory/mcp_server.py`, plain JSON answers, no session |
-| `src/hai_context/gpu_speech.py` | transcription on this card: the hai-whisper worker (`HAI_SPEECH_GPU_URL`, default `127.0.0.1:18714`), the room check and the card lease; see Speech |
-| `src/hai_context/remotes.py` | the shared lane: `remotes.json`, `shared/<name>/<model>` forwarding, the remote model list |
-| `src/hai_context/memory/anneal_backend.py` | anneal-memory as a `MemoryRegistry` backend (Blueprint slot 4) |
-| `src/hai_context/memory/memoryfield.py` | semantic recall over agent-written memory (slot 4, fourth tier) |
-| `src/hai_context/memory/composite.py` | the `hai` backend: routes a write to one tier, interleaves recall across all three |
-| `src/hai_context/memory/plugin.py` | activation shim for `[plugins] modules` |
-| `src/hai_context/memory/code_seed.py`, `skill_seed.py` | seed the memoryfield tier — one page per code capability, one per skill |
+| `src/context/app.py` | the proxy: authenticate, forward, stream through, record verbatim |
+| `src/context/auth.py` | shared-local-token check (Spec 2 rule 5) |
+| `src/context/config.py` | runtime configuration, all of it from the environment or one secret file |
+| `src/context/store.py` | verbatim transcript store — request and response bytes as they crossed the port |
+| `src/context/scroll.py` | the scroll: every turn in SQLite FTS5, evicted by sequence span |
+| `src/context/policy.py` | the policy table — pinned sections, evict order, when headlines fold |
+| `src/context/refine.py` | optional condensation of an evicted span, layered on the scroll |
+| `src/context/window.py` | the upstream's real context window, and where each number came from |
+| `src/context/tokens.py` | token counts, and their provenance |
+| `src/context/tokenjuice.py` | a tool output over the size floor is stashed verbatim under its own handle |
+| `src/context/artifacts.py` | a tool result over a configurable size lives outside the window |
+| `src/context/toolschemas.py` | progressive tool schema loading — tools group into skills by name |
+| `src/context/instructions.py` | instruction-block detail tiering |
+| `src/context/modeltier.py` | which detail tier a model gets, from arithmetic over its own spec |
+| `src/context/concepts.py` | concept composition, a fourth outbound rewrite |
+| `src/context/slots.py` | llama.cpp KV-slot control (`POST /slots/{id}?action=save\|restore`) |
+| `src/context/retry.py` | one compacted retry on an upstream context-length error |
+| `src/context/cloud.py` | the cloud escalation lane — OpenRouter as one more configured upstream |
+| `src/context/ledger.py` | every cloud call logged as an exception, with its budget |
+| `src/context/egress.py` | the egress fence, in Spec 4 rule 2's two halves |
+| `src/context/events.py` | the local event stream |
+| `src/context/guests.py` | the guest door (`POST /v1/images/generations`: 403 `images_not_shared` unless `sharing.json` `images` is `true`, off by default, and `image_box` is in `boxes`; the owner always; the daily cap refuses a spent guest; images are not counted in `guest_usage`): sharing settings, the owner-first gate, per-guest token counts, the guests' web search through the host's SearXNG (`HAI_SEARXNG_URL`; `q`, `language` and `pageno` passed on as a form, `daily_searches` per login, 200 by default, counted in `guest_searches` with no query; when SearXNG errors or returns no results for a first page, the door runs hai-research's `search` subcommand, ddgs, as a subprocess, its `HAI_RESEARCH_SEARXNG_URL` removed since SearXNG was just tried, `SEARCH_TIMEOUT_S` 20 s, and a 502 only when both found nothing), and `POST /mcp` for the lent pages; the owner's own phone engine, calling back as him, gets `/mcp`, `/v1/search`, `/v1/audio/speech` and `/v1/images/generations` too, every switch on and uncapped (`OWNER_LENT`), and `OwnerDoor` answers the rest |
+| `src/context/guest_research.py` | the owner's hai-research lent as the `research` tool at the same `POST /mcp` (`sharing.json` `research`, on by default): hai-research's CLI in a subprocess, `ask --no-save --no-critic --where web --depth <depth> --max-sources N` (depth `normal` or `extended`; N from `HAI_GUEST_RESEARCH_SOURCES`, default 6 pages a pass; an extended run makes up to 4 passes), its model calls sent back through the door as the guest (`HAI_RESEARCH_PROXY`, `HAI_RESEARCH_HEADERS`), carrying the door's per-process key in `x-hai-lent-research` so they count against the guest's day but not against `requests_per_login` (a chat of that guest and the run's next step must not refuse each other; Tailscale Serve passes client headers through, so only the key, never the header name, is trusted) and its searches to the door's SearXNG (`HAI_RESEARCH_SEARXNG_URL`, from `HAI_SEARXNG_URL`; then hai-research's ddgs fallback), one run at a time across guests, a timeout per depth, the answer built from the digest and cited claims, a failure told without the CLI's text |
+| `src/context/guest_pages.py` | the owner's memoryfield pages lent read-only at the door's `POST /mcp`: `pages_search` and `pages_read` over the categories `sharing.json` `pages` lists (default the hai-write, hai-think and hai-research skills); a skill page answers with its `SKILL.md` from `hai-memoryfield/plugins`, any other with title and body only; JSON-RPC methods as `memory/mcp_server.py`, plain JSON answers, no session |
+| `src/context/gpu_speech.py` | transcription on this card: the hai-whisper worker (`HAI_SPEECH_GPU_URL`, default `127.0.0.1:18714`), the room check and the card lease; see Speech |
+| `src/context/remotes.py` | the shared lane: `remotes.json`, `shared/<name>/<model>` forwarding, the remote model list |
+| `src/context/memory/anneal_backend.py` | anneal-memory as a `MemoryRegistry` backend (Blueprint slot 4) |
+| `src/context/memory/memoryfield.py` | semantic recall over agent-written memory (slot 4, fourth tier) |
+| `src/context/memory/composite.py` | the `hai` backend: routes a write to one tier, interleaves recall across all three |
+| `src/context/memory/plugin.py` | activation shim for `[plugins] modules` |
+| `src/context/memory/code_seed.py`, `skill_seed.py` | seed the memoryfield tier — one page per code capability, one per skill |
 
 ## Speech
 

@@ -69,7 +69,7 @@ A caller that sends `X-HAI-Session` avoids both.
 
 ## TokenJuice
 
-A tool output (any turn landing in the `retrieved` section) over the floor — 2 KB by default, `HAI_CONTEXT_ARTIFACT_FLOOR` bytes when set — is stashed verbatim under its own SHA-256 and replaced by a short preview carrying a `⟦tj:<hash>⟧` marker before it ever reaches the scroll — the token count recorded for that turn, and the section budget it counts against, are the preview's, not the raw output's. The original is never lost, only moved out of the window. Anything at or under the floor is recorded untouched; stashing it would cost more than it saves. `hai_context.tokenjuice.squeeze` is the primitive; `record()` in `app.py` calls it for every retrieved-section turn on its way onto the scroll, which is the "tool-output pre-prune" this port is meant to do. What crosses to the upstream is still the caller's own request body, forwarded verbatim (the R10 benchmark section below notes the same gap for eviction) — pre-prune only shrinks what this port tracks and stores.
+A tool output (any turn landing in the `retrieved` section) over the floor — 2 KB by default, `HAI_CONTEXT_ARTIFACT_FLOOR` bytes when set — is stashed verbatim under its own SHA-256 and replaced by a short preview carrying a `⟦tj:<hash>⟧` marker before it ever reaches the scroll — the token count recorded for that turn, and the section budget it counts against, are the preview's, not the raw output's. The original is never lost, only moved out of the window. Anything at or under the floor is recorded untouched; stashing it would cost more than it saves. `context.tokenjuice.squeeze` is the primitive; `record()` in `app.py` calls it for every retrieved-section turn on its way onto the scroll, which is the "tool-output pre-prune" this port is meant to do. What crosses to the upstream is still the caller's own request body, forwarded verbatim (the R10 benchmark section below notes the same gap for eviction) — pre-prune only shrinks what this port tracks and stores.
 
 | endpoint | answer |
 | --- | --- |
@@ -91,7 +91,7 @@ Same content stashed twice lands on the same row — a `Range` header follows RF
 
 ## Artifacts, progressive tool schemas, and the compacted retry
 
-A field survey of context-management mechanisms (PRD P1) named three more, beside TokenJuice's own pre-prune — `hai_context.artifacts`, `hai_context.toolschemas` and `hai_context.retry`. All three are pure functions over a request body, tested against a fake upstream and a fake tool set; only the last is on the default request path.
+A field survey of context-management mechanisms (PRD P1) named three more, beside TokenJuice's own pre-prune — `context.artifacts`, `context.toolschemas` and `context.retry`. All three are pure functions over a request body, tested against a fake upstream and a fake tool set; only the last is on the default request path.
 
 **Artifacts** (`artifacts.py`) generalise TokenJuice's stash with a configurable floor and a callable tool instead of an HTTP endpoint a human has to know about: `squeeze_tool_messages` stashes any tool-role message over a given floor the same way `squeeze` does, and `with_fetch_tool` adds a `fetch_artifact` function schema — `digest`, `start`, `end` — once something has actually been stashed, so a model that sees a `⟦tj:<hash>⟧` marker can ask for more of it itself.
 
@@ -103,7 +103,7 @@ Compaction begins at a request's _second_ call. A model that has been handed a n
 
 ## llama.cpp KV-slot control
 
-A compaction folds loose headlines into one marker; undoing it (`POST .../restore`) should not cost the upstream a full prompt replay. Around both — the proxy's own compaction and its restore — `hai_context.slots.SlotClient` calls llama-server's `POST /slots/{id}?action=save|restore`. There is nothing on the OpenAI-compatible wire that says which slot served a session, so the mapping (`slot_id_for`) is a hash of the session key — correct only when the server runs a single slot (`-np 1`, `HAI_CONTEXT_SLOT_PARALLEL` default `1`), which is Pronis's one-owner, one-active-session premise. A slot call failure never blocks the request it rides on: the KV cache is a speed optimization, the scroll's SQLite rows are the source of truth. Run llama-server with `--slots --slot-save-path
+A compaction folds loose headlines into one marker; undoing it (`POST .../restore`) should not cost the upstream a full prompt replay. Around both — the proxy's own compaction and its restore — `context.slots.SlotClient` calls llama-server's `POST /slots/{id}?action=save|restore`. There is nothing on the OpenAI-compatible wire that says which slot served a session, so the mapping (`slot_id_for`) is a hash of the session key — correct only when the server runs a single slot (`-np 1`, `HAI_CONTEXT_SLOT_PARALLEL` default `1`), which is Pronis's one-owner, one-active-session premise. A slot call failure never blocks the request it rides on: the KV cache is a speed optimization, the scroll's SQLite rows are the source of truth. Run llama-server with `--slots --slot-save-path
 <dir>` for this to do anything.
 
 ## R10 benchmark
@@ -194,7 +194,7 @@ The exceptions are the owner's own machines (next two sections): an inference bo
 
 ## The owner's own box (the box lane)
 
-A second machine of the owner's that runs models, today a Tiiny AI Pocket Lab, plugged into this one by USB-C, sits beside the local llama-server rather than replacing it: both can hold a model at once. `src/hai_context/boxes.py`, decision D.105 in hai-os.
+A second machine of the owner's that runs models, today a Tiiny AI Pocket Lab, plugged into this one by USB-C, sits beside the local llama-server rather than replacing it: both can hold a model at once. `src/context/boxes.py`, decision D.105 in hai-os.
 
 - `~/.config/hai/boxes.json` (`HAI_BOXES_FILE`) names each box: `{"boxes": {"tiiny": {"url": "http://172.16.7.177", "host": ""}}}`. The URL must be plain HTTP to an IPv4 address in 172.16.0.0/12, the range the USB link takes; anything else, a LAN address included, is skipped, since the box's HTTP carries prompts and its key in clear. `host` is an optional `Host` header for a box whose gateway routes on one.
 - A whole (non-streamed) reply from a Tiiny is fetched from it as a stream and assembled here with `thinking.gather`, because the box cuts a non-streamed reply at 600 seconds and never a streamed one (measured 2026-11-26); the caller still gets one ordinary JSON answer, and the stored exchange holds the streamed request and the assembled reply.
@@ -213,7 +213,7 @@ The box's HTTP contract was read from third-party clients' source, not from the 
 
 ## The owner's other boxes (the own lane)
 
-Every box of the owner's uses every other one's local models: its card's model and any box plugged into it. `src/hai_context/own.py`, D.105 amended 2026-11-02. Nothing is configured: who the owner is comes from `tailscale status --json`, the user that owns this node.
+Every box of the owner's uses every other one's local models: its card's model and any box plugged into it. `src/context/own.py`, D.105 amended 2026-11-02. Nothing is configured: who the owner is comes from `tailscale status --json`, the user that owns this node.
 
 - On the box that serves, the guest door answers a request whose `Tailscale-User-Login` is that user's as the owner (`OwnerDoor`), sharing on or off: `GET /v1/models` (`local`, this card's model, plus every `box/<name>/<model>`), `POST /v1/chat/completions` (no cap, no count, holding guests back as any owner request does) and `POST /v1/load` (a box model).
 - On the box that uses, every online, untagged node the same user owns is a remote named by its first DNS label, at `https://<node>:<HAI_GUEST_PORT>` (`OwnLane`). Its models are listed as `shared/<node>/<model>` with `hai_shared: {remote, own: true, available, loaded}`; a node whose door does not answer (a phone) is left out. A chat on one is stored like any exchange, with no redaction, egress row or cap, and nothing that authenticates this box crosses. A `remotes.json` entry of the same name is shadowed.
@@ -224,7 +224,7 @@ Every box of the owner's uses every other one's local models: its card's model a
 
 ## Anneal-memory as a MemoryRegistry backend
 
-`src/hai_context/memory/` registers anneal-memory in OpenJarvis's `MemoryRegistry`, reached over MCP, under its own key `"anneal"` — **never** as `tools.storage.default_backend`. That registry's `MemoryBackend` ABC is a document-chunk store/retrieve; anneal is not a chunk store, so making it the default would push `jarvis memory index` chunks into episodes and compress vault text into identity on every wrap. `examples/memory.toml` is the shipped config: it also turns off OpenJarvis's own `FactStore` (`[memory] enabled = false`) and `context_from_memory`, so the only memory always loaded into a prompt is anneal's continuity file — sent once per session as this proxy's pinned `identity` section (`policy.py`, `POLICY.pinned`) — with everything else pulled on demand through the `record` / `recall` tools this backend wraps.
+`src/context/memory/` registers anneal-memory in OpenJarvis's `MemoryRegistry`, reached over MCP, under its own key `"anneal"` — **never** as `tools.storage.default_backend`. That registry's `MemoryBackend` ABC is a document-chunk store/retrieve; anneal is not a chunk store, so making it the default would push `jarvis memory index` chunks into episodes and compress vault text into identity on every wrap. `examples/memory.toml` is the shipped config: it also turns off OpenJarvis's own `FactStore` (`[memory] enabled = false`) and `context_from_memory`, so the only memory always loaded into a prompt is anneal's continuity file — sent once per session as this proxy's pinned `identity` section (`policy.py`, `POLICY.pinned`) — with everything else pulled on demand through the `record` / `recall` tools this backend wraps.
 
 Which store it opens is `HAI_ANNEAL_MCP_COMMAND`, and that variable has no default: anneal keeps one store per `--db`, and left to itself it opens the one the owner's own editor usually has a server holding. Two servers on one SQLite file unlink each other's write-ahead log and both keep reporting success, so a deployment that has not named its store gets no anneal tier and a startup warning saying so. Pronis names `~/.local/state/hai/anneal/memory.db` on `hai-gateway.service`.
 

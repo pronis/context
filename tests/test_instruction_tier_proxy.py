@@ -11,7 +11,7 @@ from dataclasses import replace
 
 import httpx
 
-from hai_context.app import create_app
+from context.app import create_app
 from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"

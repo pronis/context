@@ -16,9 +16,9 @@ import logging
 
 import httpx
 
-from hai_context import guests
-from hai_context.config import Config
-from hai_context.gate import Gate
+from context import guests
+from context.config import Config
+from context.gate import Gate
 
 logger = logging.getLogger(__name__)
 

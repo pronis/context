@@ -11,9 +11,9 @@ from dataclasses import replace
 import httpx
 import pytest
 
-from hai_context.app import create_app
-from hai_context.policy import RETRIEVED
-from hai_context.tokenjuice import FLOOR_BYTES, MARKER_RE
+from context.app import create_app
+from context.policy import RETRIEVED
+from context.tokenjuice import FLOOR_BYTES, MARKER_RE
 from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"

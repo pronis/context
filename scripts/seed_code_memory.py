@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Seed the memoryfield tier with one descriptor page per local code capability —
 repos under `~/Documents/GitHub`, installed tools, `~/.claude/scripts`, and the
-hai-research shelf pages. See `hai_context.memory.code_seed` for the discovery
+hai-research shelf pages. See `context.memory.code_seed` for the discovery
 and idempotency rules.
 
 Needs a real embedder: this writes real pages, so unlike the test suite it
@@ -19,8 +19,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from hai_context.memory.code_seed import seed  # noqa: E402
-from hai_context.memory.memoryfield import ollama_embedder, open_field  # noqa: E402
+from context.memory.code_seed import seed  # noqa: E402
+from context.memory.memoryfield import ollama_embedder, open_field  # noqa: E402
 
 
 def main() -> int:

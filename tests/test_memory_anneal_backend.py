@@ -16,7 +16,7 @@ import subprocess
 
 import pytest
 
-from hai_context.memory import anneal_backend
+from context.memory import anneal_backend
 from tests.support.fake_mcp import FakeAnnealClient, episodes_seen_by
 from tests.support.fake_openjarvis import install as install_fake_openjarvis
 

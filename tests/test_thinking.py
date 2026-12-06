@@ -11,10 +11,10 @@ import json
 import httpx
 import pytest
 
-from hai_context import thinking
-from hai_context.auth import GATEWAY, SURFACE
-from hai_context.config import Config
-from hai_context.store import TranscriptStore
+from context import thinking
+from context.auth import GATEWAY, SURFACE
+from context.config import Config
+from context.store import TranscriptStore
 
 CHAT = "/v1/chat/completions"
 TOKENS = {GATEWAY: "tok-gateway", SURFACE: "tok-surface", "research": "tok-research"}

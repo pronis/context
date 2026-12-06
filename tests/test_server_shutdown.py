@@ -16,7 +16,7 @@ from starlette.applications import Starlette
 from starlette.responses import StreamingResponse
 from starlette.routing import Route
 
-from hai_context.__main__ import GRACE_S, door_config, owner_config
+from context.__main__ import GRACE_S, door_config, owner_config
 
 
 async def _forever(_request):
@@ -98,14 +98,14 @@ async def _stop_mid_stream(path: str, drain_s: float):
 
 def test_a_door_stop_lets_a_chat_in_flight_finish_within_the_drain(monkeypatch):
     # The stream outlives GRACE_S (patched down to 1 s) but not the 5 s drain.
-    monkeypatch.setattr("hai_context.__main__.GRACE_S", 1)
+    monkeypatch.setattr("context.__main__.GRACE_S", 1)
     body, took = asyncio.run(_stop_mid_stream("/slow", 5))
     assert body.count(b"data: ") == 4, body
     assert took < 4
 
 
 def test_a_door_stop_cuts_a_request_past_the_drain(monkeypatch):
-    monkeypatch.setattr("hai_context.__main__.GRACE_S", 4)
+    monkeypatch.setattr("context.__main__.GRACE_S", 4)
     body, took = asyncio.run(_stop_mid_stream("/forever", 1))
     assert body.count(b"data: ") == 1
     assert 0.8 < took < 3, f"cut after {took:.1f}s, the drain is 1 s"
@@ -133,9 +133,9 @@ def test_sigterm_lets_a_door_chat_finish_before_the_model_client_closes(monkeypa
     import signal
     from contextlib import asynccontextmanager
 
-    from hai_context.__main__ import _QuietServer, run_both
+    from context.__main__ import _QuietServer, run_both
 
-    monkeypatch.setattr("hai_context.__main__.GRACE_S", 1)
+    monkeypatch.setattr("context.__main__.GRACE_S", 1)
     closed: list[float] = []
 
     @asynccontextmanager

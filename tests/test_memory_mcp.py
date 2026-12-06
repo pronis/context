@@ -17,7 +17,7 @@ import sys
 import httpx
 import pytest
 
-from hai_context.memory import mcp_server, memoryfield
+from context.memory import mcp_server, memoryfield
 from tests.support.fake_embedder import embed
 
 INITIALIZE = {
@@ -170,7 +170,7 @@ def test_a_bad_line_is_answered_and_the_server_keeps_serving(field):
 
 def test_the_entrypoint_writes_nothing_but_protocol_lines_to_stdout(tmp_path):
     proc = subprocess.run(
-        [sys.executable, "-m", "hai_context.memory.mcp_server", "serve"],
+        [sys.executable, "-m", "context.memory.mcp_server", "serve"],
         input="".join(json.dumps(m) + "\n" for m in (INITIALIZE, INITIALIZED, TOOLS_LIST)),
         capture_output=True,
         text=True,

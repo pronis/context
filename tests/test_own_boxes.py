@@ -17,13 +17,13 @@ from datetime import UTC, datetime
 import httpx
 import pytest
 
-from hai_context import boxes
-from hai_context.app import create_app
-from hai_context.auth import GATEWAY, SURFACE
-from hai_context.cloud import CloudConfig
-from hai_context.egress import Privacy
-from hai_context.guests import create_guest_app
-from hai_context.own import OwnerDoor, Tailnet
+from context import boxes
+from context.app import create_app
+from context.auth import GATEWAY, SURFACE
+from context.cloud import CloudConfig
+from context.egress import Privacy
+from context.guests import create_guest_app
+from context.own import OwnerDoor, Tailnet
 from tests.conftest import CLOUD_KEY, TOKEN
 from tests.test_box_lane import QWEN, Tiiny
 from tests.test_box_lane import Net as BoxNet
