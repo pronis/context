@@ -42,7 +42,6 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 from hai_context.name import NAME
 
@@ -143,28 +142,21 @@ def _private_words() -> list[tuple[str, str]]:
                     for line in lines if line.strip() and not line.lstrip().startswith("#")]
 
 
-# The names git_sync.py syncs with: forgejo until a box moves to GitHub, then origin.
-_SYNC_REMOTES = ("forgejo", "origin")
-
-
 def _push_login(repo: Path) -> tuple[str, str]:
     """The account this box pushes the shared pages as, and the noreply address naming it.
 
-    Read through `git credential fill` for the checkout's sync remote (`forgejo`, else
-    `origin`), so the token never leaves git's own helper; prompts are off, so a box with
-    no stored credential gets ("", "") rather than a password window. A GitHub remote gets
+    Read through `git credential fill` for the checkout's `origin` (GitHub), so the
+    token never leaves git's own helper; prompts are off, so a box with no stored
+    credential gets ("", "") rather than a password window. The address is
     `<login>@users.noreply.github.com`: GitHub links a commit to the account only with the
     numeric-id form `<id>+<login>@...`, which needs a network call, so the author name
     carries the attribution."""
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "true",
            "SSH_ASKPASS": "true"}
     try:
-        for remote in _SYNC_REMOTES:
-            url = subprocess.run(
-                ["git", "-C", str(repo), "config", "--get", f"remote.{remote}.url"],
-                capture_output=True, text=True, timeout=10).stdout.strip()
-            if url:
-                break
+        url = subprocess.run(
+            ["git", "-C", str(repo), "config", "--get", "remote.origin.url"],
+            capture_output=True, text=True, timeout=10).stdout.strip()
         if not url.startswith(("http://", "https://")):
             return "", ""
         filled = subprocess.run(["git", "-C", str(repo), "credential", "fill"],
@@ -174,9 +166,7 @@ def _push_login(repo: Path) -> tuple[str, str]:
         return "", ""
     login = next((line.removeprefix("username=") for line in filled.splitlines()
                   if line.startswith("username=")), "")
-    github = urlsplit(url).hostname == "github.com"
-    domain = "users.noreply.github.com" if github else "noreply.forgejo"
-    return login, f"{login}@{domain}" if login else ""
+    return login, f"{login}@users.noreply.github.com" if login else ""
 
 
 def personal_mark(text: str) -> str | None:
@@ -411,7 +401,7 @@ class MemoryField:
     #: and the index needs work) — pages are still readable without it, and
     #: this is what lets `memory_read` survive that case (see `_heal_stale_index`).
     heal: bool = True
-    #: A git checkout (the `hai-memoryfield` repository on Forgejo, D.52) that
+    #: A git checkout (the `hai-memoryfield` repository on GitHub, D.52) that
     #: holds every learned page — one without `generated_by:` — so it reaches
     #: every instance that pulls the repository. Generated pages describe one
     #: box (D.41) and stay under `root`. None keeps every page under `root`.
