@@ -31,7 +31,7 @@ def shared(tmp_path):
     _git(repo, "config", "user.email", "tester")
     # The account a box pushes as, answered by a helper of this repository alone
     # (the empty entry drops the user's own helpers), never a stored credential.
-    _git(repo, "remote", "add", "forgejo", "https://forgejo.invalid/hai/hai-memoryfield.git")
+    _git(repo, "remote", "add", "origin", "https://github.invalid/pronis/memoryfield.git")
     _git(repo, "config", "--add", "credential.helper", "")
     _git(repo, "config", "--add", "credential.helper",
          "!f() { echo username=tester-login; echo password=x; }; f")
@@ -54,24 +54,9 @@ def test_a_learned_page_lands_in_the_shared_checkout_committed(field, shared):
     assert "host" not in page.frontmatter
     name, address = _git(shared, "log", "-1", "--format=%an%n%ae").split()
     assert name == "tester-login"
-    assert address.partition("@") == ("tester-login", "@", "noreply.forgejo")
+    assert address.partition("@") == ("tester-login", "@", "users.noreply.github.com")
     assert _git(shared, "status", "--porcelain") == ""
     assert f"pages/{page.page_id}.md" in _git(shared, "show", "--name-only", "HEAD")
-
-
-def test_a_github_sync_remote_names_the_author_with_githubs_noreply_address(field, shared):
-    """After the move to GitHub the checkout has `origin` only.
-
-    The commit author is the login, at GitHub's noreply domain."""
-    _git(shared, "remote", "remove", "forgejo")
-    _git(shared, "remote", "add", "origin", "https://github.com/pronis/memoryfield.git")
-
-    page = field.write("The sync remote is origin after the cutover.", provenance="tool_observed",
-                       metadata={"title": "sync remote"})
-
-    assert page.frontmatter["author"] == "tester-login"
-    name, address = _git(shared, "log", "-1", "--format=%an%n%ae").split()
-    assert (name, address) == ("tester-login", f"{name}@users.noreply.github.com")
 
 
 def test_a_box_with_no_stored_credential_names_no_author(field, shared):
@@ -283,7 +268,7 @@ def test_a_category_cannot_leave_the_pages_directory(field, shared):
 
 
 def test_a_checkout_that_may_not_push_keeps_its_pages_committed_here(tmp_path):
-    """a friend's box reads the shared pages but its Forgejo account may not write them:
+    """a friend's box reads the shared pages but its GitHub account may not write them:
     `hai.push false` keeps each page committed locally and tries no push."""
     remote = tmp_path / "remote.git"
     _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(remote))
