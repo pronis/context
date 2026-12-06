@@ -10,7 +10,7 @@ import pytest
 
 from hai_context.app import create_app
 from hai_context.remotes import valid_load
-from tests.test_shared_lane import PEER, OWNER, REMOTES, Llama, Net, Peer, talk, within
+from tests.test_shared_lane import OWNER, PEER, REMOTES, Llama, Net, Peer, talk, within
 
 SOON = (datetime.now(UTC) + timedelta(hours=2)).isoformat(timespec="seconds")
 PAST = (datetime.now(UTC) - timedelta(hours=2)).isoformat(timespec="seconds")

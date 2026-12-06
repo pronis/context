@@ -402,7 +402,8 @@ async def test_a_model_name_the_remote_no_longer_shares_names_the_current_one(
     for response in (named, bare):
         assert response.status_code == 404
         assert response.json()["error"]["code"] == "model_not_found"
-        assert response.json()["error"]["message"].startswith("friend: the owner now shares model-a")
+        message = response.json()["error"]["message"]
+        assert message.startswith("friend: the owner now shares model-a")
     assert friend_model.chats == []
 
 
