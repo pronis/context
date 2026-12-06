@@ -2,7 +2,7 @@
 name = "context"
 version = "0.1.0"
 license = "Apache-2.0"
-description = "HAI OS context manager: OpenAI-compatible recording proxy in front of the model server"
+description = "Pronis context manager: OpenAI-compatible recording proxy in front of the model server"
 requires-python = ">=3.11"
 dependencies = [
     "starlette>=0.41",
