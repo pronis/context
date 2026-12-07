@@ -37,17 +37,23 @@ DEFAULT_EPISODE_TYPE = "observation"
 
 #: anneal answers in prose, not JSON: `record` says "Recorded observation
 #: (8cd6c6a9) at <iso>", and `recall` lists "- (id) [type] <iso> [source]:
-#: content". Both are parsed here rather than asked for in another format —
-#: the MCP server has no JSON mode for them (0.9.9, verified on this box).
+#: content", with a "(keyword 1x, ...)" note after the source from 4.x on. Both
+#: are parsed here rather than asked for in another format — the MCP server has
+#: no JSON mode for them (0.9.9 and 4.0.5, verified on this box).
 RECORDED = re.compile(r"\(([0-9a-f]+)\)")
 EPISODE_LINE = re.compile(
     r"^- \((?P<id>[0-9a-f]+)\) \[(?P<type>[a-z]+)\] (?P<at>\S+) "
-    r"\[(?P<source>[^\]]*)\]: (?P<content>.*)$"
+    r"\[(?P<source>[^\]]*)\](?: \([^)]*\))?: (?P<content>.*)$"
 )
 #: `prepare_wrap` ends its compression package with this line, and answers
 #: "No episodes since last wrap. Nothing to compress." with no token at all
-#: when there is nothing to wrap (anneal 0.9.9, verified on a scratch store).
+#: when there is nothing to wrap (anneal 0.9.9 and 4.0.5, verified on a scratch
+#: store). From 4.x the package opens with a header; the prompt to run in a
+#: fresh context starts at the SYSTEM banner, and the header says how many wrap
+#: steps follow this one.
 WRAP_TOKEN = re.compile(r"Wrap token: ([0-9a-f]{32})")
+WRAP_PROMPT = re.compile(r"^=== SYSTEM ===$.*", re.MULTILINE | re.DOTALL)
+WRAP_STEPS_AFTER = re.compile(r"(\d+) more step\(s\) after this one")
 
 
 def tag_source(source: str, *, operator: str) -> str:
@@ -152,9 +158,9 @@ def build_backend_class() -> type:
                 out.append(
                     RetrievalResult(
                         content=match["content"],
-                        # anneal's recall is a filter, not a ranking: it returns
-                        # matches newest first and quotes no relevance. The score
-                        # says that and nothing more, rather than inventing a
+                        # anneal 4.x ranks recall by relevance but quotes no
+                        # score (1.x filtered, newest first). The score is the
+                        # rank order and nothing more, rather than inventing a
                         # similarity the server never computed.
                         score=1.0 / (rank + 1),
                         source=match["source"],
@@ -170,17 +176,31 @@ def build_backend_class() -> type:
         # must never open the store itself.
 
         def prepare_wrap(self) -> dict[str, Any]:
-            """Open a wrap. `ready` is False, with no token, when nothing is there to wrap."""
+            """Open a wrap. `ready` is False, with no token, when nothing is there to wrap.
+
+            `prompt` is what to run in a fresh context (the whole package before
+            4.x, which has no banner); `steps_after` counts the wraps still to
+            do once this one is saved.
+            """
             package = _text(self._call("prepare_wrap", {}))
             found = WRAP_TOKEN.search(package)
+            prompt = WRAP_PROMPT.search(package)
+            steps = WRAP_STEPS_AFTER.search(package)
             return {
                 "ready": found is not None,
                 "package": package,
                 "wrap_token": found.group(1) if found else None,
+                "prompt": prompt.group(0) if prompt else package,
+                "steps_after": int(steps.group(1)) if steps else 0,
             }
 
         def save_continuity(self, text: str, wrap_token: str) -> str:
-            """Close the wrap with a compressed continuity file; anneal refuses a malformed one."""
+            """Close the wrap with a compressed continuity file.
+
+            Before 4.0 anneal refused a file lacking its four sections; since, it
+            checks only that the text is non-empty, under the step's character cap,
+            and answers the open step's token.
+            """
             return _text(self._call("save_continuity", {"text": text, "wrap_token": wrap_token}))
 
         def wrap_cancel(self, wrap_token: str) -> str:

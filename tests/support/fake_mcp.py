@@ -8,9 +8,10 @@ delimited JSON, an `initialize` handshake, `tools/call` returning a
 `{"content": [...], "isError": bool}` envelope) — or, in the one contract test,
 to the real `anneal-memory` binary against a store in `tmp_path`.
 
-The tool shapes below are anneal 0.9.9's own, read from its `tools/list`: a
-`record` that refuses an untyped episode, a `recall` that filters rather than
-ranks, and prose answers rather than JSON. This file said `retrieve_relevant`
+The tool shapes below are anneal 4.0.5's own: a `record` that refuses an
+untyped episode, a `recall` whose lines carry a note after the source, a
+`prepare_wrap` with a header before the prompt, a `save_continuity` that refuses
+only empty text, and prose answers rather than JSON. This file said `retrieve_relevant`
 with a `query` and a JSON reply for a while — a tool that does not exist —
 and every test passed against the fiction while the backend could not write a
 single episode. Change a shape here only to match what the binary answers.
@@ -79,7 +80,7 @@ for line in sys.stdin:
             limit = arguments.get("limit", 100)
             matches = [e for e in reversed(episodes) if keyword in e["content"]][:limit]
             lines = ["Found %d episodes (showing %d):" % (len(matches), len(matches))]
-            lines += ["- (%(id)s) [%(type)s] 2026-01-01T00:00:00Z [%(source)s]: %(content)s" % e
+            lines += ["- (%(id)s) [%(type)s] 2026-01-01T00:00:00Z [%(source)s] (keyword 1x, in its opening): %(content)s" % e
                       for e in matches]
             respond(id_, tool_result("\n".join(lines)))
         elif name == "prepare_wrap":
@@ -87,15 +88,19 @@ for line in sys.stdin:
                 respond(id_, tool_result("No episodes since last wrap. Nothing to compress."))
                 continue
             wrap_token = "%032x" % next_id
-            respond(id_, tool_result("Compress these episodes.\n\nWrap token: " + wrap_token))
+            respond(id_, tool_result(
+                "Ready: %d episode(s) of 2026-01-01.\nWrap token: %s\n"
+                "Step: 2026-01-01 (%d episode(s)); 0 more step(s) after this one.\n"
+                "Memory limit: 26,000 characters.\n\n"
+                "The prompt is everything from the SYSTEM banner below to the end.\n\n"
+                "=== SYSTEM ===\nCompress these episodes.\n=== USER ===\n%s"
+                % (len(episodes), wrap_token, len(episodes), "\n".join(e["content"] for e in episodes))))
         elif name == "save_continuity":
             if arguments.get("wrap_token") != wrap_token:
                 respond(id_, tool_result("Error: wrap token mismatch", is_error=True))
                 continue
-            if "## Context" not in arguments.get("text", ""):
-                respond(id_, tool_result(
-                    "Error: Continuity must contain all sections: "
-                    "## State, ## Patterns, ## Decisions, ## Context", is_error=True))
+            if not arguments.get("text", "").strip():
+                respond(id_, tool_result("Error: text is empty", is_error=True))
                 continue
             episodes.clear()
             wrap_token = None
