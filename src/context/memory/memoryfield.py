@@ -684,11 +684,23 @@ class MemoryField:
             # its pages stay committed here, and no push the server refuses is tried.
             opted = subprocess.run(["git", "-C", repo, "config", "--bool", "--get",
                                     "hai.push"], capture_output=True, text=True, timeout=30)
-            if opted.stdout.strip() != "false":
-                steps.append(["push", "-q"])
             for step in steps:
                 subprocess.run(["git", "-C", repo, *step], check=True, capture_output=True,
                                timeout=30)
+            if opted.stdout.strip() == "false":
+                return True
+            # A rule, hook or skill committed here reaches the server only through a pull
+            # request (pronis D.185); while one waits, a push would carry it along, so the
+            # page waits for git_sync, which pushes the pages alone.
+            held = subprocess.run(["git", "-C", repo, "diff", "--name-only", "@{u}", "HEAD",
+                                   "--", ".", ":(exclude)pages"],
+                                  capture_output=True, text=True, timeout=30)
+            if held.returncode == 0 and held.stdout.strip():
+                log.info("memoryfield: %s waits for git_sync, beside changes outside pages/",
+                         path.name)
+                return False
+            subprocess.run(["git", "-C", repo, "push", "-q"], check=True, capture_output=True,
+                           timeout=30)
         except (OSError, subprocess.SubprocessError) as exc:
             stderr = getattr(exc, "stderr", b"") or b""
             log.warning("memoryfield: could not commit %s in %s: %s %s",
