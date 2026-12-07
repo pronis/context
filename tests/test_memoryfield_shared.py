@@ -291,6 +291,31 @@ def test_a_checkout_that_may_not_push_keeps_its_pages_committed_here(tmp_path):
         mf.close()
 
 
+def test_a_page_never_carries_a_rule_waiting_for_a_pull_request(tmp_path):
+    """A rule committed in the shared checkout goes to the server only through a pull
+    request (pronis D.185): a page written beside it is committed here and not pushed,
+    since a push would carry the rule along; git_sync later pushes the page alone."""
+    remote = tmp_path / "remote.git"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(remote))
+    checkout = tmp_path / "checkout"
+    _git(tmp_path, "clone", "-q", str(remote), str(checkout))
+    _git(checkout, "config", "user.name", "t")
+    _git(checkout, "config", "user.email", "t")
+    _git(checkout, "commit", "-q", "--allow-empty", "-m", "root")
+    _git(checkout, "push", "-q", "origin", "main")
+    (checkout / "claude").mkdir()
+    (checkout / "claude" / "rule.md").write_text("an instruction\n")
+    _git(checkout, "add", "claude/rule.md")
+    _git(checkout, "commit", "-q", "-m", "a rule")
+    mf = memoryfield.MemoryField(tmp_path / "local", embed, shared_root=checkout)
+    try:
+        page = mf.write("Waits beside the rule.", provenance="tool_observed")
+        assert f"pages/{page.page_id}.md" in _git(checkout, "ls-tree", "-r", "--name-only", "HEAD")
+        assert _git(remote, "ls-tree", "-r", "--name-only", "main") == ""
+    finally:
+        mf.close()
+
+
 def _committed(shared):
     has_head = (shared / ".git" / "refs" / "heads" / "main").exists()
     return _git(shared, "log", "--oneline", "--all") if has_head else ""
