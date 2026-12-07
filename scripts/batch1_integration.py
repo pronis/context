@@ -29,11 +29,16 @@ import httpx  # noqa: E402
 import pytest  # noqa: E402
 
 from context.app import create_app  # noqa: E402
+from context.auth import GATEWAY  # noqa: E402
+from context.cloud import CloudConfig  # noqa: E402
 from context.config import Config  # noqa: E402
 from context.policy import HISTORY, IDENTITY, RETRIEVED, TASK  # noqa: E402
 from context.tokenjuice import FLOOR_BYTES, MARKER_RE  # noqa: E402
 from tests.conftest import CLOUD_KEY, TOKEN, FakeUpstream  # noqa: E402
 from tests.support import fake_mcp, fake_openjarvis  # noqa: E402
+
+# The route table's pick, not a copy: a re-pin must not turn this check red.
+PINNED_REASON = CloudConfig(api_key=CLOUD_KEY).route_for("reason").model
 
 CHAT = "/v1/chat/completions"
 SESSION = "batch-integration"
@@ -248,7 +253,7 @@ async def long_session(app, upstream: FakeUpstream) -> dict:
         body = json.dumps(sent)
         check(
             "B7 our pinned model, never the caller's",
-            sent["model"] == "anthropic/claude-opus-4.1",
+            sent["model"] == PINNED_REASON,
             f"model {sent['model']!r} (caller asked for 'qwen3')",
         )
         check("B7 fence: texting provenance never left", "imported chat line" not in body)
@@ -280,7 +285,7 @@ async def long_session(app, upstream: FakeUpstream) -> dict:
         )
         check(
             "B8 answering model written back to the same row",
-            egress["model_answered"] == "anthropic/claude-opus-4.1"
+            egress["model_answered"] == PINNED_REASON
             and egress["model_match"] == "match",
             f"model_answered={egress['model_answered']!r} match={egress['model_match']!r}",
         )
@@ -336,12 +341,10 @@ async def main() -> int:
     tmp = Path(tempfile.mkdtemp(prefix="hai-integration-"))
     config = Config(
         upstream="http://127.0.0.1:8080",
-        token=TOKEN,
+        tokens={GATEWAY: TOKEN},
         db_path=tmp / "transcripts.sqlite3",
         window_tokens=400,
     )
-    from context.cloud import CloudConfig
-
     config = replace(config, cloud=CloudConfig(api_key=CLOUD_KEY))
     app = create_app(config, httpx.AsyncClient(transport=upstream))
     async with app.router.lifespan_context(app):
