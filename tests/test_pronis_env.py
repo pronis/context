@@ -42,10 +42,14 @@ def test_env_prefers_new_name(monkeypatch: pytest.MonkeyPatch) -> None:
     assert pronis.env_in({}, "HAI_X", "d") == "d"
 
 
-def test_only_pronis_name_reaches_config() -> None:
-    cfg = Config.from_env({"PRONIS_GUEST_DRAIN_S": "7", "PRONIS_CLOUD_MODEL_LONG_CONTEXT": "m/x",
+def test_only_pronis_name_reaches_config(tmp_path: Path) -> None:
+    (tmp_path / "tokens").mkdir()  # a box's token store; a runner has none at ~/.config/hai
+    (tmp_path / "tokens" / "gateway").write_text("g", encoding="utf-8")
+    cfg = Config.from_env({"PRONIS_TOKEN_DIR": str(tmp_path / "tokens"), "PRONIS_CONTEXT_DB": str(tmp_path / "db"),
+                           "PRONIS_GUEST_DRAIN_S": "7", "PRONIS_CLOUD_MODEL_LONG_CONTEXT": "m/x",
                            "PRONIS_CLOUD_PASSTHROUGH": "a/b", "PRONIS_CONTEXT_LOCAL_ONLY": "1"})
     assert cfg.door_drain_s == 7
+    assert cfg.tokens == {"gateway": "g"}
     assert cfg.cloud.passthrough == ("a/b",)
     assert cfg.privacy.local_only
     assert any(r.model == "m/x" for r in cfg.cloud.routes)
