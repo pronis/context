@@ -11,6 +11,7 @@ whatever `serve` is holding it.
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 
@@ -145,6 +146,11 @@ def test_metadata_chooses_the_episode_type_and_does_not_travel_as_metadata(
     assert "[decision]" in line
 
 
+def _anneal_major() -> int:
+    out = subprocess.run(["anneal-memory", "--version"], capture_output=True, text=True).stdout
+    return int(re.search(r"(\d+)\.\d+", out).group(1))
+
+
 @pytest.mark.skipif(shutil.which("anneal-memory") is None, reason="anneal-memory not installed")
 def test_the_real_anneal_binary_accepts_what_this_backend_sends(memory_registry, tmp_path):
     """The contract test. A fake can only ever confirm its author's guess."""
@@ -170,12 +176,36 @@ CONTINUITY = (
 )
 
 
+def test_recall_lines_parse_with_and_without_the_4x_note():
+    new = ("- (1f4c02f2) [observation] 2026-12-07T10:28:01.153178Z [openjarvis:test] "
+           "(keyword 1x, in its opening): wrote this (really): yes")
+    old = "- (8cd6c6a9) [decision] 2026-01-01T00:00:00Z [texting:whatsapp]: plain (old) line"
+    got = anneal_backend.EPISODE_LINE.match(new)
+    assert got.groupdict() == {
+        "id": "1f4c02f2", "type": "observation", "at": "2026-12-07T10:28:01.153178Z",
+        "source": "openjarvis:test", "content": "wrote this (really): yes",
+    }
+    got = anneal_backend.EPISODE_LINE.match(old)
+    assert got["source"] == "texting:whatsapp" and got["content"] == "plain (old) line"
+
+
+def test_steps_after_reads_the_wrap_header():
+    package = ("Ready: 3 episode(s).\nWrap token: " + "a" * 32 + "\n"
+               "Step: 2026-12-06 (1 episode(s)); 2 more step(s) after this one.\n\n"
+               "=== SYSTEM ===\nx\n=== USER ===\ny")
+    steps = anneal_backend.WRAP_STEPS_AFTER.search(package)
+    assert int(steps.group(1)) == 2
+    assert anneal_backend.WRAP_PROMPT.search(package).group(0).startswith("=== SYSTEM ===\nx")
+
+
 def test_an_empty_store_has_nothing_to_wrap(memory_registry, client):
     backend = anneal_backend.build_backend_class()(client)
     assert backend.prepare_wrap() == {
         "ready": False,
         "package": "No episodes since last wrap. Nothing to compress.",
         "wrap_token": None,
+        "prompt": "No episodes since last wrap. Nothing to compress.",
+        "steps_after": 0,
     }
 
 
@@ -184,10 +214,16 @@ def test_a_wrap_opens_with_a_token_and_a_refused_save_raises(memory_registry, cl
     backend.store("something worth wrapping")
     wrap = backend.prepare_wrap()
     assert wrap["ready"] and len(wrap["wrap_token"]) == 32
-    with pytest.raises(RuntimeError, match="must contain all sections"):
-        backend.save_continuity("no sections at all", wrap["wrap_token"])
+    assert wrap["prompt"].startswith("=== SYSTEM ===") and wrap["steps_after"] == 0
+    with pytest.raises(RuntimeError, match="text is empty"):
+        backend.save_continuity("", wrap["wrap_token"])
     backend.save_continuity(CONTINUITY, wrap["wrap_token"])
     assert backend.prepare_wrap()["ready"] is False
+
+
+def _anneal_major() -> int:
+    out = subprocess.run(["anneal-memory", "--version"], capture_output=True, text=True).stdout
+    return int(re.search(r"(\d+)\.\d+", out).group(1))
 
 
 @pytest.mark.skipif(shutil.which("anneal-memory") is None, reason="anneal-memory not installed")
@@ -206,8 +242,11 @@ def test_the_real_anneal_binary_wraps_the_way_this_backend_expects(memory_regist
         empty = backend.prepare_wrap()
         backend.store("an episode for the wrap contract test")
         opened = backend.prepare_wrap()
-        with pytest.raises(RuntimeError, match="must contain all sections"):
-            backend.save_continuity("no sections at all", opened["wrap_token"])
+        if _anneal_major() < 4:
+            with pytest.raises(RuntimeError, match="must contain all sections"):
+                backend.save_continuity("no sections at all", opened["wrap_token"])
+        else:
+            assert opened["prompt"].startswith("=== SYSTEM ===") and opened["steps_after"] == 0
         cancelled = backend.wrap_cancel(opened["wrap_token"])
         reopened = backend.prepare_wrap()
         backend.save_continuity(CONTINUITY, reopened["wrap_token"])
