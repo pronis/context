@@ -28,6 +28,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
+from context import pronis
 from context.policy import IDENTITY, RETRIEVED, TASK
 from context.tokens import estimate
 from context.wire import header
@@ -103,9 +104,9 @@ class Privacy:
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Privacy:
         env = os.environ if env is None else env
-        names = env.get(EXEMPT_ENV, "")
+        names = pronis.env_in(env, EXEMPT_ENV, "")
         return cls(
-            local_only=env.get(LOCAL_ONLY_ENV, "") == "1",
+            local_only=pronis.env_in(env, LOCAL_ONLY_ENV, "") == "1",
             exempt=tuple(name.strip() for name in names.split(",") if name.strip()),
         )
 

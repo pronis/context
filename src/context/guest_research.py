@@ -25,6 +25,8 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+from context import pronis
+
 logger = logging.getLogger(__name__)
 
 DEPTHS = ("normal", "extended")
@@ -81,7 +83,7 @@ REPORT = ("Tell the person the research failed and why; do not run the research 
 
 def command(repo_root: Path | None = None) -> list[str]:
     """The CLI's argv: `HAI_RESEARCH_CLI` (the name hai-surface reads), else the checkout's."""
-    argv = shlex.split(os.environ.get("HAI_RESEARCH_CLI") or DEFAULT_COMMAND)
+    argv = shlex.split(pronis.env("HAI_RESEARCH_CLI") or DEFAULT_COMMAND)
     root = repo_root or Path(__file__).resolve().parents[2]
     if argv and not Path(argv[0]).is_absolute():
         argv[0] = os.path.normpath(root / argv[0])
@@ -204,7 +206,8 @@ class Researcher:
         cmd = [*(self._base or command()), "search", "--max-results", str(SEARCH_RESULTS),
                "--", query]  # fmt: skip
         # The door has just tried its SearXNG: straight to ddgs.
-        env = {k: v for k, v in os.environ.items() if k != "HAI_RESEARCH_SEARXNG_URL"}
+        dropped = ("HAI_RESEARCH_SEARXNG_URL", "PRONIS_RESEARCH_SEARXNG_URL")
+        env = {k: v for k, v in os.environ.items() if k not in dropped}
         try:
             proc = await asyncio.create_subprocess_exec(
                 *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env

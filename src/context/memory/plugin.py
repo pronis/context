@@ -22,9 +22,9 @@ deployment that has not said which store is its own does not get one.
 
 from __future__ import annotations
 
-import os
 import shlex
 
+from context import pronis
 from context.memory.anneal_backend import register
 from context.memory.composite import register as register_composite
 from context.memory.memoryfield import register_from_env
@@ -40,7 +40,7 @@ def _client() -> object:
     from openjarvis.mcp.client import MCPClient
     from openjarvis.mcp.transport import StdioTransport
 
-    command = os.environ.get("HAI_ANNEAL_MCP_COMMAND")
+    command = pronis.env("HAI_ANNEAL_MCP_COMMAND")
     if not command:
         raise RuntimeError(
             "HAI_ANNEAL_MCP_COMMAND is unset: this plugin will not guess an anneal store. "
@@ -52,7 +52,7 @@ def _client() -> object:
     return client
 
 
-register(_client(), operator=os.environ.get("HAI_ANNEAL_OPERATOR", "sdk"))
+register(_client(), operator=pronis.env("HAI_ANNEAL_OPERATOR", "sdk"))
 # The memoryfield tier rides the same plugin import: one module to name in
 # `[plugins] modules`, one key each in MemoryRegistry. Silently skipped when
 # HAI_MEMORYFIELD_ROOT is unset, so an anneal-only deployment is unaffected.

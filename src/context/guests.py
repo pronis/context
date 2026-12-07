@@ -35,7 +35,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 from websockets.asyncio.client import connect as surface_connect
 from websockets.exceptions import ConnectionClosed
 
-from context import guest_engines, guest_pages, guest_research
+from context import guest_engines, guest_pages, guest_research, pronis
 from context.cloud import usage_of, usage_of_answer
 from context.config import Config, reviews_path
 from context.gate import (
@@ -272,7 +272,7 @@ def left_today(settings: Sharing, login: str, spent: int) -> int | None:
 
 
 def sharing_path() -> Path:
-    return Path(os.environ.get("HAI_SHARING_FILE", DEFAULT_SHARING_FILE)).expanduser()
+    return Path(pronis.env("HAI_SHARING_FILE", DEFAULT_SHARING_FILE)).expanduser()
 
 
 def read_sharing(path: Path | None = None) -> Sharing:
@@ -762,7 +762,7 @@ DEFAULT_WINDOW_FILE = "~/.local/state/hai/door-windows.json"
 
 
 def window_path() -> Path:
-    return Path(os.environ.get("HAI_DOOR_WINDOW_FILE", DEFAULT_WINDOW_FILE)).expanduser()
+    return Path(pronis.env("HAI_DOOR_WINDOW_FILE", DEFAULT_WINDOW_FILE)).expanduser()
 
 
 def read_windows() -> dict[str, int]:

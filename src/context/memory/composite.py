@@ -39,9 +39,10 @@ recorded questions over memoryfield paragraphs).
 from __future__ import annotations
 
 import logging
-import os
 import re
 from typing import Any
+
+from context import pronis
 
 log = logging.getLogger(__name__)
 
@@ -80,7 +81,7 @@ def shares_enough(query: str, content: str) -> bool:
     """A question with fewer real words than the floor needs them all; "what is this?"
     has none, so it reaches nothing."""
     asked = _words(query)
-    floor = int(os.environ.get("HAI_SQLITE_MIN_WORDS", MIN_WORDS))
+    floor = int(pronis.env("HAI_SQLITE_MIN_WORDS", MIN_WORDS))
     return bool(asked) and len(asked & _words(content)) >= min(floor, len(asked))
 
 

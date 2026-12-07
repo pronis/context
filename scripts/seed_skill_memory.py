@@ -12,18 +12,18 @@ whenever the skill set changes; it is safe to re-run.
 
 from __future__ import annotations
 
-import os
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
+from context import pronis  # noqa: E402
 from context.memory.memoryfield import ollama_embedder, open_field  # noqa: E402
 from context.memory.skill_seed import DEFAULT_CLAUDE_DIR, seed  # noqa: E402
 
 
 def main() -> int:
-    root = os.environ.get("HAI_MEMORYFIELD_ROOT")
+    root = pronis.env("HAI_MEMORYFIELD_ROOT")
     if not root:
         print(
             "seed_skill_memory: set HAI_MEMORYFIELD_ROOT to the memoryfield directory",
@@ -34,8 +34,8 @@ def main() -> int:
     field = open_field(
         root,
         ollama_embedder(
-            model=os.environ.get("HAI_MEMORYFIELD_EMBED_MODEL", "nomic-embed-text"),
-            url=os.environ.get("HAI_OLLAMA_URL", "http://127.0.0.1:11434"),
+            model=pronis.env("HAI_MEMORYFIELD_EMBED_MODEL", "nomic-embed-text"),
+            url=pronis.env("HAI_OLLAMA_URL", "http://127.0.0.1:11434"),
         ),
     )
     try:

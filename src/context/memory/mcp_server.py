@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import sys
 from collections.abc import Callable, Iterable
@@ -27,6 +26,7 @@ from typing import IO, Any
 
 import httpx
 
+from context import pronis
 from context.name import NAME
 
 from . import code_seed, proposals, sections, skill_seed
@@ -271,7 +271,7 @@ def offered() -> list[str]:
     """The tools this server lists and runs: `HAI_MEMORY_TOOLS` (comma-separated)
     narrows them for one launcher, so a small model can search and read pages
     without writing any; unset, every tool."""
-    named = os.environ.get("HAI_MEMORY_TOOLS")
+    named = pronis.env("HAI_MEMORY_TOOLS")
     if named is None:
         return list(HANDLERS)
     wanted = {name.strip() for name in named.split(",")}

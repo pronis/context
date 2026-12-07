@@ -43,6 +43,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from context import pronis
 from context.name import NAME
 
 log = logging.getLogger(__name__)
@@ -129,7 +130,7 @@ def _private_words() -> list[tuple[str, str]]:
 
     `HAI_PRIVATE_WORDS` (default `~/.config/hai/private-words.txt`) is the owner's own
     list, one word or name per line, `#` for a comment: people, a bank, other boxes."""
-    path = Path(os.environ.get("HAI_PRIVATE_WORDS")
+    path = Path(pronis.env("HAI_PRIVATE_WORDS")
                 or Path.home() / ".config" / "hai" / "private-words.txt")
     pairs = [("this box's hostname", os.uname().nodename),
              ("this box's username", getpass.getuser())]
@@ -832,7 +833,7 @@ def build_backend_class() -> type:
         ) -> list[RetrievalResult]:
             # Here and not in `MemoryField.search`: this is the path that injects
             # into a prompt, while `memory_search` shows the agent every score.
-            floor = float(os.environ.get("HAI_MEMORYFIELD_MIN_SCORE", MIN_SCORE))
+            floor = float(pronis.env("HAI_MEMORYFIELD_MIN_SCORE", MIN_SCORE))
             return [
                 RetrievalResult(
                     content=page.body,
@@ -902,10 +903,10 @@ def open_field(
 #: shape. llamacpp first (D.42): it needs no configuration on a fresh box.
 _EMBEDDERS: dict[str, Callable[[str], Embedder]] = {
     "llamacpp": lambda model: llamacpp_embedder(
-        model=model, url=os.environ.get("HAI_LLAMACPP_EMBED_URL", DEFAULT_LLAMACPP_EMBED_URL)
+        model=model, url=pronis.env("HAI_LLAMACPP_EMBED_URL", DEFAULT_LLAMACPP_EMBED_URL)
     ),
     "ollama": lambda model: ollama_embedder(
-        model=model, url=os.environ.get("HAI_OLLAMA_URL", "http://127.0.0.1:11434")
+        model=model, url=pronis.env("HAI_OLLAMA_URL", "http://127.0.0.1:11434")
     ),
 }
 
@@ -930,18 +931,18 @@ def field_from_env(*, heal: bool = True) -> MemoryField | None:
     served differently). `heal=False` is `mcp_server.py`'s own fallback, never
     a deployment setting.
     """
-    root = os.environ.get("HAI_MEMORYFIELD_ROOT")
+    root = pronis.env("HAI_MEMORYFIELD_ROOT")
     if not root:
         return None
-    index_root = os.environ.get("HAI_MEMORYFIELD_INDEX_ROOT") or DEFAULT_INDEX_ROOT
-    shared_root = os.environ.get("HAI_MEMORYFIELD_SHARED_ROOT") or DEFAULT_SHARED_ROOT
-    backend = os.environ.get("HAI_MEMORYFIELD_EMBED_BACKEND", "llamacpp")
+    index_root = pronis.env("HAI_MEMORYFIELD_INDEX_ROOT") or DEFAULT_INDEX_ROOT
+    shared_root = pronis.env("HAI_MEMORYFIELD_SHARED_ROOT") or DEFAULT_SHARED_ROOT
+    backend = pronis.env("HAI_MEMORYFIELD_EMBED_BACKEND", "llamacpp")
     make_embedder = _EMBEDDERS.get(backend)
     if make_embedder is None:
         raise ValueError(
             f"HAI_MEMORYFIELD_EMBED_BACKEND={backend!r}; use one of {sorted(_EMBEDDERS)}"
         )
-    model = os.environ.get("HAI_MEMORYFIELD_EMBED_MODEL", "nomic-embed-text")
+    model = pronis.env("HAI_MEMORYFIELD_EMBED_MODEL", "nomic-embed-text")
     return open_field(
         root, make_embedder(model), index_root=index_root, heal=heal, shared_root=shared_root
     )

@@ -24,6 +24,7 @@ from pathlib import Path
 
 import httpx
 
+from context import pronis
 from context.egress import Privacy, service_of
 
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
@@ -48,7 +49,7 @@ DEFAULT_TIMEOUT_S = 120.0
 #: while the box is running, which is the state this file was added to end
 #: (2026-09-17).
 CAPS_FILE = Path(
-    os.environ.get("HAI_CLOUD_CAPS_FILE") or Path.home() / ".config/hai/cloud-caps.json"
+    pronis.env("HAI_CLOUD_CAPS_FILE") or Path.home() / ".config/hai/cloud-caps.json"
 )
 CAP_FIELDS = ("per_task_usd", "per_day_usd", "per_month_usd")
 
@@ -154,7 +155,7 @@ def read_api_key(env: dict[str, str] | None = None) -> str:
     env = os.environ if env is None else env
     directory = env.get("CREDENTIALS_DIRECTORY")
     if directory:
-        path = Path(directory) / env.get("HAI_CLOUD_CREDENTIAL", DEFAULT_CREDENTIAL)
+        path = Path(directory) / pronis.env_in(env, "HAI_CLOUD_CREDENTIAL", DEFAULT_CREDENTIAL)
         try:
             return path.read_text(encoding="utf-8").strip()
         except OSError:
@@ -206,25 +207,27 @@ class CloudConfig:
     def from_env(cls, env: dict[str, str] | None = None) -> CloudConfig:
         env = os.environ if env is None else env
         routes = tuple(
-            replace(route, model=env[key])
-            if (key := f"HAI_CLOUD_MODEL_{route.purpose.upper().replace('-', '_')}") in env
+            replace(route, model=model)
+            if (model := pronis.env_in(
+                env, f"HAI_CLOUD_MODEL_{route.purpose.upper().replace('-', '_')}"
+            )) is not None
             else route
             for route in DEFAULT_ROUTES
         )
         return cls(
             api_key=read_api_key(env),
-            base_url=env.get("HAI_CLOUD_BASE_URL", DEFAULT_BASE_URL).rstrip("/"),
+            base_url=pronis.env_in(env, "HAI_CLOUD_BASE_URL", DEFAULT_BASE_URL).rstrip("/"),
             routes=routes,
-            allow_auto=env.get("HAI_CLOUD_ALLOW_AUTO", "") == "1",
+            allow_auto=pronis.env_in(env, "HAI_CLOUD_ALLOW_AUTO", "") == "1",
             passthrough=(
-                tuple(m.strip() for m in env[PASSTHROUGH_ENV].split(",") if m.strip())
-                if PASSTHROUGH_ENV in env
+                tuple(m.strip() for m in passthrough.split(",") if m.strip())
+                if (passthrough := pronis.env_in(env, PASSTHROUGH_ENV)) is not None
                 else PASSTHROUGH_MODELS
             ),
-            per_day_usd=float(env.get("HAI_CLOUD_DAY_USD", DEFAULT_PER_DAY_USD)),
-            per_task_usd=float(env.get("HAI_CLOUD_TASK_USD", DEFAULT_PER_TASK_USD)),
-            per_month_usd=float(env.get("HAI_CLOUD_MONTH_USD", DEFAULT_PER_MONTH_USD)),
-            timeout_s=float(env.get("HAI_CLOUD_TIMEOUT_S", DEFAULT_TIMEOUT_S)),
+            per_day_usd=float(pronis.env_in(env, "HAI_CLOUD_DAY_USD", DEFAULT_PER_DAY_USD)),
+            per_task_usd=float(pronis.env_in(env, "HAI_CLOUD_TASK_USD", DEFAULT_PER_TASK_USD)),
+            per_month_usd=float(pronis.env_in(env, "HAI_CLOUD_MONTH_USD", DEFAULT_PER_MONTH_USD)),
+            timeout_s=float(pronis.env_in(env, "HAI_CLOUD_TIMEOUT_S", DEFAULT_TIMEOUT_S)),
             privacy=Privacy.from_env(env),
         )
 

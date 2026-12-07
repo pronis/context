@@ -44,6 +44,7 @@ import httpx
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
+from context import pronis
 from context.gate import BACKGROUND_PRINCIPALS, Pace
 from context.guests import (
     Gate,
@@ -158,16 +159,16 @@ def _rest(entry: dict, key: str, most: float, absent: float = 0.0) -> float | No
 
 
 def boxes_path() -> Path:
-    return Path(os.environ.get("HAI_BOXES_FILE", DEFAULT_BOXES_FILE)).expanduser()
+    return Path(pronis.env("HAI_BOXES_FILE", DEFAULT_BOXES_FILE)).expanduser()
 
 
 def key_path(name: str) -> Path:
-    base = Path(os.environ.get("HAI_BOX_KEY_DIR", DEFAULT_KEY_DIR)).expanduser()
+    base = Path(pronis.env("HAI_BOX_KEY_DIR", DEFAULT_KEY_DIR)).expanduser()
     return base / f"box-{name}"
 
 
 def last_path() -> Path:
-    return Path(os.environ.get("HAI_BOX_LAST_FILE", DEFAULT_LAST_FILE)).expanduser()
+    return Path(pronis.env("HAI_BOX_LAST_FILE", DEFAULT_LAST_FILE)).expanduser()
 
 
 def read_last() -> dict[str, dict]:
@@ -182,7 +183,7 @@ def read_last() -> dict[str, dict]:
 
 
 def rest_path() -> Path:
-    return Path(os.environ.get("HAI_BOX_REST_FILE", DEFAULT_REST_FILE)).expanduser()
+    return Path(pronis.env("HAI_BOX_REST_FILE", DEFAULT_REST_FILE)).expanduser()
 
 
 def read_rest() -> dict[str, float]:
@@ -215,7 +216,7 @@ def write_rest(name: str, until: float) -> None:
 
 
 def swap_path() -> Path:
-    return Path(os.environ.get("HAI_BOX_SWAP_FILE", DEFAULT_SWAP_FILE)).expanduser()
+    return Path(pronis.env("HAI_BOX_SWAP_FILE", DEFAULT_SWAP_FILE)).expanduser()
 
 
 def read_swapped() -> dict[str, dict]:
