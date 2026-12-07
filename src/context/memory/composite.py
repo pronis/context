@@ -20,7 +20,7 @@ log search. The returned id is `<tier>:<tier's own id>` so `delete` can find it
 again.
 
 **retrieve() interleaves by rank, it does not sort by score.** The tiers'
-scores are not comparable — anneal's is `1/(rank+1)` and explicitly not a
+scores are not comparable — anneal's is `1/(rank+1)` of its relevance order, not a
 similarity, memoryfield's is a real cosine, sqlite's is its own — so sorting
 them together would let one tier's scale decide the whole list, and the score
 floor downstream (`tools/storage/context.py`, `r.score >= cfg.min_score`)

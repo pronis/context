@@ -37,7 +37,7 @@ context_from_memory = false
 #
 #   {"role": "system", "name": "identity", "content": "<anneal continuity file text>"}
 #
-# Everything else this backend can reach — recall / crystal_recall — is a tool
+# Everything else this backend can reach — recall — is a tool
 # call the model makes on demand, not a standing context block.
 
 # ---------------------------------------------------------------------------
