@@ -80,8 +80,9 @@ for line in sys.stdin:
             limit = arguments.get("limit", 100)
             matches = [e for e in reversed(episodes) if keyword in e["content"]][:limit]
             lines = ["Found %d episodes (showing %d):" % (len(matches), len(matches))]
-            lines += ["- (%(id)s) [%(type)s] 2026-01-01T00:00:00Z [%(source)s] (keyword 1x, in its opening): %(content)s" % e
-                      for e in matches]
+            line = ("- (%(id)s) [%(type)s] 2026-01-01T00:00:00Z [%(source)s]"
+                    " (keyword 1x, in its opening): %(content)s")
+            lines += [line % e for e in matches]
             respond(id_, tool_result("\n".join(lines)))
         elif name == "prepare_wrap":
             if not episodes:
@@ -94,7 +95,8 @@ for line in sys.stdin:
                 "Memory limit: 26,000 characters.\n\n"
                 "The prompt is everything from the SYSTEM banner below to the end.\n\n"
                 "=== SYSTEM ===\nCompress these episodes.\n=== USER ===\n%s"
-                % (len(episodes), wrap_token, len(episodes), "\n".join(e["content"] for e in episodes))))
+                % (len(episodes), wrap_token, len(episodes),
+                   "\n".join(e["content"] for e in episodes))))
         elif name == "save_continuity":
             if arguments.get("wrap_token") != wrap_token:
                 respond(id_, tool_result("Error: wrap token mismatch", is_error=True))
