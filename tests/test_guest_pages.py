@@ -8,6 +8,7 @@ import json
 import httpx
 import pytest
 
+from context import guest_pages
 from context.guest_pages import DEFAULT_PAGES, categories_of
 from context.guests import Gate, create_guest_app, read_sharing
 from context.memory import memoryfield
@@ -163,7 +164,8 @@ async def test_no_memoryfield_lends_nothing(config, sharing):
 
 
 def test_the_lent_categories_default_to_the_skills_and_fail_closed(sharing_file):
-    assert categories_of(None) == DEFAULT_PAGES
+    assert categories_of(None) == DEFAULT_PAGES == (
+        "skills/write", "skills/think", "skills/research")
     assert categories_of("skills") == ()
     assert categories_of(["skills/hai-write", 3, "", "../seams"]) == ("skills/hai-write", "seams")
     sharing_file.write_text(json.dumps({**SHARING, "pages": ["skills/hai-think"]}))
@@ -193,3 +195,19 @@ async def test_a_guest_reads_the_app_guides_in_english_text_even_with_no_pages_l
     assert "<span" not in text and "<div" not in text and "function(" not in text
     assert len(borrowed.json()["result"]["content"][0]["text"]) > 1000
     assert skill.json()["result"]["isError"] is True  # the lent pages stay off
+
+
+@pytest.mark.parametrize("filed", ["skills/hai-write", "skills/write"])
+@pytest.mark.parametrize("lent_as", ["skills/hai-write", "skills/write"])
+def test_a_lent_kit_page_matches_whichever_spelling_the_page_and_the_owner_use(
+    tmp_path, filed, lent_as
+):
+    mf = memoryfield.MemoryField(tmp_path / "pages", embed)
+    try:
+        page = mf.write("Turn a transcript into minutes.", metadata={
+            "title": "skill: meeting-notes", "category": filed, "generated_by": "test"})
+        assert guest_pages.lent(page, (lent_as,))
+        assert page.page_id in guest_pages.search(mf, (lent_as,), {"query": "minutes"})
+        assert not guest_pages.lent(page, ("skills/hai-think",))
+    finally:
+        mf.close()

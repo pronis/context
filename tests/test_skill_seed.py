@@ -275,3 +275,24 @@ def test_a_missing_agent_library_changes_nothing(claude_dir, agent_skills):
 
     assert {doc.name for doc in docs} == {"systematic-debugging", "verification-before-completion"}
     assert skipped == []
+
+
+def test_a_page_filed_under_the_old_package_name_is_replaced_not_duplicated(
+    field, claude_dir, tmp_path
+):
+    kit_skill = tmp_path / "memoryfield" / "plugins" / "dev" / "skills" / "writing-code"
+    kit_skill.mkdir(parents=True)
+    (kit_skill / "SKILL.md").write_text(
+        '---\nname: writing-code\ndescription: "Use for any code work"\n---\n\nPhases.\n'
+    )
+    (claude_dir / "skills" / "writing-code").symlink_to(kit_skill)
+    old = field.write("old", metadata={
+        "title": "skill: writing-code", "skill_name": "writing-code",
+        "category": "skills/hai-dev", "generated_by": skill_seed.GENERATED_BY})
+
+    result = skill_seed.seed(field, claude_dir)
+
+    assert old.page_id in result.removed_stale
+    filed = [field.read(i).frontmatter for i in field.page_ids()
+             if field.read(i).frontmatter.get("skill_name") == "writing-code"]
+    assert [f["category"] for f in filed] == ["skills/dev"]
