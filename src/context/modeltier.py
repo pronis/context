@@ -15,11 +15,11 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from context import pronis
 from context.identity import KINDS
 
 logger = logging.getLogger(__name__)
@@ -122,7 +122,7 @@ def _named_size(name: str) -> float | None:
 
 def _kinds_by_size(size: float) -> frozenset[str]:
     try:
-        code_floor = float(os.environ.get("HAI_CODE_MIN_PARAMS_B") or CODE_MIN_PARAMS_B)
+        code_floor = float(pronis.env("HAI_CODE_MIN_PARAMS_B") or CODE_MIN_PARAMS_B)
     except ValueError:
         code_floor = CODE_MIN_PARAMS_B
     floors = {**KIND_MIN_PARAMS_B, CODE: code_floor}
@@ -138,7 +138,7 @@ def params_b(model: str | None) -> float | None:
 
 
 def capabilities_path() -> Path:
-    return Path(os.environ.get("HAI_CAPABILITIES_FILE")
+    return Path(pronis.env("HAI_CAPABILITIES_FILE")
                 or Path.home() / ".config/hai/capabilities.json")
 
 

@@ -21,7 +21,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 from starlette.routing import Route
 
-from context import thinking, toolcalls
+from context import pronis, thinking, toolcalls
 from context.auth import CREDENTIAL_HEADERS, GATEWAY, SURFACE, principal, redact
 from context.boxes import ANY_LOCAL, BoxLane, box_target, read_boxes, read_last
 from context.cloud import (
@@ -121,7 +121,7 @@ DEFAULT_BUSY_FILE = "~/.local/state/hai/busy.json"
 
 
 def busy_path() -> Path:
-    return Path(os.environ.get("HAI_BUSY_FILE", DEFAULT_BUSY_FILE)).expanduser()
+    return Path(pronis.env("HAI_BUSY_FILE", DEFAULT_BUSY_FILE)).expanduser()
 
 
 def _until_or_refusal(raw: object) -> float | None | Response:

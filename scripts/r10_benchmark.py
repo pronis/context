@@ -58,6 +58,7 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
+from context import pronis  # noqa: E402
 from context.app import create_app  # noqa: E402
 from context.config import Config  # noqa: E402
 from context.tokens import TokenCounter  # noqa: E402
@@ -69,9 +70,9 @@ LLAMA_SERVER = Path(
     )
 )
 MODEL = Path(
-    os.environ.get("HAI_R10_MODEL", str(Path.home() / "Documents/models/Qwen3-0.6B-Q8_0.gguf"))
+    pronis.env("HAI_R10_MODEL", str(Path.home() / "Documents/models/Qwen3-0.6B-Q8_0.gguf"))
 )
-PORT = int(os.environ.get("HAI_R10_LLAMA_PORT", "18801"))
+PORT = int(pronis.env("HAI_R10_LLAMA_PORT", "18801"))
 UPSTREAM = f"http://127.0.0.1:{PORT}"
 # The server's own context, and the ceiling WindowProbe measures via /props: real headroom
 # for the raw prompt this script sends, sized so the "oversized" scenario below still

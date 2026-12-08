@@ -23,9 +23,10 @@ the owner or the agent wrote by hand — is never touched.
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import dataclass
 from pathlib import Path
+
+from context import pronis
 
 from .memoryfield import MemoryField, Page, Provenance
 
@@ -45,11 +46,11 @@ AGENT_SKILLS_ENV = "HAI_AGENT_SKILLS"
 
 
 def default_agent_skills_dir() -> Path:
-    return Path(os.environ.get(AGENT_SKILLS_ENV) or Path.home() / ".agents" / "skills").expanduser()
+    return Path(pronis.env(AGENT_SKILLS_ENV) or Path.home() / ".agents" / "skills").expanduser()
 
 
 def default_claude_dir() -> Path:
-    return Path(os.environ.get(CLAUDE_CONFIG_DIR_ENV) or Path.home() / ".claude").expanduser()
+    return Path(pronis.env(CLAUDE_CONFIG_DIR_ENV) or Path.home() / ".claude").expanduser()
 
 
 @dataclass(frozen=True)

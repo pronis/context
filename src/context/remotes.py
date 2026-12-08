@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import re
 from datetime import UTC, datetime
 from pathlib import Path
@@ -25,6 +24,7 @@ from urllib.parse import urlsplit
 import httpx
 from starlette.responses import JSONResponse, Response
 
+from context import pronis
 from context.auth import redact
 from context.egress import (
     LocalOnlyError,
@@ -56,7 +56,7 @@ LIST_SECONDS = 3.0
 
 
 def remotes_path() -> Path:
-    return Path(os.environ.get("HAI_REMOTES_FILE", DEFAULT_REMOTES_FILE)).expanduser()
+    return Path(pronis.env("HAI_REMOTES_FILE", DEFAULT_REMOTES_FILE)).expanduser()
 
 
 def tailnet_url(raw: object) -> str | None:

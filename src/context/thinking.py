@@ -18,10 +18,10 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 
+from context import pronis
 from context.auth import GATEWAY, SURFACE
 
 logger = logging.getLogger(__name__)
@@ -33,7 +33,7 @@ LANES = (CHAT, RESEARCH)
 
 def settings_file() -> Path:
     return Path(
-        os.environ.get("HAI_THINKING_FILE") or Path.home() / ".config/hai/thinking.json"
+        pronis.env("HAI_THINKING_FILE") or Path.home() / ".config/hai/thinking.json"
     )
 
 

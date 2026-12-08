@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from context import pronis
 from context.auth import GATEWAY
 from context.cloud import CloudConfig
 from context.egress import Privacy
@@ -163,55 +164,59 @@ class Config:
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Config:
         env = os.environ if env is None else env
-        token_file = Path(env.get("HAI_TOKEN_FILE", DEFAULT_TOKEN_FILE)).expanduser()
-        token_dir = Path(env.get("HAI_TOKEN_DIR", DEFAULT_TOKEN_DIR)).expanduser()
-        db_path = Path(env.get("HAI_CONTEXT_DB", DEFAULT_DB)).expanduser()
+        token_file = Path(pronis.env_in(env, "HAI_TOKEN_FILE", DEFAULT_TOKEN_FILE)).expanduser()
+        token_dir = Path(pronis.env_in(env, "HAI_TOKEN_DIR", DEFAULT_TOKEN_DIR)).expanduser()
+        db_path = Path(pronis.env_in(env, "HAI_CONTEXT_DB", DEFAULT_DB)).expanduser()
         return cls(
-            upstream=env.get("HAI_CONTEXT_UPSTREAM", DEFAULT_UPSTREAM).rstrip("/"),
+            upstream=pronis.env_in(env, "HAI_CONTEXT_UPSTREAM", DEFAULT_UPSTREAM).rstrip("/"),
             tokens=read_tokens(token_dir, token_file),
             db_path=db_path,
-            host=env.get("HAI_CONTEXT_HOST", "127.0.0.1"),
-            port=int(env.get("HAI_CONTEXT_PORT", DEFAULT_PORT)),
-            guest_port=int(env.get("HAI_GUEST_PORT", DEFAULT_GUEST_PORT)),
-            own_load_s=float(env.get("HAI_OWN_LOAD_S", "1.0")),
-            door_drain_s=float(env.get("HAI_GUEST_DRAIN_S", DEFAULT_DOOR_DRAIN_S)),
-            llama_backend=env.get("HAI_LLAMA_BACKEND", "127.0.0.1:18713"),
-            searxng=env.get("HAI_SEARXNG_URL", "http://127.0.0.1:18711").rstrip("/"),
-            research_sources=int(env.get("HAI_GUEST_RESEARCH_SOURCES", "6")),
+            host=pronis.env_in(env, "HAI_CONTEXT_HOST", "127.0.0.1"),
+            port=int(pronis.env_in(env, "HAI_CONTEXT_PORT", DEFAULT_PORT)),
+            guest_port=int(pronis.env_in(env, "HAI_GUEST_PORT", DEFAULT_GUEST_PORT)),
+            own_load_s=float(pronis.env_in(env, "HAI_OWN_LOAD_S", "1.0")),
+            door_drain_s=float(pronis.env_in(env, "HAI_GUEST_DRAIN_S", DEFAULT_DOOR_DRAIN_S)),
+            llama_backend=pronis.env_in(env, "HAI_LLAMA_BACKEND", "127.0.0.1:18713"),
+            searxng=pronis.env_in(env, "HAI_SEARXNG_URL", "http://127.0.0.1:18711").rstrip("/"),
+            research_sources=int(pronis.env_in(env, "HAI_GUEST_RESEARCH_SOURCES", "6")),
             guest_updates=str(
-                Path(env.get("HAI_GUEST_UPDATES", DEFAULT_GUEST_UPDATES)).expanduser()
+                Path(pronis.env_in(env, "HAI_GUEST_UPDATES", DEFAULT_GUEST_UPDATES)).expanduser()
             ),
             guest_reviews=str(
-                Path(env.get("HAI_GUEST_REVIEWS", DEFAULT_GUEST_REVIEWS)).expanduser()
+                Path(pronis.env_in(env, "HAI_GUEST_REVIEWS", DEFAULT_GUEST_REVIEWS)).expanduser()
             ),
-            guest_engine_command=env.get("HAI_GUEST_ENGINE_COMMAND", ""),
-            guest_engine_root=env.get("HAI_GUEST_ENGINE_ROOT", ""),
-            guest_engine_start_s=float(env.get("HAI_GUEST_ENGINE_START_S", "120")),
-            guest_engine_idle_s=float(env.get("HAI_GUEST_ENGINE_IDLE_S", "1800")),
-            guest_engines_max=int(env.get("HAI_GUEST_ENGINES", "4")),
-            speech_box=env.get("HAI_SPEECH_BOX", "tiiny"),
-            speech_model=env.get("HAI_SPEECH_MODEL", "hexgrad/Kokoro-82M"),
-            speech_voice=env.get("HAI_SPEECH_VOICE", "ff_siwis"),
-            image_box=env.get("HAI_IMAGE_BOX", "tiiny"),
-            image_model=env.get("HAI_IMAGE_MODEL", "Tongyi-MAI/Z-Image-Turbo"),
-            transcribe_model=env.get("HAI_TRANSCRIBE_MODEL", "Qwen/Qwen3-ASR-1.7B"),
-            transcribe_box=env.get("HAI_TRANSCRIBE_BOX", "gpu"),
-            speech_gpu_url=env.get("HAI_SPEECH_GPU_URL", "http://127.0.0.1:18714").rstrip("/"),
-            whisper_model=env.get("HAI_WHISPER_MODEL", "large-v3-turbo"),
-            whisper_need_mib=int(env.get("HAI_WHISPER_NEED_MIB", "0")),
-            whisper_keep_s=float(env.get("HAI_WHISPER_KEEP_S", "30")),
-            window_tokens=int(env.get("HAI_CONTEXT_WINDOW", DEFAULT_WINDOW_TOKENS)),
-            slot_parallel=int(env.get("HAI_CONTEXT_SLOT_PARALLEL", "1")),
-            artifact_floor_bytes=int(env.get("HAI_CONTEXT_ARTIFACT_FLOOR", str(FLOOR_BYTES))),
+            guest_engine_command=pronis.env_in(env, "HAI_GUEST_ENGINE_COMMAND", ""),
+            guest_engine_root=pronis.env_in(env, "HAI_GUEST_ENGINE_ROOT", ""),
+            guest_engine_start_s=float(pronis.env_in(env, "HAI_GUEST_ENGINE_START_S", "120")),
+            guest_engine_idle_s=float(pronis.env_in(env, "HAI_GUEST_ENGINE_IDLE_S", "1800")),
+            guest_engines_max=int(pronis.env_in(env, "HAI_GUEST_ENGINES", "4")),
+            speech_box=pronis.env_in(env, "HAI_SPEECH_BOX", "tiiny"),
+            speech_model=pronis.env_in(env, "HAI_SPEECH_MODEL", "hexgrad/Kokoro-82M"),
+            speech_voice=pronis.env_in(env, "HAI_SPEECH_VOICE", "ff_siwis"),
+            image_box=pronis.env_in(env, "HAI_IMAGE_BOX", "tiiny"),
+            image_model=pronis.env_in(env, "HAI_IMAGE_MODEL", "Tongyi-MAI/Z-Image-Turbo"),
+            transcribe_model=pronis.env_in(env, "HAI_TRANSCRIBE_MODEL", "Qwen/Qwen3-ASR-1.7B"),
+            transcribe_box=pronis.env_in(env, "HAI_TRANSCRIBE_BOX", "gpu"),
+            speech_gpu_url=pronis.env_in(env, "HAI_SPEECH_GPU_URL", "http://127.0.0.1:18714").rstrip("/"),
+            whisper_model=pronis.env_in(env, "HAI_WHISPER_MODEL", "large-v3-turbo"),
+            whisper_need_mib=int(pronis.env_in(env, "HAI_WHISPER_NEED_MIB", "0")),
+            whisper_keep_s=float(pronis.env_in(env, "HAI_WHISPER_KEEP_S", "30")),
+            window_tokens=int(pronis.env_in(env, "HAI_CONTEXT_WINDOW", DEFAULT_WINDOW_TOKENS)),
+            slot_parallel=int(pronis.env_in(env, "HAI_CONTEXT_SLOT_PARALLEL", "1")),
+            artifact_floor_bytes=int(
+                pronis.env_in(env, "HAI_CONTEXT_ARTIFACT_FLOOR", str(FLOOR_BYTES))
+            ),
             cloud=CloudConfig.from_env(env),
             privacy=Privacy.from_env(env),
-            doubleshot_when=env.get("HAI_DOUBLESHOT_WHEN", DOUBLESHOT_OFF),
-            instruction_tier=env.get("HAI_INSTRUCTION_TIER", INSTRUCTION_TIER_OFF),
+            doubleshot_when=pronis.env_in(env, "HAI_DOUBLESHOT_WHEN", DOUBLESHOT_OFF),
+            instruction_tier=pronis.env_in(env, "HAI_INSTRUCTION_TIER", INSTRUCTION_TIER_OFF),
             concept_sources=frozenset(
-                s.strip() for s in env.get("HAI_CONCEPT_SOURCES", "").split(",") if s.strip()
+                s.strip()
+                for s in pronis.env_in(env, "HAI_CONCEPT_SOURCES", "").split(",")
+                if s.strip()
             ),
-            tool_compact_share=float(env.get("HAI_TOOL_COMPACT_SHARE", "0.5")),
-            surface_url=env.get("HAI_SURFACE_URL", "ws://127.0.0.1:18700/"),
+            tool_compact_share=float(pronis.env_in(env, "HAI_TOOL_COMPACT_SHARE", "0.5")),
+            surface_url=pronis.env_in(env, "HAI_SURFACE_URL", "ws://127.0.0.1:18700/"),
         )
 
 
@@ -255,7 +260,7 @@ def backend_key(env: Mapping[str, str] | None = None) -> str:
     Read per call, so a key minted after this process started is picked up without a restart.
     """
     env = os.environ if env is None else env
-    path = Path(env.get("HAI_LLAMA_KEY_FILE", DEFAULT_BACKEND_KEY_FILE)).expanduser()
+    path = Path(pronis.env_in(env, "HAI_LLAMA_KEY_FILE", DEFAULT_BACKEND_KEY_FILE)).expanduser()
     try:
         return path.read_text(encoding="utf-8").strip()
     except FileNotFoundError:

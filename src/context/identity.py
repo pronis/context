@@ -31,8 +31,9 @@ is checked against the allowlist before it is joined, never after.
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
+
+from context import pronis
 
 IDENTITY = "identity"
 AUDIENCE_HEADER = "x-hai-audience"
@@ -49,7 +50,7 @@ UNAUTHENTICATED = "unknown"
 
 
 def personas_root() -> Path:
-    return Path(os.environ.get("HAI_PERSONAS_ROOT") or Path.home() / ".openjarvis" / "personas")
+    return Path(pronis.env("HAI_PERSONAS_ROOT") or Path.home() / ".openjarvis" / "personas")
 
 
 def resolve_audience(claimed: str | None, principal: str | None) -> str | None:

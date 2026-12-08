@@ -10,10 +10,11 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
-import os
 import socket
 import time
 from pathlib import Path
+
+from context import pronis
 
 from .memoryfield import DEFAULT_SHARED_ROOT
 
@@ -24,8 +25,8 @@ MAX_DIFF = 200_000
 def proposals_dir() -> Path:
     """Read when called, never at import. The shared memoryfield checkout sits in the
     composition root, which is where `.hai-shared` lives."""
-    shared = Path(os.environ.get("HAI_MEMORYFIELD_SHARED_ROOT") or DEFAULT_SHARED_ROOT)
-    return Path(os.environ.get("HAI_PROPOSALS_DIR") or shared.parent / ".hai-shared" / "proposals")
+    shared = Path(pronis.env("HAI_MEMORYFIELD_SHARED_ROOT") or DEFAULT_SHARED_ROOT)
+    return Path(pronis.env("HAI_PROPOSALS_DIR") or shared.parent / ".hai-shared" / "proposals")
 
 
 def record(args: dict, state: str, page_id: str | None = None) -> dict:
