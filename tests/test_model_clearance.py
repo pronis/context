@@ -45,6 +45,7 @@ def chats_to_box(box) -> list:
         (f"box/tiiny/{NANO}", "code", False),  # a route prefix resolves to the same row
         (NANO_FILE[:-5], "code", False),  # so does the GGUF stem the card reports
         ("hai-local", "code", False),  # the card's alias while it sleeps
+        ("own-local", "code", False),  # and its plain name
         ("a-model-nobody-listed", "code", False),  # names no size, so it does not code
         ("Ornith-1.5-35B", "code", True),  # names a size past the floor
         ("Qwen3.8-27B-heretic-Q4_K_M", "code", True),
@@ -85,12 +86,12 @@ def test_the_owners_entry_is_named_his(capabilities_file):
     assert clearance("box/tiiny/Ornith-1.0-35B") == (frozenset({"human"}), "yours")
 
 
-@pytest.mark.parametrize("written", [NANO_FILE[:-5], "hai-local", NANO])
+@pytest.mark.parametrize("written", [NANO_FILE[:-5], "hai-local", "own-local", NANO])
 def test_the_owners_entry_reaches_the_card_by_any_of_its_names(capabilities_file, written):
     """The panel writes the GGUF stem it lists; requests name the card `hai-local`. Each
     spelling of the one model finds the owner's entry, never only the one he typed."""
     capabilities_file.write_text(json.dumps({"models": {written: ["code", "human"]}}))
-    for asked in ("hai-local", NANO_FILE[:-5], NANO):
+    for asked in ("hai-local", "own-local", NANO_FILE[:-5], NANO):
         assert clearance(asked) == (frozenset({"code", "human"}), "yours"), asked
 
 
@@ -256,7 +257,7 @@ async def test_a_kind_outside_the_list_is_no_kind(owner, tiiny, llama, box_on): 
     assert response.status_code == 200 and len(chats_to_box(tiiny)) == 1
 
 
-@pytest.mark.parametrize("named", [f"box/tiiny/{NANO}", "hai-local"])
+@pytest.mark.parametrize("named", [f"box/tiiny/{NANO}", "hai-local", "own-local"])
 async def test_a_model_named_outright_and_not_cleared_is_refused(
     owner, tiiny, llama, box_on, named  # noqa: F811
 ):

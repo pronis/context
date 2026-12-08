@@ -71,7 +71,10 @@ _KNOWN_MODELS: dict[str, ModelSpec] = {
 
 # What the card's alias stands for while its server sleeps and names no file (RULES.md
 # "Default local model"); only clearance reads it, so instruction tiering is unchanged.
-_CARD_ALIAS = {"hai-local": "nemotron-3-nano-4b"}
+#: `own-local` is the plain name (plan F4b); `hai-local` is the llama unit's alias and what a
+#: friend's guest app and omp profile still send, so both stand for the card until R7.
+CARD_ALIASES = ("own-local", "hai-local")
+_CARD_ALIAS = {name: "nemotron-3-nano-4b" for name in CARD_ALIASES}
 
 
 def _name(model: str) -> str:
@@ -187,8 +190,9 @@ def clearance(model: str | None) -> tuple[frozenset[str], str]:
     for key in (asked, name, row):
         if key in owner:
             return owner[key], YOURS
-    # The panel writes the GGUF stem it lists while requests name the card `hai-local`: an
-    # entry under any spelling of the same table row is the owner's word for this model too.
+    # The panel writes the GGUF stem it lists while requests name the card `own-local` or
+    # `hai-local`: an entry under any spelling of the same table row is the owner's word for
+    # this model too.
     if row:
         for key, kinds in owner.items():
             if _row(_CARD_ALIAS.get(key, key)) == row:
@@ -206,5 +210,6 @@ def cleared(model: str | None, kind: str) -> bool:
     return kind in clearance(model)[0]
 
 
-__all__ = ["DEFAULT", "FULL", "ModelSpec", "SIZE", "TABLE", "TERSE", "YOURS", "capabilities_path",
-           "KIND_MIN_PARAMS_B", "clearance", "cleared", "params_b", "spec_for", "tier_for"]
+__all__ = ["CARD_ALIASES", "DEFAULT", "FULL", "ModelSpec", "SIZE", "TABLE", "TERSE", "YOURS",
+           "capabilities_path", "KIND_MIN_PARAMS_B", "clearance", "cleared", "params_b", "spec_for",
+           "tier_for"]

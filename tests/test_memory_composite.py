@@ -1,4 +1,4 @@
-"""The `hai` composite over the three memory tiers.
+"""The `composite` backend over the three memory tiers.
 
 Fakes stand in for all three: the real tiers are covered by their own suites,
 and what is under test here is the routing rule, the merge order, degradation
@@ -56,14 +56,14 @@ def _hit(content, score, source=""):
     return RetrievalResult(content=content, score=score, source=source)
 
 
-def build(registry, **tiers):
-    """Register the given fake tiers, then create the composite over them."""
+def build(registry, key="composite", **tiers):
+    """Register the given fake tiers, then create the composite over them under `key`."""
     from context.memory.composite import register
 
     for name, tier in tiers.items():
         registry.register_value(name, lambda _t=tier, **_: _t)
     register()
-    return registry.create("hai")
+    return registry.create(key)
 
 
 # --- store() routing -------------------------------------------------------
@@ -329,3 +329,19 @@ def test_a_tier_that_will_not_close_does_not_stop_the_shutdown(registry):
     backend = build(registry, memoryfield=Stuck("memoryfield", 0), sqlite=sqlite)
     backend.close()
     assert sqlite.closed == 1
+
+
+@pytest.mark.parametrize("key", ["composite", "hai"])
+def test_the_composite_is_built_under_its_plain_key_and_the_old_one(registry, key):
+    """A box holds `hai` until its setup run rewrites it; a fresh one holds `composite`."""
+    sqlite = FakeTier("sqlite")
+    backend = build(registry, key=key, sqlite=sqlite)
+    assert backend.store("a chunk", source="notes.md") == "sqlite:sqlite-doc1"
+
+
+def test_registering_twice_keeps_each_key_once(registry):
+    from context.memory.composite import KEYS, register
+
+    register()
+    register()
+    assert all(registry.contains(key) for key in KEYS) and KEYS[0] == "composite"

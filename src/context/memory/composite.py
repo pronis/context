@@ -1,13 +1,13 @@
-"""The `hai` composite backend: one `MemoryRegistry` key over the three tiers.
+"""The `composite` backend: one `MemoryRegistry` key over the three tiers.
 
 Every engine instantiation site reads one config value,
 `config.memory.default_backend`, so exactly one backend is ever built
 (`cli/ask.py`, `cli/serve.py`, `system/builder.py`, `cli/memory_cmd.py`,
 `sdk.py`). While it says `sqlite`, the `anneal` and `memoryfield` keys this
 package registers are reachable only by name and nothing in the engine asks
-for them by name — registered, never constructed. Setting it to `hai` builds
-this instead, which composes the three already-registered backends rather
-than adding a fourth store.
+for them by name — registered, never constructed. Setting it to `composite` (or `hai`, its
+name until the rename) builds this instead, which composes the three already-registered
+backends rather than adding a fourth store.
 
 **store() routes, it never fans out.** `metadata["tier"]` wins if a caller
 sets one; otherwise `metadata["episode_type"]` means anneal and
@@ -130,7 +130,7 @@ def build_backend_class() -> type:
     class HaiMemoryBackend(MemoryBackend):
         """One backend over anneal, memoryfield and sqlite. See the module docstring."""
 
-        backend_id = "hai"
+        backend_id = "composite"
 
         def __init__(self, tiers: dict[str, Any]) -> None:
             self.tiers = tiers
@@ -258,18 +258,25 @@ def build_backend_class() -> type:
     return HaiMemoryBackend
 
 
+#: The registry keys, plain first. `hai` is what every box's `[memory] default_backend` holds until
+#: its setup run rewrites it (plan F4b); it goes at R7.
+KEYS = ("composite", "hai")
+
+
 def register() -> None:
-    """Register the composite under the fixed key `"hai"`. Idempotent.
+    """Register the composite under each of `KEYS`. Idempotent.
 
     The tiers are resolved when the backend is created, not here, so this may
     run before or after the tiers register themselves.
     """
     from openjarvis.core.registry import MemoryRegistry
 
-    if MemoryRegistry.contains("hai"):
-        return
     backend_cls = build_backend_class()
-    MemoryRegistry.register_value("hai", lambda **kwargs: backend_cls(open_tiers(**kwargs)))
+    for key in KEYS:
+        if not MemoryRegistry.contains(key):
+            MemoryRegistry.register_value(key, lambda **kwargs: backend_cls(open_tiers(**kwargs)))
 
 
-__all__ = ["TIERS", "DEFAULT_TIER", "route", "open_tiers", "build_backend_class", "register"]
+__all__ = [
+    "KEYS", "TIERS", "DEFAULT_TIER", "route", "open_tiers", "build_backend_class", "register",
+]

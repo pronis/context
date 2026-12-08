@@ -57,7 +57,7 @@ register(_client(), operator=pronis.env("HAI_ANNEAL_OPERATOR", "sdk"))
 # `[plugins] modules`, one key each in MemoryRegistry. Silently skipped when
 # HAI_MEMORYFIELD_ROOT is unset, so an anneal-only deployment is unaffected.
 register_from_env()
-# The `hai` composite over all three tiers, for `[memory] default_backend`.
+# The `composite` backend over all three tiers, for `[memory] default_backend`.
 # It resolves whichever tiers exist when it is created, so it is registered
 # unconditionally — see composite.py.
 register_composite()

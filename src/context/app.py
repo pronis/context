@@ -86,7 +86,7 @@ from context.ledger import (
     Ledger,
     local_today,
 )
-from context.modeltier import cleared
+from context.modeltier import CARD_ALIASES, cleared
 from context.own import FALL_THROUGH, OwnLane, Tailnet, any_local, card_name
 from context.policy import HISTORY, RETRIEVED
 from context.refine import CloudRefiner, Refiner
@@ -1635,13 +1635,13 @@ def create_app(
             # Only here, on the way to this box's own llama-server: the switch is for its
             # model, and the lanes above never reach it.
             on_card = model
-            if (need is not None and model in (ANY_LOCAL, "hai-local", "local")) \
+            if (need is not None and model in (ANY_LOCAL, *CARD_ALIASES, "local")) \
                     or where("", "") is not payload:
                 # Asleep, the card is not woken to say its name (its alias stands in for the
                 # clearance); llama-server answers any alias, so a request naming another
                 # model was judged by that name above and costs no `/props`.
                 on_card = await card_name(client, config)
-                if refused := not_cleared(on_card or "hai-local"):
+                if refused := not_cleared(on_card or CARD_ALIASES[0]):
                     return refused
             request.state.answered_by = on_card or model
             if where("", "") is not payload:  # this request is one the line goes on
