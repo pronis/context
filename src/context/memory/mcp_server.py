@@ -1,6 +1,6 @@
 """Memoryfield over MCP: the tier a coding agent outside the engine can search and write.
 
-The engine reaches memoryfield through the `hai` composite. Claude Code has no
+The engine reaches memoryfield through the `composite` backend. Claude Code has no
 engine in its loop, so this serves the same `MemoryField` as a stdio MCP server
 (`hai-memory serve`), beside the one command that fills it (`hai-memory seed`).
 
