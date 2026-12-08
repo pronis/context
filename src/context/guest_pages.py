@@ -18,11 +18,11 @@ from pathlib import Path
 from typing import Any
 
 from context.memory.mcp_server import MAX_TOP_K, PAGE_ID, PREVIEW_CHARS, PROTOCOL_VERSIONS
-from context.memory.memoryfield import MemoryField, Page, _category
+from context.memory.memoryfield import MemoryField, Page, _category, category_within
 from context.name import NAME
 
 #: What a guest's app reads when the owner's `sharing.json` names no `pages`.
-DEFAULT_PAGES = ("skills/hai-write", "skills/hai-think", "skills/hai-research")
+DEFAULT_PAGES = ("skills/write", "skills/think", "skills/research")
 
 #: The app's own guides, readable by every guest whatever `pages` lends: what the assistant
 #: reads before answering about the app, OpenJarvis or HAI OS. Page id to file in hai-os `docs/`.
@@ -123,7 +123,7 @@ def guide(page_id: str, docs: Path = DOCS) -> str | None:
 
 def lent(page: Page, categories: tuple[str, ...]) -> bool:
     filed = str(page.frontmatter.get("category", ""))
-    return any(filed == c or filed.startswith(f"{c}/") for c in categories)
+    return any(category_within(filed, c) for c in categories)
 
 
 def _skill_file(page: Page, plugins: Path | None) -> Path | None:

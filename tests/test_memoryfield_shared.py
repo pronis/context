@@ -364,3 +364,28 @@ def test_a_distro_default_hostname_does_not_block_every_page_about_it(field, sha
     page = field.write("On Ubuntu 26.04 the unit needs linger.", provenance="tool_observed",
                        metadata={"title": "linger on ubuntu"})
     assert page.path.parent == shared / "pages"
+
+
+@pytest.mark.parametrize("filed", ["skills/hai-think", "skills/think"])
+@pytest.mark.parametrize("asked", ["skills/hai-think", "skills/think", "skills"])
+def test_a_kit_page_is_found_under_the_old_and_the_plain_package_name(field, filed, asked):
+    page = field.write("Think it through.", provenance="tool_observed",
+                       metadata={"title": "skill: grilling", "category": filed,
+                                 "generated_by": "skill_seed"})
+    other = field.write("Think elsewhere.", provenance="tool_observed",
+                        metadata={"title": "skill: other", "category": "skills/hai-thinker",
+                                  "generated_by": "skill_seed"})
+
+    found = {p.page_id for p, _ in field.search("think", top_k=5, category=asked)}
+
+    assert page.page_id in found
+    assert (other.page_id in found) == (asked == "skills")
+
+
+def test_category_within_matches_a_kit_package_in_either_spelling():
+    within = memoryfield.category_within
+    assert within("skills/hai-dev", "skills/dev") and within("skills/dev", "skills/hai-dev")
+    assert within("skills/hai-dev", "skills/hai-dev") and within("skills/dev", "skills/dev")
+    assert within("skills/dev/x", "skills/hai-dev") and within("skills/hai-dev", "skills")
+    assert not within("skills/devs", "skills/dev") and not within("skills/hai-devs", "skills/dev")
+    assert not within("code/dev", "skills/dev") and not within("skills/hai-foo", "skills/foo")

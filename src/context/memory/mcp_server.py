@@ -73,7 +73,7 @@ TOOLS = [
                     "type": "string",
                     "description": (
                         "Only pages filed under this category or below it, e.g. `skills`, "
-                        "`skills/hai-dev`, `code/local-repo`. Each hit names its category."
+                        "`skills/dev`, `code/local-repo`. Each hit names its category."
                     ),
                 },
                 "kind": {

@@ -68,7 +68,7 @@ class SkillDoc:
 
 
 def _package_of(skill_md: Path) -> str:
-    """`hai-dev` for a skill that resolves to `…/plugins/hai-dev/skills/<name>/`
+    """`dev` for a skill that resolves to `…/plugins/dev/skills/<name>/`
     — a personal skill linked into the kit in the hai-memoryfield checkout."""
     parts = skill_md.resolve().parts
     if len(parts) >= 5 and parts[-3] == "skills" and parts[-5] == "plugins":

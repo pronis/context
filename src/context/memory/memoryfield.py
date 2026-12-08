@@ -217,12 +217,34 @@ def _slug(text: str, limit: int = 48) -> str:
 
 
 def _category(value: Any) -> str:
-    """A page's category as a folder path: `skills/hai-dev`, `code/local-repo`.
+    """A page's category as a folder path: `skills/dev`, `code/local-repo`.
 
     Each segment is slugged and an empty one (`..`, `.`) dropped, so a category
     can never climb out of the pages directory or name a hidden one."""
     parts = (_slug(part, limit=40) for part in str(value or "").split("/"))
     return "/".join(part for part in parts if part != "page")
+
+
+# shortcut: old kit package names, removed in chunk F7
+_KIT_PACKAGES = ("dev", "research", "think", "write", "learned")
+
+
+def _plain_kit(category: str) -> str:
+    """`skills/hai-dev` as `skills/dev`: the kit's packages lost their prefix, and a page
+    seeded before that (or a `sharing.json` written before it) still names the old one."""
+    head, sep, rest = category.partition("/")
+    if head == "skills" and sep:
+        package, slash, tail = rest.partition("/")
+        if package.removeprefix("hai-") in _KIT_PACKAGES:
+            return f"skills/{package.removeprefix('hai-')}{slash}{tail}"
+    return category
+
+
+def category_within(filed: str, wanted: str) -> bool:
+    """Whether a page filed under `filed` is `wanted` or below it, a kit package
+    matching under its old and its plain name."""
+    filed, wanted = _plain_kit(filed), _plain_kit(wanted)
+    return not wanted or filed == wanted or filed.startswith(f"{wanted}/")
 
 
 def _dump_frontmatter(data: dict[str, Any]) -> str:
@@ -613,7 +635,7 @@ class MemoryField:
         self, query: str, top_k: int = 5, category: str = ""
     ) -> list[tuple[Page, float]]:
         """The `top_k` pages nearest `query`, only from `category` and the ones
-        under it when one is given (`skills` also matches `skills/hai-dev`)."""
+        under it when one is given (`skills` also matches `skills/dev`)."""
         # A long-lived field (the gateway's, the MCP server's) sees pages arrive
         # under it — git_sync pulling a collaborator's, a peer box's through
         # Syncthing — so the catch-up runs before every search, not only at open.
@@ -625,7 +647,7 @@ class MemoryField:
             if page is None:
                 continue
             filed = str(page.frontmatter.get("category", ""))
-            if wanted and filed != wanted and not filed.startswith(f"{wanted}/"):
+            if not category_within(filed, wanted):
                 continue
             hits.append((page, score))
             if len(hits) == top_k:
