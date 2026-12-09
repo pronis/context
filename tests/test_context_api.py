@@ -113,8 +113,10 @@ async def test_the_upstream_tokenizer_is_used_when_it_has_one(client, upstream, 
 
 async def _count_with_backend(config, upstream, backend: str, session: str) -> str:
     app = create_app(replace(config, llama_backend=backend), httpx.AsyncClient(transport=upstream))
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://ctx") as c:
-        await c.post(CHAT, json=payload("one two three"), headers={**AUTH, "x-hai-session": session})
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://ctx") as c:
+        headers = {**AUTH, "x-hai-session": session}
+        await c.post(CHAT, json=payload("one two three"), headers=headers)
     return app.state.scroll.turns(session)[0]["token_source"]
 
 
