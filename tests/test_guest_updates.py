@@ -134,7 +134,11 @@ async def test_the_owner_build_reaches_only_the_owner(config, sharing_file, fold
     [("OpenJarvis_latest_amd64.AppImage", b"ELF linux 1.0.7"),
      ("OpenJarvis_latest_amd64.deb", b"!<arch> deb 1.0.7"),
      ("OpenJarvis_latest_x64-setup.exe", b"MZ windows 1.0.7"),
-     ("HAI-OS_latest.apk", b"PK android 1.0.7")],
+     ("HAI-OS_latest.apk", b"PK android 1.0.7"),
+     ("Pronis_latest_amd64.AppImage", b"ELF linux 1.0.7"),
+     ("Pronis_latest_amd64.deb", b"!<arch> deb 1.0.7"),
+     ("Pronis_latest_x64-setup.exe", b"MZ windows 1.0.7"),
+     ("Pronis_latest.apk", b"PK android 1.0.7")],
 )  # fmt: skip
 async def test_a_stable_name_serves_what_the_manifest_names(door, folder, stable, served):
     # A link mailed to a guest outlives the release it was written in.
