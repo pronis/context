@@ -953,6 +953,9 @@ def create_guest_app(
             # The app sends its own version, so this line is how the owner sees an update land.
             logger.info("guest app check: %s runs %s", login,
                         request.query_params.get("current", "unknown")[:32])  # fmt: skip
+        if path.suffix == ".json":
+            # A manifest's URL never changes: without this, an app's cache hides a new release.
+            return FileResponse(path, headers={"cache-control": "no-cache"})
         return FileResponse(path)
 
     def app_readable(request: Request, response: Response) -> Response:
