@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import socket
 from dataclasses import replace
 
 import httpx
@@ -107,6 +109,36 @@ async def test_the_upstream_tokenizer_is_used_when_it_has_one(client, upstream, 
 
     first = app.state.scroll.turns("chat-1")[0]
     assert (first["token_source"], first["tokens"]) == ("upstream", 3)
+
+
+async def _count_with_backend(config, upstream, backend: str, session: str) -> str:
+    app = create_app(replace(config, llama_backend=backend), httpx.AsyncClient(transport=upstream))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://ctx") as c:
+        await c.post(CHAT, json=payload("one two three"), headers={**AUTH, "x-hai-session": session})
+    return app.state.scroll.turns(session)[0]["token_source"]
+
+
+async def test_a_count_never_wakes_a_stopped_or_sleeping_model(config, upstream):
+    # A turn answered on another box still loaded this box's model just to count its tokens
+    # (Nemotron, three loads in one Talk turn, 2026-12-09).
+    upstream.tokenizer = True
+    with socket.socket() as closed:
+        closed.bind(("127.0.0.1", 0))
+        stopped = f"127.0.0.1:{closed.getsockname()[1]}"
+    assert await _count_with_backend(config, upstream, stopped, "stopped") == "estimate"
+    assert upstream.tokenize_requests == []
+
+    server = await asyncio.start_server(lambda r, w: w.close(), "127.0.0.1", 0)
+    awake = f"127.0.0.1:{server.sockets[0].getsockname()[1]}"
+    try:
+        upstream.props = {"is_sleeping": True, "default_generation_settings": {"n_ctx": 4096}}
+        assert await _count_with_backend(config, upstream, awake, "sleeping") == "estimate"
+        assert upstream.tokenize_requests == []
+        upstream.props = {"is_sleeping": False, "default_generation_settings": {"n_ctx": 4096}}
+        assert await _count_with_backend(config, upstream, awake, "awake") == "upstream"
+    finally:
+        server.close()
+    assert upstream.tokenize_requests  # awake: the real count, question and reply
 
 
 async def test_a_dropped_tokenize_call_is_retried_not_latched_off(client, upstream, app):
