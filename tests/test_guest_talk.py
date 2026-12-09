@@ -133,6 +133,9 @@ def test_a_missing_origin_is_allowed(door, surface):
         assert json.loads(phone.receive_text()) == SNAPSHOT
 
 
+EDITED = {"role": "user", "content": "What is on my plate tomorrow?"}
+
+
 def test_only_the_talk_kinds_leave_the_door(door, surface):
     with open_talk(door) as phone:
         phone.send_text(json.dumps({"type": "terminal.spawn", "key": "x"}))
@@ -141,11 +144,14 @@ def test_only_the_talk_kinds_leave_the_door(door, surface):
         phone.send_text(json.dumps({"type": "approval", "id": "x", "decision": "deny"}))
         phone.send_text(json.dumps({"type": "chat.stop"}))
         phone.send_text(json.dumps({"type": "talk.delete", "id": "t1"}))
-        surface.wait_for(4)
+        # An edited last question: hai-surface's `chat.regenerate` replaces it and asks again.
+        phone.send_text(json.dumps({"type": "chat.regenerate", "messages": [EDITED]}))
+        surface.wait_for(5)
     assert [json.loads(f) for f in surface.got[1:]] == [
         {"type": "approval", "id": "x", "decision": "deny"},
         {"type": "chat.stop"},
         {"type": "talk.delete", "id": "t1"},
+        {"type": "chat.regenerate", "messages": [EDITED]},
     ]
 
 
