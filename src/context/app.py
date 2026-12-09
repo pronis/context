@@ -1535,8 +1535,10 @@ def create_app(
                 return refused
 
             # A conversation holding the owner's notes, messages or mail leaves the owner's
-            # computers only with a yes, which the engine asks for on this refusal.
+            # computers only with a yes, which the engine asks for on this refusal. "friends
+            # too" in the Sharing panel is that yes given once for friends' models.
             private = private_unapproved(request.headers)
+            friend_private = "" if private and read_sharing().private_to_friends else private
 
             def kept_home(where_to: str) -> JSONResponse:
                 return _error(403, f"this conversation holds the owner's private material"
@@ -1557,7 +1559,7 @@ def create_app(
             # `any-shared` is whichever model a remote lends right now, so a tier can carry it
             # without a friend's name (a bench-only tier, D.141).
             if model == ANY_SHARED and isinstance(payload, dict):
-                if private:
+                if friend_private:
                     return kept_home("a friend's model")
                 if (lent := await remote_lane.first()) is None:
                     return _error(503, "no remote lends a model right now", "model_not_found")
@@ -1567,7 +1569,7 @@ def create_app(
             # The menu's "any shared": one of the owner's boxes or a friend's, free first.
             if model == ANY_LENT and isinstance(payload, dict):
                 listing = await lent_listing()
-                if private:
+                if friend_private:
                     # Only the owner's own boxes: a friend's is never picked for it unasked.
                     listing = [e for e in listing if isinstance(e.get("hai_shared"), dict)
                                and e["hai_shared"].get("own")]
@@ -1590,7 +1592,7 @@ def create_app(
                         payload=where(target[1], f"{target[0]}, another of the owner's computers"),
                         background=background,
                     )
-                if private:
+                if friend_private:
                     return kept_home(f"{target[0]}, a computer a friend lends the owner")
                 return await remote_lane.chat(
                     name=target[0],

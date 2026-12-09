@@ -764,6 +764,32 @@ async def test_the_owners_yes_lets_it_go_to_the_friend(owner, remotes_on, net, f
     assert sent and not [name for name in sent if name.endswith(("-taint", "-private-ok"))]
 
 
+@pytest.mark.parametrize("model", ["shared/friend/model-a", "any-shared", "shared/any"])
+async def test_friends_too_lets_a_private_conversation_reach_a_friend_unasked(
+    owner, remotes_on, net, friend_model, sharing_file, model
+):
+    sharing_file.write_text(json.dumps({**SHARING, "private_talks": "friends"}))
+
+    response = await post(owner, asked(model=model), PRIVATE)
+
+    assert response.status_code == 200
+    assert len(friend_model.chats) == 1
+    (_, _, sent, _) = [s for s in net.seen if s[0] == "POST"][0]
+    assert sent and not [name for name in sent if name.endswith(("-taint", "-private-ok"))]
+
+
+@pytest.mark.parametrize("setting", ["this_box", "own_boxes", "yes", True, None])
+async def test_anything_but_friends_too_keeps_asking(
+    owner, remotes_on, friend_model, sharing_file, setting
+):
+    sharing_file.write_text(json.dumps({**SHARING, "private_talks": setting}))
+
+    response = await post(owner, asked(), PRIVATE)
+
+    assert response.json()["error"]["code"] == "private_context"
+    assert friend_model.chats == []
+
+
 @pytest.mark.parametrize("taint", ["", "external,chat"])
 async def test_a_conversation_with_nothing_private_goes_as_before(
     owner, remotes_on, friend_model, taint
