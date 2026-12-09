@@ -26,20 +26,36 @@ class TokenCounter:
     actually hit should not mislabel every turn afterward as an estimate.
     """
 
-    def __init__(self, client: httpx.AsyncClient, upstream: str) -> None:
+    def __init__(self, client: httpx.AsyncClient, upstream: str, backend: str = "") -> None:
         self._client = client
         self._upstream = upstream
+        self._backend = backend
         self.available: bool | None = None
         self._absent = False
 
     async def count(self, text: str) -> tuple[int, str]:
-        if not self._absent:
+        if not self._absent and not await self._asleep():
             tokens = await self._upstream_count(text)
             if tokens is not None:
                 self.available = True
                 return tokens, UPSTREAM
         self.available = False
         return estimate(text), ESTIMATE
+
+    async def _asleep(self) -> bool:
+        """A count never loads the model: `/tokenize` on a stopped or sleeping llama-server
+        loads it, even for a turn another box answers. `/props` answers during sleep."""
+        if not self._backend:
+            return False
+        from context.guests import _asleep  # guests imports most of context: a cycle at import
+
+        if await _asleep(self._backend):
+            return True
+        try:
+            props = await self._client.get(f"{self._upstream}/props")
+            return props.status_code == 200 and bool(props.json().get("is_sleeping"))
+        except (httpx.HTTPError, ValueError, AttributeError):
+            return True
 
     async def _upstream_count(self, text: str) -> int | None:
         try:

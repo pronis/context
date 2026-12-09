@@ -509,7 +509,7 @@ def create_app(
     # Shared with the guest door (guests.py): it is how the door sees the owner's requests.
     gate = gate or Gate()
     client.auth = BackendKey(config.upstream)
-    counter = TokenCounter(client, config.upstream)
+    counter = TokenCounter(client, config.upstream, config.llama_backend)
     window_probe = WindowProbe(client, config.upstream, config.window_tokens)
     slots = SlotClient(client, config.upstream, n_parallel=config.slot_parallel)
     # The proxy-wide privacy mode governs; `CloudUpstream.__init__` is where it refuses. The
