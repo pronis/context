@@ -251,3 +251,26 @@ async def test_absolute_does_not_hold_back_under_nobody(sharing, hold):
     gate = Gate(poll_s=60)
     gate.owner_start()()
     await asyncio.wait_for(gate.background_start(), 0.2)
+
+
+async def test_an_owner_request_behind_a_lease_still_holds_background_back(sharing, hold):
+    sharing(background_wait="absolute")
+    gate = Gate(poll_s=60)
+    leased, done = asyncio.Event(), asyncio.Event()
+
+    async def holder():
+        async with gate.lease():
+            leased.set()
+            await done.wait()
+
+    task = asyncio.create_task(holder())
+    await leased.wait()
+    waiting = start(gate)  # no owner request yet: past the hold, waiting on the lease
+    await settle()
+    gate.owner_start()()  # the owner's job sends a piece while the lease holds the card
+    done.set()
+    await task
+    await settle()
+    assert not waiting.done(), "the lease ended right after an owner request: the hold starts again"
+    release, _ = await asyncio.wait_for(waiting, 2)
+    release()

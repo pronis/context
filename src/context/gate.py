@@ -356,16 +356,23 @@ class Gate:
         if level == YIELD_NOBODY:
             await self.clear()
             return self.owner_start(), asyncio.Event()
-        if sharing.background_wait == WAIT_ABSOLUTE:
-            await self._owner_quiet()
-        if level == YIELD_OWNER:
-            # The owner mark it takes keeps the next background request out too.
-            await self._until(lambda: not self._leased and not self._owners)
-        else:
-            await self._until(
-                lambda: not self._leased and not self._owners and not self._background
-                and self._running is None and not self._queue
-            )  # fmt: skip
+        absolute = sharing.background_wait == WAIT_ABSOLUTE
+        loop = asyncio.get_running_loop()
+        while True:
+            if absolute:
+                await self._owner_quiet()
+            if level == YIELD_OWNER:
+                # The owner mark it takes keeps the next background request out too.
+                await self._until(lambda: not self._leased and not self._owners)
+            else:
+                await self._until(
+                    lambda: not self._leased and not self._owners and not self._background
+                    and self._running is None and not self._queue
+                )  # fmt: skip
+            # An owner request that came and went during that wait (behind a lease or a guest)
+            # starts the hold again; nothing awaits between this check and taking the box.
+            if not absolute or loop.time() >= self._owner_seen + OWNER_HOLD_S:
+                break
         self._background = True
         cut = asyncio.Event()
         self._background_cut = cut if sharing.owner_first else None
