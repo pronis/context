@@ -15,6 +15,9 @@ running one is cut when an owner request arrives, only while `sharing.json` `own
 true (D.166; off unless the owner turns it on): `background_start` hands back an event that
 `owner_start` sets, and the box lane closes the upstream call on it and answers 503
 `owner_first`. Under `nobody` a background request is an owner request and is never cut.
+Under `sharing.json` `background_wait` `absolute` a background request also waits until no owner
+request has started or ended for `OWNER_HOLD_S`, so an owner job made of many requests finishes
+before background work gets a turn between them; `turns` (the default) lets it in at once.
 A box request from the `evals` or `scheduler` principal is background without the header,
 since a bench sent none and held the box for hours (2026-11-26).
 
@@ -48,6 +51,12 @@ BACKGROUND = "background"
 YIELD_EVERYONE = "everyone"
 YIELD_OWNER = "owner"
 YIELD_NOBODY = "nobody"
+WAIT_TURNS = "turns"
+WAIT_ABSOLUTE = "absolute"
+# Under `absolute`, how long the owner must have sent nothing before a background request goes.
+# A sequential owner job (a meeting worker transcribing locally between pieces) leaves gaps of
+# seconds to a minute between its requests; two minutes spans them.
+OWNER_HOLD_S = 120.0
 BACKGROUND_PRINCIPALS = frozenset({"evals", "scheduler"})  # benches and jobs, never the owner
 
 
@@ -202,6 +211,7 @@ class Gate:
 
     def __init__(self, poll_s: float | None = None) -> None:
         self._owners = 0
+        self._owner_seen = float("-inf")  # loop time an owner request last started or ended
         self._background = False  # a background request in flight
         self._background_cut: asyncio.Event | None = None  # set when an owner request arrives
         self._running: Ticket | None = None
@@ -260,6 +270,8 @@ class Gate:
         taken early for a request that marks itself again later is not `counted` as a call."""
         guests = _guests()
         self._owners += 1
+        if counted:
+            self._owner_seen = asyncio.get_running_loop().time()
         if counted and self._background_cut is not None:
             self._background_cut.set()
         if counted and self._queue:
@@ -277,6 +289,8 @@ class Gate:
                 return
             released = True
             self._owners -= 1
+            if counted:
+                self._owner_seen = asyncio.get_running_loop().time()
             self._pump()
 
         return release
@@ -314,6 +328,25 @@ class Gate:
                 if waiter in self._waiters:
                     self._waiters.remove(waiter)
 
+    async def _owner_quiet(self) -> None:
+        """Wait until no owner request is in flight and none has started or ended for
+        `OWNER_HOLD_S`: the owner's whole job goes first (`background_wait` `absolute`). The
+        hold ends on a timer, not on an event, so it pumps the waiters itself."""
+        loop = asyncio.get_running_loop()
+        while True:
+            await self._until(lambda: not self._owners)
+            left = self._owner_seen + OWNER_HOLD_S - loop.time()
+            if left <= 0:
+                return
+            seen = self._owner_seen
+            timer = loop.call_later(left, self._pump)
+            try:
+                await self._until(lambda seen=seen: bool(
+                    self._owners or self._owner_seen != seen
+                    or loop.time() >= seen + OWNER_HOLD_S))  # fmt: skip
+            finally:
+                timer.cancel()
+
     async def background_start(self) -> tuple[Callable[[], None], asyncio.Event]:
         """Wait for a background request's turn, then mark it in flight: the release, which is
         idempotent, and an event an owner request sets while it runs, for the caller to cut
@@ -323,14 +356,23 @@ class Gate:
         if level == YIELD_NOBODY:
             await self.clear()
             return self.owner_start(), asyncio.Event()
-        if level == YIELD_OWNER:
-            # The owner mark it takes keeps the next background request out too.
-            await self._until(lambda: not self._leased and not self._owners)
-        else:
-            await self._until(
-                lambda: not self._leased and not self._owners and not self._background
-                and self._running is None and not self._queue
-            )  # fmt: skip
+        absolute = sharing.background_wait == WAIT_ABSOLUTE
+        loop = asyncio.get_running_loop()
+        while True:
+            if absolute:
+                await self._owner_quiet()
+            if level == YIELD_OWNER:
+                # The owner mark it takes keeps the next background request out too.
+                await self._until(lambda: not self._leased and not self._owners)
+            else:
+                await self._until(
+                    lambda: not self._leased and not self._owners and not self._background
+                    and self._running is None and not self._queue
+                )  # fmt: skip
+            # An owner request that came and went during that wait (behind a lease or a guest)
+            # starts the hold again; nothing awaits between this check and taking the box.
+            if not absolute or loop.time() >= self._owner_seen + OWNER_HOLD_S:
+                break
         self._background = True
         cut = asyncio.Event()
         self._background_cut = cut if sharing.owner_first else None

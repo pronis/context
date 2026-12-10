@@ -185,3 +185,92 @@ async def test_an_owner_request_after_the_release_cuts_nothing(sharing):
     release()  # idempotent
     gate.owner_start()
     assert not cut.is_set()
+
+
+@pytest.fixture
+def hold(monkeypatch):
+    monkeypatch.setattr("context.gate.OWNER_HOLD_S", 0.3)
+
+
+async def test_under_turns_background_goes_right_after_an_owner_request(sharing, hold):
+    sharing(background_wait="turns")
+    gate = Gate(poll_s=60)
+    release_owner = gate.owner_start()
+    waiting = start(gate)
+    release_owner()
+    await settle()
+    assert waiting.done(), "turns: it slips into the gap between an owner job's requests"
+
+
+async def test_an_unknown_background_wait_reads_as_turns(sharing, hold):
+    sharing(background_wait="whenever")
+    gate = Gate(poll_s=60)
+    gate.owner_start()()
+    release, _ = await asyncio.wait_for(gate.background_start(), 0.2)
+    release()
+
+
+async def test_under_absolute_background_waits_out_the_hold_on_its_own(sharing, hold):
+    sharing(background_wait="absolute")
+    gate = Gate(poll_s=60)
+    release_owner = gate.owner_start()
+    waiting = start(gate)
+    await settle()
+    assert not waiting.done(), "an owner request is in flight"
+    release_owner()
+    await settle()
+    assert not waiting.done(), "the owner's job may send its next request any moment"
+    release, _ = await asyncio.wait_for(waiting, 2)  # woken by the hold's own timer
+    release()
+
+
+async def test_absolute_without_any_owner_request_waits_for_nothing(sharing, hold):
+    sharing(background_wait="absolute")
+    gate = Gate(poll_s=60)
+    release, _ = await asyncio.wait_for(gate.background_start(), 0.2)
+    release()
+
+
+async def test_an_owner_request_during_the_hold_restarts_it(sharing, hold):
+    sharing(background_wait="absolute")
+    gate = Gate(poll_s=60)
+    gate.owner_start()()
+    waiting = start(gate)
+    await asyncio.sleep(0.2)
+    release_owner = gate.owner_start()  # the job's next piece, inside the hold
+    await asyncio.sleep(0.15)
+    release_owner()
+    await asyncio.sleep(0.2)
+    assert not waiting.done(), "0.35 s after the first end, but only 0.2 s after the last"
+    release, _ = await asyncio.wait_for(waiting, 2)
+    release()
+
+
+async def test_absolute_does_not_hold_back_under_nobody(sharing, hold):
+    sharing(background_wait="absolute", background_yield="nobody")
+    gate = Gate(poll_s=60)
+    gate.owner_start()()
+    await asyncio.wait_for(gate.background_start(), 0.2)
+
+
+async def test_an_owner_request_behind_a_lease_still_holds_background_back(sharing, hold):
+    sharing(background_wait="absolute")
+    gate = Gate(poll_s=60)
+    leased, done = asyncio.Event(), asyncio.Event()
+
+    async def holder():
+        async with gate.lease():
+            leased.set()
+            await done.wait()
+
+    task = asyncio.create_task(holder())
+    await leased.wait()
+    waiting = start(gate)  # no owner request yet: past the hold, waiting on the lease
+    await settle()
+    gate.owner_start()()  # the owner's job sends a piece while the lease holds the card
+    done.set()
+    await task
+    await settle()
+    assert not waiting.done(), "the lease ended right after an owner request: the hold starts again"
+    release, _ = await asyncio.wait_for(waiting, 2)
+    release()
