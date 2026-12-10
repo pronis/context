@@ -221,6 +221,9 @@ class Sharing:
     # An owner request swaps out whatever model a box runs for his, put back once he is quiet
     # `swap_restore_s`; on unless he turns it off: nothing outranks his request.
     owner_swap: bool = True
+    # The Sharing panel's "friends too" (`private_talks`, D.129): a conversation holding the
+    # owner's private material goes to a friend's model without a card; never to a cloud.
+    private_to_friends: bool = False
 
 
 def gpu_users(proc: str | Path = "/proc", ignore: tuple[str, ...] = ()) -> list[str]:
@@ -339,6 +342,7 @@ def read_sharing(path: Path | None = None) -> Sharing:
         if raw.get("background_wait") == WAIT_ABSOLUTE else WAIT_TURNS,
         owner_first=raw.get("owner_first") is True,
         owner_swap=raw.get("owner_swap") is not False,
+        private_to_friends=raw.get("private_talks") == "friends",
     )
 
 

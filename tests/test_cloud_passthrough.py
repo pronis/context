@@ -269,3 +269,14 @@ async def test_a_private_conversation_is_kept_from_the_cloud_without_the_owners_
 
     await coded(client, headers={"x-hai-taint": "user_private", "x-hai-private-ok": "1"})
     assert len(upstream.cloud_bodies()) == 1
+
+
+async def test_friends_too_still_keeps_a_private_conversation_from_the_cloud(
+    client, upstream, sharing_file
+):
+    sharing_file.write_text(json.dumps({"private_talks": "friends"}))
+
+    refused = await coded(client, headers={"x-hai-taint": "user_private"})
+
+    assert refused.json()["error"]["code"] == "private_context"
+    assert upstream.cloud_bodies() == []
