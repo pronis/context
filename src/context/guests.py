@@ -41,6 +41,8 @@ from context.config import Config, reviews_path
 from context.gate import (
     PRIORITY_STRICT,
     PRIORITY_TURNS,
+    WAIT_ABSOLUTE,
+    WAIT_TURNS,
     YIELD_EVERYONE,
     YIELD_NOBODY,
     YIELD_OWNER,
@@ -211,6 +213,9 @@ class Sharing:
     queue_wait_s: int = DEFAULT_QUEUE_WAIT_S
     # Behind whom the owner's background jobs wait for the model (`gate.py`).
     background_yield: str = YIELD_EVERYONE
+    # How background work yields while the owner uses the model: `turns` slips between an owner
+    # job's requests, `absolute` waits until he has been quiet for `gate.OWNER_HOLD_S`.
+    background_wait: str = WAIT_TURNS
     # An owner request cuts a running background one on a box (D.166); off unless he asks.
     owner_first: bool = False
     # An owner request swaps out whatever model a box runs for his, put back once he is quiet
@@ -330,6 +335,8 @@ def read_sharing(path: Path | None = None) -> Sharing:
         queue_wait_s=_positive(raw.get("queue_wait_s")) or DEFAULT_QUEUE_WAIT_S,
         background_yield=raw["background_yield"]
         if raw.get("background_yield") in (YIELD_OWNER, YIELD_NOBODY) else YIELD_EVERYONE,
+        background_wait=WAIT_ABSOLUTE
+        if raw.get("background_wait") == WAIT_ABSOLUTE else WAIT_TURNS,
         owner_first=raw.get("owner_first") is True,
         owner_swap=raw.get("owner_swap") is not False,
     )
