@@ -47,6 +47,8 @@ PRIORITY_STRICT = "strict"
 PRIORITY_TURNS = "turns"
 OWNER = "owner"
 PRIORITY_HEADER = "x-hai-priority"
+KIND_HEADER = "x-hai-kind"
+CODE_KIND = "code"
 BACKGROUND = "background"
 YIELD_EVERYONE = "everyone"
 YIELD_OWNER = "owner"
@@ -61,10 +63,12 @@ BACKGROUND_PRINCIPALS = frozenset({"evals", "scheduler"})  # benches and jobs, n
 
 
 def is_background(headers, who: str | None = None) -> bool:
-    """Whether a request waits as a background job: its headers ask, or `who` is a principal
-    that only ever runs jobs."""
+    """Whether a request waits as a background job: its headers ask, it is coding work (only
+    the coding lane and scheduled jobs send `x-hai-kind: code`, and a run on code older than
+    its priority mark sends that alone), or `who` is a principal that only ever runs jobs."""
     return who in BACKGROUND_PRINCIPALS or \
-        header(headers, PRIORITY_HEADER).strip().lower() == BACKGROUND
+        header(headers, PRIORITY_HEADER).strip().lower() == BACKGROUND or \
+        header(headers, KIND_HEADER).strip().lower() == CODE_KIND
 
 
 def _guests():
