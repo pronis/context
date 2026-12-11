@@ -18,7 +18,7 @@ from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"
 SESSION = "chat-with-tools-1"
-AUTH = {"x-hai-token": TOKEN, "x-hai-session": SESSION}
+AUTH = {"x-hai-token": TOKEN, "x-pronis-session": SESSION}
 TURNS = 14  # not a multiple of TOOL_EVERY: the session ends on an ordinary turn,
 TOOL_EVERY = 3  # so the newest-two-turns guard is not still shielding a tool call
 BIG_TOOL_OUTPUT = "line of tool output, over and over\n" * 200  # well over FLOOR_BYTES

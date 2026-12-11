@@ -36,10 +36,10 @@ TOOLS_LIST = {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
 
 @pytest.fixture(autouse=True)
 def index_elsewhere(tmp_path, monkeypatch):
-    """`field_from_env` puts the index at `~/.local/state/hai/memoryfield` unless told
+    """`field_from_env` puts the index at `~/.local/state/pronis/memoryfield` unless told
     otherwise, and opening it heals it against the pages it is handed: a test's
     empty field would delete every row of the box's real index."""
-    monkeypatch.setenv("HAI_MEMORYFIELD_INDEX_ROOT", str(tmp_path / "index"))
+    monkeypatch.setenv("PRONIS_MEMORYFIELD_INDEX_ROOT", str(tmp_path / "index"))
 
 
 @pytest.fixture
@@ -83,7 +83,7 @@ def test_handshake_lists_three_tools_and_leaves_the_notification_unanswered(fiel
 
 
 def test_hai_memory_tools_narrows_what_is_listed_and_what_may_be_called(field, monkeypatch):
-    monkeypatch.setenv("HAI_MEMORY_TOOLS", "memory_search, memory_read")
+    monkeypatch.setenv("PRONIS_MEMORY_TOOLS", "memory_search, memory_read")
 
     listed, refused = _session(field, TOOLS_LIST, _call(3, "memory_write", content="x"))
 
@@ -175,7 +175,7 @@ def test_the_entrypoint_writes_nothing_but_protocol_lines_to_stdout(tmp_path):
         capture_output=True,
         text=True,
         timeout=60,
-        env={**os.environ, "HAI_MEMORYFIELD_ROOT": str(tmp_path / "field")},
+        env={**os.environ, "PRONIS_MEMORYFIELD_ROOT": str(tmp_path / "field")},
     )
 
     assert proc.returncode == 0, proc.stderr
@@ -183,10 +183,11 @@ def test_the_entrypoint_writes_nothing_but_protocol_lines_to_stdout(tmp_path):
 
 
 def test_no_command_opens_a_field_the_environment_did_not_name(monkeypatch, capsys):
+    monkeypatch.delenv("PRONIS_MEMORYFIELD_ROOT", raising=False)
     monkeypatch.delenv("HAI_MEMORYFIELD_ROOT", raising=False)
 
     assert mcp_server.main(["seed"]) == 2
-    assert "HAI_MEMORYFIELD_ROOT" in capsys.readouterr().err
+    assert "PRONIS_MEMORYFIELD_ROOT" in capsys.readouterr().err
 
 
 def test_a_search_whose_embedder_is_unreachable_degrades_instead_of_raising(tmp_path):
@@ -244,7 +245,7 @@ def test_main_falls_back_to_heal_false_when_the_first_open_cannot_reach_the_embe
     the only caller positioned to retry `field_from_env(heal=False)`, since a
     `MemoryField` to call `.read()` on does not exist yet at that point."""
     root = tmp_path / "field"
-    monkeypatch.setenv("HAI_MEMORYFIELD_ROOT", str(root))
+    monkeypatch.setenv("PRONIS_MEMORYFIELD_ROOT", str(root))
 
     seed = memoryfield.MemoryField(root, embed)
     page = seed.write("arrived before this box's index knew about it")
@@ -285,7 +286,7 @@ def test_search_from_the_command_line_prints_json_a_stdlib_caller_can_read(
     monkeypatch, tmp_path, capsys
 ):
     root = tmp_path / "field"
-    monkeypatch.setenv("HAI_MEMORYFIELD_ROOT", str(root))
+    monkeypatch.setenv("PRONIS_MEMORYFIELD_ROOT", str(root))
     seed = memoryfield.MemoryField(root, embed)
     seed.write("frontend design for cockpit panels", metadata={"title": "skill: frontend-design",
                                                                 "skill_name": "frontend-design"})

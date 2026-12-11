@@ -27,7 +27,7 @@ from tests.test_box_lane import (  # noqa: F401
 )
 from tests.test_guest_door import LOGIN, chat, talk, within
 
-BACKGROUND = {**OWNER, "x-hai-priority": "background"}
+BACKGROUND = {**OWNER, "x-pronis-priority": "background"}
 BENCH_MODEL = "Ornith-1.0-35B"
 
 

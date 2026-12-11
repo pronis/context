@@ -145,9 +145,9 @@ async def test_the_owner_sees_this_card_and_every_box_model_with_sharing_off(the
     assert response.status_code == 200
     listed = {m["id"]: m for m in response.json()["data"]}
     # `local` names what would answer it now: the Tiiny's running chat model, not the card's.
-    assert listed["local"]["hai_own"] == {"name": "Ornith-1.0-35B"}
-    assert listed[f"box/tiiny/{QWEN}"]["hai_box"]["loaded"] is False
-    assert listed["box/tiiny/Ornith-1.0-35B"]["hai_box"]["loaded"] is True
+    assert listed["local"]["pronis_own"] == {"name": "Ornith-1.0-35B"}
+    assert listed[f"box/tiiny/{QWEN}"]["pronis_box"]["loaded"] is False
+    assert listed["box/tiiny/Ornith-1.0-35B"]["pronis_box"]["loaded"] is True
 
 
 def stream_models(raw: bytes) -> set[str]:
@@ -187,7 +187,7 @@ async def test_the_phones_local_goes_to_the_card_when_no_box_runs_a_chat_model(
     assert [r for r in tiiny.seen if r.url.path == CHAT] == []
     assert whole.json()["model"] == "model-a"
     assert stream_models(streamed.content) == {"model-a"}
-    assert {m["id"]: m for m in listed}["local"]["hai_own"] == {"name": "model-a"}
+    assert {m["id"]: m for m in listed}["local"]["pronis_own"] == {"name": "model-a"}
 
 
 async def test_the_phones_local_starts_the_idle_tiinys_last_model_rather_than_the_card(
@@ -203,7 +203,7 @@ async def test_the_phones_local_starts_the_idle_tiinys_last_model_rather_than_th
     assert whole.status_code == 200, whole.text
     assert whole.json()["model"] == "Ornith-1.0-35B" and their_model.chats == []
     assert any(r.url.path.endswith("/Ornith-1.0-35B/launch") for r in tiiny.seen)
-    assert {m["id"]: m for m in listed}["local"]["hai_own"] == {"name": "Ornith-1.0-35B"}
+    assert {m["id"]: m for m in listed}["local"]["pronis_own"] == {"name": "Ornith-1.0-35B"}
 
 
 @pytest.fixture
@@ -293,15 +293,15 @@ async def test_only_a_box_model_is_loaded(their_door):
 
 async def test_the_menu_groups_the_other_boxs_models_and_leaves_out_what_cannot_answer(mine):
     listed = await menu(mine)
-    assert listed["shared/hai/local"]["hai_shared"] == {
+    assert listed["shared/hai/local"]["pronis_shared"] == {
         "remote": "hai",
         "own": True,
         "available": True,
         "loaded": True,
         "label": "Ornith-1.0-35B",  # what `local` answers with while the Tiiny runs a chat model
     }
-    assert listed[f"shared/hai/box/tiiny/{QWEN}"]["hai_shared"]["loaded"] is False
-    assert listed["shared/hai/box/tiiny/Ornith-1.0-35B"]["hai_shared"]["loaded"] is True
+    assert listed[f"shared/hai/box/tiiny/{QWEN}"]["pronis_shared"]["loaded"] is False
+    assert listed["shared/hai/box/tiiny/Ornith-1.0-35B"]["pronis_shared"]["loaded"] is True
     # The phone has no door, friend is a friend, old is offline, srv is tagged.
     assert {m["owned_by"] for m in listed.values()} == {"hai"}
 
@@ -313,15 +313,15 @@ async def test_the_other_box_says_what_it_is_doing_as_a_friends_does(mine, their
     end = time.time() + 3 * 3600
     gate.declare_busy(end, "bench")
     listed = await menu(mine)
-    running = listed["shared/hai/box/tiiny/Ornith-1.0-35B"]["hai_load"]
+    running = listed["shared/hai/box/tiiny/Ornith-1.0-35B"]["pronis_load"]
     assert running == {"loaded": True, "waiting": 0,
                        "busy_until": datetime.fromtimestamp(int(end), UTC).isoformat()
                        .replace("+00:00", "Z")}  # fmt: skip
-    assert listed[f"shared/hai/box/tiiny/{QWEN}"]["hai_load"]["loaded"] is False
-    assert listed["shared/hai/local"]["hai_load"] == {"loaded": True, "waiting": 0}
+    assert listed[f"shared/hai/box/tiiny/{QWEN}"]["pronis_load"]["loaded"] is False
+    assert listed["shared/hai/local"]["pronis_load"] == {"loaded": True, "waiting": 0}
     gate.declare_busy(None)
     listed = await menu(mine)
-    assert "busy_until" not in listed["shared/hai/box/tiiny/Ornith-1.0-35B"]["hai_load"]
+    assert "busy_until" not in listed["shared/hai/box/tiiny/Ornith-1.0-35B"]["pronis_load"]
 
 
 async def test_a_chat_on_the_other_box_counts_as_local(config, net, their_model, tiiny):
@@ -512,7 +512,7 @@ async def test_a_background_any_local_waits_at_the_other_boxs_gate(
     """The mark crosses the owner door: the box that serves holds it behind its owner's work."""
     tiiny_not_here(net)
     held = theirs.state.boxes.gate("tiiny").owner_start()
-    background = {**OWNER, "x-hai-priority": "background"}
+    background = {**OWNER, "x-pronis-priority": "background"}
     async with talk(mine) as c:
         later = asyncio.ensure_future(c.post(
             CHAT, json=chat(model="any-local", stream=False), headers=background))  # fmt: skip
@@ -537,7 +537,7 @@ async def test_the_window_of_any_local_is_the_other_boxs_tiiny_model_when_it_ans
 
 async def test_any_shared_answers_on_the_other_box_while_it_is_free(mine, their_model, tiiny):
     listed = await menu(mine)
-    assert listed["shared/any"]["hai_shared"] == {
+    assert listed["shared/any"]["pronis_shared"] == {
         "remote": "hai", "available": True, "any": True, "label": "Ornith-1.0-35B"}
     async with talk(mine) as c:
         response = await within(c.post(CHAT, json=chat(model="shared/any", stream=False),

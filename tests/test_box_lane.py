@@ -368,7 +368,7 @@ async def test_the_menu_lists_installed_chat_models_and_marks_the_running_one(
         listed = (await within(c.get("/v1/models", params={"shared": "only"},
                                      headers=OWNER))).json()["data"]  # fmt: skip
     assert listed, "the box listed nothing"
-    assert {m["id"]: m["hai_box"]["loaded"] for m in listed} == {
+    assert {m["id"]: m["pronis_box"]["loaded"] for m in listed} == {
         f"box/tiiny/{QWEN}": False,
         "box/tiiny/Ornith-1.0-35B": True,
     }
@@ -397,7 +397,7 @@ async def test_the_installed_list_adds_the_models_that_do_not_chat(owner, tiiny,
                                     headers=OWNER))).json()["data"]  # fmt: skip
     assert every, "the installed list was empty"
     assert "box/tiiny/Qwen-Image" not in {m["id"] for m in boxes}
-    rows = {m["id"]: m["hai_box"] for m in every}
+    rows = {m["id"]: m["pronis_box"] for m in every}
     assert set(rows) == {f"box/tiiny/{QWEN}", "box/tiiny/Ornith-1.0-35B", "box/tiiny/Qwen-Image"}
     assert {i: (r["chat"], r.get("type")) for i, r in rows.items()} == {
         f"box/tiiny/{QWEN}": (True, "main"), "box/tiiny/Ornith-1.0-35B": (True, "main"),
@@ -420,8 +420,8 @@ async def test_a_box_that_cannot_list_shows_why(owner, tiiny, box_on, tmp_path, 
     async with talk(owner) as c:
         (entry,) = (await within(c.get("/v1/models", params={"shared": "only"},
                                        headers=OWNER))).json()["data"]  # fmt: skip
-    assert entry["id"] == "box/tiiny" and entry["hai_box"]["available"] is False
-    assert reason in entry["hai_box"]["reason"]
+    assert entry["id"] == "box/tiiny" and entry["pronis_box"]["available"] is False
+    assert reason in entry["pronis_box"]["reason"]
 
 
 async def test_a_box_answering_502_may_be_starting_up_not_only_locked(owner, tiiny, box_on):
@@ -434,7 +434,7 @@ async def test_a_box_answering_502_may_be_starting_up_not_only_locked(owner, tii
         refused = await within(c.post(CHAT, json=box_chat(), headers=OWNER))
         (entry,) = (await within(c.get("/v1/models", params={"shared": "boxes"},
                                        headers=OWNER))).json()["data"]  # fmt: skip
-    for said in (refused.json()["error"]["message"], entry["hai_box"]["reason"]):
+    for said in (refused.json()["error"]["message"], entry["pronis_box"]["reason"]):
         assert "starting up" in said and "tiiny login" in said
 
 
@@ -821,7 +821,7 @@ async def test_a_photo_the_box_cannot_read_ends_the_request_and_frees_the_box(
     assert owner.state.boxes.gate("tiiny")._owners == 0
 
 
-BACKGROUND = {**OWNER, "x-hai-priority": "background"}
+BACKGROUND = {**OWNER, "x-pronis-priority": "background"}
 
 
 async def test_a_background_request_on_the_box_answers_with_nothing_ahead(owner, tiiny, box_on):

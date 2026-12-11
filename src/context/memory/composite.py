@@ -60,7 +60,7 @@ WORD_FLOOR = frozenset({"sqlite", "docs"})
 DEFAULT_TIER = "sqlite"
 
 #: The fewest real words a sqlite hit must share with the question, overridable
-#: with `HAI_SQLITE_MIN_WORDS`. On 13 short recorded questions over 180 paragraphs,
+#: with `PRONIS_SQLITE_MIN_WORDS`. On 13 short recorded questions over 180 paragraphs,
 #: top-5 hits fell from 60 to 6; a floor of half the question's words as well
 #: left 1, too few to tell it was better.
 MIN_WORDS = 2
@@ -81,7 +81,7 @@ def shares_enough(query: str, content: str) -> bool:
     """A question with fewer real words than the floor needs them all; "what is this?"
     has none, so it reaches nothing."""
     asked = _words(query)
-    floor = int(pronis.env("HAI_SQLITE_MIN_WORDS", MIN_WORDS))
+    floor = int(pronis.env("PRONIS_SQLITE_MIN_WORDS", MIN_WORDS))
     return bool(asked) and len(asked & _words(content)) >= min(floor, len(asked))
 
 

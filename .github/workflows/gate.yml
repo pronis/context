@@ -17,9 +17,22 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
+      # A change across repositories is checked against pronis's branch of the same name, when it has one.
+      - name: Choose pronis's branch
+        id: pronis
+        env:
+          BRANCH: ${{ github.head_ref }}
+        run: |
+          ref=main rc=0
+          if [ -n "$BRANCH" ]; then
+            git ls-remote --exit-code https://github.com/pronis/pronis.git "refs/heads/$BRANCH" || rc=$?
+            case $rc in 0) ref=$BRANCH ;; 2) ;; *) exit "$rc" ;; esac
+          fi
+          echo "ref=$ref" >>"$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: pronis/pronis
+          ref: ${{ steps.pronis.outputs.ref }}
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

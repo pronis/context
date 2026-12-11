@@ -25,7 +25,7 @@ cd "$(dirname "$0")"
 UV="$HOME/.local/bin/uv"
 
 LLAMA="${LLAMA_SERVER_BIN:-$HOME/Documents/GitHub/llama.cpp/build/bin/llama-server}"
-MODEL="${HAI_R10_MODEL:-$HOME/Documents/models/Qwen3-0.6B-Q8_0.gguf}"
+MODEL="${PRONIS_R10_MODEL:-$HOME/Documents/models/Qwen3-0.6B-Q8_0.gguf}"
 
 failed=""
 absent=""

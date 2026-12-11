@@ -188,7 +188,7 @@ async def test_the_cockpit_reads_the_queue_and_nobody_else_does(config, model, s
 
 async def test_a_background_request_waits_for_the_owner_on_this_card(owner_app, sharing):
     held = owner_app.state.gate.owner_start()
-    background = {"authorization": f"Bearer {TOKEN}", "x-hai-priority": "background"}
+    background = {"authorization": f"Bearer {TOKEN}", "x-pronis-priority": "background"}
     async with talk(owner_app) as c:
         later = asyncio.ensure_future(c.post(CHAT, json=chat(stream=False), headers=background))
         await asyncio.sleep(0.2)
@@ -211,7 +211,7 @@ async def test_an_owner_request_holds_this_card_before_its_own_work_ends(owner_a
 
     gate.clear = slow_work
     owner = {"authorization": f"Bearer {TOKEN}"}
-    background = {**owner, "x-hai-priority": "background"}
+    background = {**owner, "x-pronis-priority": "background"}
     async with talk(owner_app) as c:
         first = asyncio.ensure_future(
             c.post(CHAT, json=chat("owner", stream=False), headers=owner))  # fmt: skip

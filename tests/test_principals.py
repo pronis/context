@@ -74,7 +74,7 @@ def test_from_env_reads_the_directory(tmp_path):
     store(tmp_path, gateway="g", senses="n")
 
     config = Config.from_env(
-        {"HAI_TOKEN_DIR": str(tmp_path / "tokens"), "HAI_CONTEXT_DB": str(tmp_path / "db")}
+        {"PRONIS_TOKEN_DIR": str(tmp_path / "tokens"), "PRONIS_CONTEXT_DB": str(tmp_path / "db")}
     )
 
     assert config.tokens == {"gateway": "g", "senses": "n"}
@@ -115,8 +115,8 @@ async def peers(two_principals):
 def escalation(token: str, purpose: str = "reason") -> dict:
     return {
         "authorization": f"Bearer {token}",
-        "x-hai-session": "s1",
-        "x-hai-escalate": purpose,
+        "x-pronis-session": "s1",
+        "x-pronis-escalate": purpose,
     }
 
 

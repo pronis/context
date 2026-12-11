@@ -14,7 +14,7 @@ from context.scroll import session_key
 from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"
-AUTH = {"x-hai-token": TOKEN, "x-hai-session": "chat-1"}
+AUTH = {"x-hai-token": TOKEN, "x-pronis-session": "chat-1"}
 
 
 def payload(*contents: str) -> dict:
@@ -115,7 +115,7 @@ async def _count_with_backend(config, upstream, backend: str, session: str) -> s
     app = create_app(replace(config, llama_backend=backend), httpx.AsyncClient(transport=upstream))
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://ctx") as c:
-        headers = {**AUTH, "x-hai-session": session}
+        headers = {**AUTH, "x-pronis-session": session}
         await c.post(CHAT, json=payload("one two three"), headers=headers)
     return app.state.scroll.turns(session)[0]["token_source"]
 

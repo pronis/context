@@ -28,21 +28,21 @@ async def listed(config, remotes_file, row: dict) -> dict:
     return entry
 
 
-async def test_a_valid_load_rides_beside_hai_shared(config, remotes_file):
+async def test_a_valid_load_rides_beside_pronis_shared(config, remotes_file):
     load = {"loaded": True, "waiting": 2, "busy_until": SOON}
     entry = await listed(config, remotes_file, {"hai_load": load})
-    assert entry["hai_load"] == load
-    assert entry["hai_shared"] == {"remote": "friend", "available": True}
+    assert entry["pronis_load"] == load
+    assert entry["pronis_shared"] == {"remote": "friend", "available": True}
 
 
 async def test_a_load_in_the_new_spelling_is_read_as_the_old(config, remotes_file):
     load = {"loaded": True, "waiting": 2, "busy_until": SOON}
     entry = await listed(config, remotes_file, {"pronis_load": load})
-    assert entry["hai_load"] == load
+    assert entry["pronis_load"] == load
 
 
 async def test_a_door_that_sends_none_gives_none_not_zeros(config, remotes_file):
-    assert "hai_load" not in await listed(config, remotes_file, {})
+    assert "pronis_load" not in await listed(config, remotes_file, {})
 
 
 @pytest.mark.parametrize("bad", [
@@ -51,14 +51,14 @@ async def test_a_door_that_sends_none_gives_none_not_zeros(config, remotes_file)
     {"waiting": 1},
 ])
 async def test_a_malformed_load_is_dropped_whole(config, remotes_file, bad):
-    assert "hai_load" not in await listed(config, remotes_file, {"hai_load": bad})
+    assert "pronis_load" not in await listed(config, remotes_file, {"pronis_load": bad})
 
 
 @pytest.mark.parametrize("until", [PAST, "tomorrow", 5, "2999-01-01T00:00:00"])
 async def test_a_bad_or_past_end_is_dropped_alone(config, remotes_file, until):
     entry = await listed(config, remotes_file,
                          {"hai_load": {"loaded": False, "waiting": 0, "busy_until": until}})
-    assert entry["hai_load"] == {"loaded": False, "waiting": 0}
+    assert entry["pronis_load"] == {"loaded": False, "waiting": 0}
 
 
 def test_valid_load_ignores_what_it_does_not_know():

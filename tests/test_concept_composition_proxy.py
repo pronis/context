@@ -15,7 +15,7 @@ from context.app import create_app
 from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"
-HEADERS = {"x-hai-token": TOKEN, "x-hai-session": "s1"}
+HEADERS = {"x-hai-token": TOKEN, "x-pronis-session": "s1"}
 CATALOG = {"commit-hygiene": "Commit locally, never push without asking."}
 
 

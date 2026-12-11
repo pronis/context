@@ -54,13 +54,21 @@ class FakeSurface:
         asyncio.set_event_loop(self._loop)
 
         async def start():
-            return await serve(self._handler, "127.0.0.1", 0)
+            return await serve(self._handler, "127.0.0.1", 0, close_timeout=0.2)
 
         server = self._loop.run_until_complete(start())
         port = server.sockets[0].getsockname()[1]
         self.url = f"ws://127.0.0.1:{port}/"
         self._ready.set()
         self._loop.run_forever()
+        # Ended here: a handler left pending is collected in whichever later test is running, and
+        # its clean-up cancels that test. Cancelled, not awaited: the phone's side may be gone.
+        server.close()
+        left = asyncio.all_tasks(self._loop)
+        for task in left:
+            task.cancel()
+        self._loop.run_until_complete(asyncio.gather(*left, return_exceptions=True))
+        self._loop.close()
 
     def start(self) -> FakeSurface:
         self._thread.start()
@@ -80,6 +88,8 @@ def surface():
     fake = FakeSurface().start()
     yield fake
     fake._loop.call_soon_threadsafe(fake._loop.stop)
+    fake._thread.join(5)
+    assert not fake._thread.is_alive()
 
 
 def build(config, surface_url: str, tokens: dict[str, str]) -> TestClient:

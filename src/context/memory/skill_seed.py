@@ -7,7 +7,7 @@ SKILL.md` and each installed plugin's own `skills/*/SKILL.md` — so recall can
 know about them from day one instead of only after they come up in a session.
 
 The seed also reads hai-research R8's agent skill library (`~/.agents/skills`,
-or the directory `HAI_AGENT_SKILLS` names), so recall knows those skills exist
+or the directory `PRONIS_AGENT_SKILLS` names), so recall knows those skills exist
 too and the learning chain does not draft one again. R8 lets an agent *run* a
 skill; this lets memoryfield *recall* that one exists and when it applies, and
 no page here ever runs as a skill.
@@ -39,10 +39,10 @@ BODY_EXCERPT_LIMIT = 3000
 #: The Claude configuration directory skills and plugins are read from: one setting, shared
 #: with the coding lane (`background/coder.py`), so a separate Claude Code profile
 #: (CLAUDE_CONFIG_DIR, e.g. ~/.claude-hai) seeds the same pages the lane searches.
-CLAUDE_CONFIG_DIR_ENV = "HAI_CLAUDE_CONFIG_DIR"
+CLAUDE_CONFIG_DIR_ENV = "PRONIS_CLAUDE_CONFIG_DIR"
 
 #: The agents' skill library (the coding lane's `AGENT_SKILLS`); read when called.
-AGENT_SKILLS_ENV = "HAI_AGENT_SKILLS"
+AGENT_SKILLS_ENV = "PRONIS_AGENT_SKILLS"
 
 
 def default_agent_skills_dir() -> Path:

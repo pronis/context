@@ -46,7 +46,7 @@ GENERATED_BY = "code_library_seed"
 DEFAULT_GITHUB_DIR = Path.home() / "Documents" / "GitHub"
 DEFAULT_TOOL_DIRS = (Path.home() / ".local" / "bin", Path.home() / ".bun" / "bin")
 DEFAULT_CLAUDE_SCRIPTS_DIR = Path.home() / ".claude" / "scripts"
-DEFAULT_SHELF_DIR = DEFAULT_GITHUB_DIR / "hai-os" / "hai-research" / "seed" / "shelf"
+DEFAULT_SHELF_DIR = DEFAULT_GITHUB_DIR / "hai-os" / "research" / "seed" / "shelf"
 
 #: RULES.md / CLAUDE.md's own curation: repos on this box the owner cloned and
 #: is never credited for, never his own work. Everything else under
@@ -169,7 +169,7 @@ def discover_local_repos(github_dir: Path = DEFAULT_GITHUB_DIR) -> list[CodeCapa
     """Every git repo under `github_dir`, and every repo directly inside one of those.
 
     One level down, because a composition root keeps its sidecars as nested
-    checkouts (hai-os holds hai-context, hai-voice, EvolveJarvis and the rest,
+    checkouts (hai-os holds hai-context, hai-voice, engine and the rest,
     since 2026-09-08), and each is a capability of its own.
     """
     capabilities = []

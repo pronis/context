@@ -268,10 +268,10 @@ HANDLERS: dict[str, Callable[[MemoryField, dict[str, Any]], str]] = {
 
 
 def offered() -> list[str]:
-    """The tools this server lists and runs: `HAI_MEMORY_TOOLS` (comma-separated)
+    """The tools this server lists and runs: `PRONIS_MEMORY_TOOLS` (comma-separated)
     narrows them for one launcher, so a small model can search and read pages
     without writing any; unset, every tool."""
-    named = pronis.env("HAI_MEMORY_TOOLS")
+    named = pronis.env("PRONIS_MEMORY_TOOLS")
     if named is None:
         return list(HANDLERS)
     wanted = {name.strip() for name in named.split(",")}
@@ -404,7 +404,7 @@ def run_delete(field: MemoryField, page_id: str) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="hai-memory", description="Serve or seed the memoryfield HAI_MEMORYFIELD_ROOT names"
+        prog="hai-memory", description="Serve or seed the memoryfield PRONIS_MEMORYFIELD_ROOT names"
     )
     parser.add_argument("command", choices=("serve", "seed", "search", "write", "delete"))
     parser.add_argument("query", nargs="?", default="",
@@ -433,7 +433,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         field = field_from_env(heal=False)
     if field is None:
-        print("HAI_MEMORYFIELD_ROOT is unset: it names the only field this may open",
+        print("PRONIS_MEMORYFIELD_ROOT is unset: it names the only field this may open",
               file=sys.stderr)
         return 2
     try:

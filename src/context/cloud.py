@@ -10,7 +10,7 @@ its place only when multi-provider cooldown is a real problem, and one provider 
 The API key is read at proxy start from systemd-creds or the environment and lives only in
 this process's memory — never a flag, never a file in any repo, never forwarded to a caller.
 
-Privacy mode (`HAI_CONTEXT_LOCAL_ONLY=1`) is enforced in `CloudUpstream.__init__`: with it on
+Privacy mode (`PRONIS_CONTEXT_LOCAL_ONLY=1`) is enforced in `CloudUpstream.__init__`: with it on
 and this service unexempted, the object cannot be built, so a private box fails at boot with
 the upstream and the config line named, rather than at the first escalation.
 """
@@ -38,7 +38,7 @@ DEFAULT_PER_TASK_USD = 1.0
 # The real ceiling for now; day/task are throttles under it.
 DEFAULT_PER_MONTH_USD = 50.0
 #: Seconds a cloud read may sit silent before the call fails (a stream's gap between chunks,
-#: not its whole length); `HAI_CLOUD_TIMEOUT_S` overrides. The shared client has none.
+#: not its whole length); `PRONIS_CLOUD_TIMEOUT_S` overrides. The shared client has none.
 DEFAULT_TIMEOUT_S = 120.0
 #: Where the owner's own caps are published, as `{"per_task_usd": …,
 #: "per_day_usd": …, "per_month_usd": …}`. He sets them on the trust dial (one
@@ -49,7 +49,7 @@ DEFAULT_TIMEOUT_S = 120.0
 #: while the box is running, which is the state this file was added to end
 #: (2026-09-17).
 CAPS_FILE = Path(
-    pronis.env("HAI_CLOUD_CAPS_FILE") or Path.home() / ".config/hai/cloud-caps.json"
+    pronis.env("PRONIS_CLOUD_CAPS_FILE") or Path.home() / ".config/pronis/cloud-caps.json"
 )
 CAP_FIELDS = ("per_task_usd", "per_day_usd", "per_month_usd")
 
@@ -76,7 +76,7 @@ class CloudRoute:
 
 
 # The table. Fed by the Router's skill→model binding where one exists; until then these are
-# the pinned defaults, each overridable by `HAI_CLOUD_MODEL_<PURPOSE>` (dashes as underscores).
+# the pinned defaults, each overridable by `PRONIS_CLOUD_MODEL_<PURPOSE>` (dashes as underscores).
 # Interim picks favoring cost over the prior top-tier pins (the owner 2026-09-05): these
 # OpenRouter slugs and prices are unverified against the live API (no network reaches
 # OpenRouter from this sandboxed process) and are corrected at the first real call — via the
@@ -120,14 +120,14 @@ DEFAULT_ROUTES = (
 #: The models an agent may drive through the pass-through lane: its own body, with its
 #: tools and its stream, forwarded to one of these and to nothing else. Measured on
 #: `machine/evals/orchestra.py`'s ledger fixture (hai-os D.39), and overridable with
-#: `HAI_CLOUD_PASSTHROUGH=slug,slug`. An empty list closes the lane.
+#: `PRONIS_CLOUD_PASSTHROUGH=slug,slug`. An empty list closes the lane.
 PASSTHROUGH_MODELS = (
     "deepseek/deepseek-v4.1-flash",
     "qwen/qwen3.8-27b",
     "z-ai/glm-5.3-flash",
     "deepseek/deepseek-v4-pro-0813",
 )
-PASSTHROUGH_ENV = "HAI_CLOUD_PASSTHROUGH"
+PASSTHROUGH_ENV = "PRONIS_CLOUD_PASSTHROUGH"
 PASSTHROUGH_PURPOSE = "code"
 #: What one pass-through call reserves against the caps before it leaves. These slugs'
 #: per-token prices are unverified here and an agent's answer length is unknown in
@@ -155,7 +155,7 @@ def read_api_key(env: dict[str, str] | None = None) -> str:
     env = os.environ if env is None else env
     directory = env.get("CREDENTIALS_DIRECTORY")
     if directory:
-        path = Path(directory) / pronis.env_in(env, "HAI_CLOUD_CREDENTIAL", DEFAULT_CREDENTIAL)
+        path = Path(directory) / pronis.env_in(env, "PRONIS_CLOUD_CREDENTIAL", DEFAULT_CREDENTIAL)
         try:
             return path.read_text(encoding="utf-8").strip()
         except OSError:
@@ -209,25 +209,27 @@ class CloudConfig:
         routes = tuple(
             replace(route, model=model)
             if (model := pronis.env_in(
-                env, f"HAI_CLOUD_MODEL_{route.purpose.upper().replace('-', '_')}"
+                env, f"PRONIS_CLOUD_MODEL_{route.purpose.upper().replace('-', '_')}"
             )) is not None
             else route
             for route in DEFAULT_ROUTES
         )
         return cls(
             api_key=read_api_key(env),
-            base_url=pronis.env_in(env, "HAI_CLOUD_BASE_URL", DEFAULT_BASE_URL).rstrip("/"),
+            base_url=pronis.env_in(env, "PRONIS_CLOUD_BASE_URL", DEFAULT_BASE_URL).rstrip("/"),
             routes=routes,
-            allow_auto=pronis.env_in(env, "HAI_CLOUD_ALLOW_AUTO", "") == "1",
+            allow_auto=pronis.env_in(env, "PRONIS_CLOUD_ALLOW_AUTO", "") == "1",
             passthrough=(
                 tuple(m.strip() for m in passthrough.split(",") if m.strip())
                 if (passthrough := pronis.env_in(env, PASSTHROUGH_ENV)) is not None
                 else PASSTHROUGH_MODELS
             ),
-            per_day_usd=float(pronis.env_in(env, "HAI_CLOUD_DAY_USD", DEFAULT_PER_DAY_USD)),
-            per_task_usd=float(pronis.env_in(env, "HAI_CLOUD_TASK_USD", DEFAULT_PER_TASK_USD)),
-            per_month_usd=float(pronis.env_in(env, "HAI_CLOUD_MONTH_USD", DEFAULT_PER_MONTH_USD)),
-            timeout_s=float(pronis.env_in(env, "HAI_CLOUD_TIMEOUT_S", DEFAULT_TIMEOUT_S)),
+            per_day_usd=float(pronis.env_in(env, "PRONIS_CLOUD_DAY_USD", DEFAULT_PER_DAY_USD)),
+            per_task_usd=float(pronis.env_in(env, "PRONIS_CLOUD_TASK_USD", DEFAULT_PER_TASK_USD)),
+            per_month_usd=float(
+                pronis.env_in(env, "PRONIS_CLOUD_MONTH_USD", DEFAULT_PER_MONTH_USD)
+            ),
+            timeout_s=float(pronis.env_in(env, "PRONIS_CLOUD_TIMEOUT_S", DEFAULT_TIMEOUT_S)),
             privacy=Privacy.from_env(env),
         )
 

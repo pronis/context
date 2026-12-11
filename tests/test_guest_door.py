@@ -331,10 +331,10 @@ async def test_the_window_is_listed_awake_and_still_known_asleep(config, sharing
 
     assert awake.json()["data"] == [
         {"id": "model-a", "object": "model", "context_length": 65536,
-         "hai_load": {"loaded": True, "waiting": 0}}]
+         "pronis_load": {"loaded": True, "waiting": 0}}]
     assert asleep.json()["data"] == [
         {"id": "model-a", "object": "model", "context_length": 65536,
-         "hai_load": {"loaded": False, "waiting": 0}}]  # asleep: listed, not loaded
+         "pronis_load": {"loaded": False, "waiting": 0}}]  # asleep: listed, not loaded
     assert asked == []
 
 
