@@ -476,7 +476,7 @@ def _returned_response_headers(response: httpx.Response) -> dict[str, str]:
 # against the upstream (window.py now does, where /props exists) — so this never refuses or
 # edits the forwarded body over budget. It only tells whoever reads response headers that the
 # local tracking already disagreed with what shipped.
-BUDGET_HEADER = "X-Pronis-Context-Over-Budget"
+BUDGET_HEADER = "x-pronis-context-over-budget"
 
 
 def _with_budget_header(
