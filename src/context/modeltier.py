@@ -145,28 +145,50 @@ def capabilities_path() -> Path:
                 or Path.home() / ".config/hai/capabilities.json")
 
 
+def _section(name: str) -> dict:
+    """One object of the owner's `capabilities.json`, read per request; {} when the file or
+    the object is absent (the normal state), or unreadable, which is logged."""
+    path = capabilities_path()
+    try:
+        raw = json.loads(path.read_text())
+        section = raw.get(name, {})
+        if not isinstance(section, dict):
+            raise TypeError(f"{name} is not an object")
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, AttributeError, TypeError) as exc:
+        logger.warning("capabilities %s unreadable (%s); the table's defaults stand", path, exc)
+        return {}
+    return section
+
+
+def ranking() -> tuple[dict[str, list[str]], str | None]:
+    """The owner's "best" settings: `{"prefer": {"<kind>/<weight>": ["<model>", ...]},
+    "routing": {"cloud": "never" | "fallback" | "ranked"}}`. A cell whose value is not a list
+    of names is dropped and logged; the policy is None when unset (route.py's default)."""
+    prefer = {}
+    for cell, names in _section("prefer").items():
+        if isinstance(names, list) and all(isinstance(n, str) for n in names):
+            prefer[cell] = names
+        else:
+            logger.warning("capabilities %s: prefer %r needs a list of model names",
+                           capabilities_path(), cell)
+    policy = _section("routing").get("cloud")
+    return prefer, policy if isinstance(policy, str) else None
+
+
 def _overrides() -> dict[str, frozenset[str]]:
     """The owner's `{"models": {"<id>": ["human", ...]}}`, read per request. No file is the
     normal state. A corrupt file, or one entry with a bad value, is logged and ignored, so
     the table's default stands for it and never "cleared for everything"."""
-    path = capabilities_path()
-    try:
-        raw = json.loads(path.read_text())
-        models = raw["models"]
-        if not isinstance(models, dict):
-            raise TypeError("models is not an object")
-    except FileNotFoundError:
-        return {}
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        logger.warning("capabilities %s unreadable (%s); the table's defaults stand", path, exc)
-        return {}
+    models = _section("models")
     kept: dict[str, frozenset[str]] = {}
     for model, kinds in models.items():
         if isinstance(kinds, list) and all(k in KINDS for k in kinds):
             kept[_name(model)] = frozenset(kinds)
         else:
             logger.warning("capabilities %s: %r needs a list of %s; its default stands",
-                           path, model, ", ".join(KINDS))
+                           capabilities_path(), model, ", ".join(KINDS))
     return kept
 
 
@@ -211,5 +233,6 @@ def cleared(model: str | None, kind: str) -> bool:
 
 
 __all__ = ["CARD_ALIASES", "DEFAULT", "FULL", "ModelSpec", "SIZE", "TABLE", "TERSE", "YOURS",
-           "capabilities_path", "KIND_MIN_PARAMS_B", "clearance", "cleared", "params_b", "spec_for",
+           "capabilities_path", "KIND_MIN_PARAMS_B", "clearance", "cleared", "params_b", "ranking",
+           "spec_for",
            "tier_for"]

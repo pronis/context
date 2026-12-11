@@ -1,0 +1,123 @@
+""""Best" (pronis D.198): the sort checked by code, the pick among cleared reachable models,
+the owner's ranking, and the cloud only under his policy and never for a turn kept local."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+
+import httpx
+import pytest
+
+from context.app import create_app
+from context.route import FALLBACK, Candidate, choose, sorted_as
+from tests.conftest import TOKEN
+
+TIINY_35B = Candidate("box/tiiny/Qwen/Qwen3.6-35B-A3B", loaded=True, where="tiiny")
+TIINY_27B = Candidate("box/tiiny/qwen3-27b", loaded=False, where="tiiny")
+LUCY = Candidate("box/tiiny/lucy-128k", loaded=True, where="tiiny")
+CARD = Candidate("own-local", loaded=True, where="this computer", size=4.0)
+FLEET = [TIINY_35B, TIINY_27B, LUCY, CARD]
+CLOUD = "deepseek/deepseek-v4.1-flash"
+
+
+@pytest.mark.parametrize("kind, weight", [("poetry", "light"), ("human", "huge"), (None, None),
+                                          ("Human", "light"), (["code"], "heavy")])
+def test_a_sort_outside_the_fixed_words_falls_back_to_the_safe_side(kind, weight):
+    assert sorted_as(kind, weight) == FALLBACK == ("human", "heavy")
+
+
+def test_light_takes_the_smallest_cleared_model_already_loaded():
+    picked = choose("human", "light", FLEET)
+    assert picked.model == "own-local" and "smallest cleared, loaded" in picked.reason
+
+
+def test_light_prefers_a_loaded_model_over_a_smaller_one_that_must_load():
+    idle_card = replace(CARD, loaded=False)
+    assert choose("human", "light", [TIINY_35B, idle_card]).model == TIINY_35B.model
+
+
+def test_heavy_takes_the_largest_cleared_model():
+    picked = choose("human", "heavy", FLEET)
+    assert picked.model == TIINY_35B.model and picked.reason.startswith("human · heavy: ")
+
+
+def test_only_cleared_models_are_picked():
+    # Lucy is research only and the 4B card is human and memory only (modeltier's table).
+    assert choose("research", "light", FLEET).model == LUCY.model
+    assert choose("code", "light", [LUCY, CARD], cloud_model=None).model is None
+
+
+def test_the_owners_ranking_wins_and_a_name_alone_finds_its_model():
+    picked = choose("human", "light", FLEET, prefer=["gone-model", "qwen3-27b"])
+    assert picked.model == TIINY_27B.model and "your ranking" in picked.reason
+
+
+def test_a_ranked_model_not_cleared_for_the_kind_is_passed_over():
+    assert choose("code", "heavy", FLEET, prefer=["lucy-128k"]).model == TIINY_35B.model
+
+
+def test_fallback_reaches_the_cloud_only_when_no_local_model_is_cleared():
+    assert not choose("human", "heavy", FLEET, cloud_model=CLOUD).cloud
+    picked = choose("code", "heavy", [LUCY, CARD], cloud_model=CLOUD)
+    assert (picked.model, picked.cloud) == (CLOUD, True)
+
+
+def test_a_turn_kept_local_never_reaches_the_cloud():
+    for why in ("privacy mode", "this talk read your notes"):
+        picked = choose("code", "heavy", [LUCY, CARD], local_only=why, cloud_model=CLOUD,
+                        policy="ranked", prefer=["cloud/x/y"])
+        assert picked.model is None and not picked.cloud and why in picked.reason
+
+
+def test_never_keeps_the_cloud_out_and_ranked_takes_a_cloud_entry_in_its_turn():
+    assert choose("code", "heavy", [CARD], policy="never", cloud_model=CLOUD).model is None
+    ranked = choose("human", "light", FLEET, policy="ranked", prefer=["cloud/x/y", "own-local"])
+    assert (ranked.model, ranked.cloud) == ("x/y", True)
+    fallback = choose("human", "light", FLEET, policy="fallback", prefer=["cloud/x/y"])
+    assert fallback.model == "own-local"
+
+
+def test_an_unknown_policy_is_the_default():
+    assert choose("code", "heavy", [CARD], policy="yolo", cloud_model=CLOUD).cloud
+
+
+# ---- the endpoint, in process: no box, this card only --------------------------------------
+
+
+@pytest.fixture
+async def route(config, upstream):
+    app = create_app(config, httpx.AsyncClient(transport=upstream))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://ctx") as client:
+        async def ask(body, token=TOKEN):
+            return await client.post("/v1/route", json=body,
+                                     headers={"authorization": f"Bearer {token}"})
+        yield ask
+
+
+async def test_the_endpoint_needs_a_token(route):
+    assert (await route({"kind": "human", "weight": "light"}, token="wrong")).status_code == 401
+
+
+async def test_the_endpoint_names_the_card_for_a_kind_it_is_cleared_for(route):
+    answer = (await route({"kind": "human", "weight": "light"})).json()
+    assert answer["model"] == "own-local" and answer["kind"] == "human" and not answer["cloud"]
+    assert answer["reason"].startswith("human · light: own-local on this computer")
+
+
+async def test_the_endpoint_falls_back_on_a_garbage_sort_and_reads_the_owners_ranking(
+        route, capabilities_file):  # fmt: skip
+    capabilities_file.write_text(json.dumps({"prefer": {"human/heavy": ["own-local"]}}))
+    answer = (await route({"kind": "vibes", "weight": 3})).json()
+    assert (answer["kind"], answer["weight"]) == ("human", "heavy")
+    assert "your ranking" in answer["reason"]
+
+
+async def test_the_endpoint_keeps_a_turn_the_caller_marks_local(route):
+    answer = (await route({"kind": "code", "weight": "heavy", "local_only": "notes read"})).json()
+    assert answer["model"] is None and "kept local (notes read)" in answer["reason"]
+
+
+async def test_the_endpoint_refuses_a_body_that_is_not_an_object(route):
+    assert (await route([1, 2])).status_code == 400

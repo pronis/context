@@ -86,9 +86,10 @@ from context.ledger import (
     Ledger,
     local_today,
 )
-from context.modeltier import CARD_ALIASES, cleared
+from context.modeltier import CARD_ALIASES, cleared, params_b, ranking
 from context.own import FALL_THROUGH, OwnLane, Tailnet, any_local, card_name
 from context.policy import HISTORY, RETRIEVED
+from context.route import Candidate, choose, sorted_as
 from context.refine import CloudRefiner, Refiner
 from context.remotes import (
     ANY_LENT,
@@ -2121,6 +2122,45 @@ def create_app(
             return _error(400, "expected a JSON body naming the model to load", "invalid_request")
         return await own_lane.load(request.path_params["name"], model)
 
+    async def route(request: Request) -> Response:
+        """`{"kind", "weight", "local_only"?}` -> the model "best" sends this turn to, with the
+        reason line (pronis D.198). Read only: nothing is loaded, restored or woken."""
+        if principal(request.headers, config.tokens) is None:
+            return _error(401, "local token missing or wrong", "invalid_api_key")
+        try:
+            asked = await request.json()
+        except ValueError:
+            asked = None
+        if not isinstance(asked, dict):
+            return _error(400, "expected a JSON object with kind and weight", "invalid_request")
+        local_only = asked.get("local_only")
+        if config.privacy.local_only:
+            local_only = "privacy mode"
+        elif not (isinstance(local_only, str) and local_only.strip()):
+            local_only = None
+        candidates = []
+        for row in await box_lane.models():
+            info = row.get("hai_box") or {}
+            if info.get("available") and info.get("chat", True):
+                candidates.append(Candidate(row["id"], bool(info.get("loaded")), info["box"]))
+        for row in await own_lane.models():
+            info = row.get("hai_shared") or {}
+            # A box another of the owner's computers holds; its card names no model to judge.
+            if info.get("available") and "/box/" in row["id"]:
+                candidates.append(Candidate(row["id"], bool(info.get("loaded")), info["remote"]))
+        stem = await card_name(client, config)
+        candidates.append(Candidate(CARD_ALIASES[0], bool(stem), "this computer",
+                                    size=params_b(stem or "nemotron-3-nano-4b")))
+        prefer, policy = ranking()
+        kind, weight = sorted_as(asked.get("kind"), asked.get("weight"))
+        cell = f"{kind}/{weight}"
+        picked = choose(kind, weight, candidates, prefer=prefer.get(cell),
+                        policy=policy or "fallback", local_only=local_only,
+                        cloud_model=cloud_config.passthrough[0]
+                        if cloud is not None and cloud_config.passthrough else None)  # fmt: skip
+        return JSONResponse({"model": picked.model, "kind": picked.kind, "weight": picked.weight,
+                             "reason": picked.reason, "cloud": picked.cloud})
+
     @asynccontextmanager
     async def lifespan(_: Starlette) -> AsyncIterator[None]:
         try:
@@ -2143,6 +2183,7 @@ def create_app(
             Route("/v1/context/sessions/{session}", session_view),
             Route("/v1/context/juice/{digest}", juice_retrieve),
             Route("/v1/cloud/ledger", cloud_ledger),
+            Route("/v1/route", route, methods=["POST"]),
             Route("/v1/cloud/egress", egress_stream),
             Route("/v1/chat/reasoning", reasoning_stream),
             Route("/v1/chat/stop", chat_stop, methods=["POST"]),
