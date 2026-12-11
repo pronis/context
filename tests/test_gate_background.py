@@ -277,11 +277,11 @@ async def test_an_owner_request_behind_a_lease_still_holds_background_back(shari
 
 
 def test_a_coding_request_is_background_even_unmarked():
-    """A coding-lane run on code older than its priority mark still says `x-hai-kind: code`,
+    """A coding-lane run on code older than its priority mark still says `x-pronis-kind: code`,
     which only the lane and scheduled jobs send: it waits behind the owner all the same."""
     from context.gate import is_background
 
-    assert is_background({"x-hai-kind": "code"})
+    assert is_background({"x-pronis-kind": "code"})
     assert is_background({"x-pronis-kind": "Code "})
-    assert not is_background({"x-hai-kind": "research"})  # the owner's own research asks
+    assert not is_background({"x-pronis-kind": "research"})  # the owner's own research asks
     assert not is_background({})

@@ -15,7 +15,7 @@ from context.tokenjuice import MARKER_RE, JuiceStash
 from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"
-AUTH = {"x-hai-token": TOKEN}
+AUTH = {"x-pronis-token": TOKEN}
 CONTEXT_ERROR_BODY = json.dumps(
     {"error": {"message": "the request exceeds the available context size, try increasing it"}}
 ).encode()
@@ -42,7 +42,7 @@ def chat_body(tool_output: str) -> dict:
         "stream": False,
         "tools": TOOLS,
         "messages": [
-            {"role": "system", "content": "you are hai"},
+            {"role": "system", "content": "you are an assistant"},
             {"role": "tool", "content": tool_output},
             {"role": "user", "content": "please search the vault for x"},
         ],

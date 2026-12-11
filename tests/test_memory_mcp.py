@@ -1,4 +1,4 @@
-"""hai-memory: memoryfield served over MCP stdio, and the write boundary it keeps.
+"""pronis-memory: memoryfield served over MCP stdio, and the write boundary it keeps.
 
 Driven in-process over lists and StringIO, plus one subprocess check that the
 real entrypoint keeps stdout to protocol lines. Embeddings come from
@@ -82,7 +82,7 @@ def test_handshake_lists_three_tools_and_leaves_the_notification_unanswered(fiel
     assert names == {"memory_search", "memory_read", "memory_write"}
 
 
-def test_hai_memory_tools_narrows_what_is_listed_and_what_may_be_called(field, monkeypatch):
+def test_memory_tools_narrows_what_is_listed_and_what_may_be_called(field, monkeypatch):
     monkeypatch.setenv("PRONIS_MEMORY_TOOLS", "memory_search, memory_read")
 
     listed, refused = _session(field, TOOLS_LIST, _call(3, "memory_write", content="x"))
@@ -184,7 +184,7 @@ def test_the_entrypoint_writes_nothing_but_protocol_lines_to_stdout(tmp_path):
 
 def test_no_command_opens_a_field_the_environment_did_not_name(monkeypatch, capsys):
     monkeypatch.delenv("PRONIS_MEMORYFIELD_ROOT", raising=False)
-    monkeypatch.delenv("HAI_MEMORYFIELD_ROOT", raising=False)
+    monkeypatch.delenv("PRONIS_MEMORYFIELD_ROOT", raising=False)
 
     assert mcp_server.main(["seed"]) == 2
     assert "PRONIS_MEMORYFIELD_ROOT" in capsys.readouterr().err
@@ -330,7 +330,7 @@ def test_a_search_for_one_kind_previews_only_the_sections_for_it(field):
 
 
 def test_a_write_whose_commit_failed_says_written_not_published(tmp_path):
-    repo = tmp_path / "hai-memoryfield"
+    repo = tmp_path / "memoryfield"
     repo.mkdir()
     for args in (("init", "-q", "-b", "main"), ("config", "user.name", "t"),
                  ("config", "user.email", "t")):

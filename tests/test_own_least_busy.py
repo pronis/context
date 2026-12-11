@@ -36,7 +36,7 @@ def two_nodes(tailnet_status) -> None:
 
 
 class Doors(httpx.AsyncBaseTransport):
-    """One door per node: its model row and the load it reports (None: no `hai_load`, a number:
+    """One door per node: its model row and the load it reports (None: no `pronis_load`, a number:
     running+queued, an exception: the read fails). `listed` stays what the 30 s listing saw."""
 
     def __init__(self, loads: dict[str, object]) -> None:
@@ -50,9 +50,9 @@ class Doors(httpx.AsyncBaseTransport):
         if isinstance(load, Exception):
             raise load
         row = {"id": MODEL, "object": "model",
-               "hai_box": {"box": "tiiny", "available": True, "loaded": True}}  # fmt: skip
+               "pronis_box": {"box": "tiiny", "available": True, "loaded": True}}  # fmt: skip
         if load is not None:
-            row["hai_load"] = {"running": min(load, 1), "queued": max(load - 1, 0)}
+            row["pronis_load"] = {"running": min(load, 1), "queued": max(load - 1, 0)}
         return httpx.Response(200, json={"data": [row]})
 
 
@@ -100,7 +100,7 @@ async def test_a_slow_load_read_times_out_into_the_order():
     assert await own.running() == ("aaa", MODEL)
 
 
-async def test_a_door_without_hai_load_keeps_the_order():
+async def test_a_door_without_pronis_load_keeps_the_order():
     own, _ = lane({"aaa": None, "bbb": 0})
     assert await own.running() == ("aaa", MODEL)
 

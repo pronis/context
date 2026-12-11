@@ -124,7 +124,7 @@ async def test_tool_output_in_the_body_raises_the_risk_and_shows_in_the_data_kin
     payload = {
         "model": "qwen3",
         "messages": [
-            {"role": "system", "content": "you are hai"},
+            {"role": "system", "content": "you are an assistant"},
             {"role": "tool", "content": "42 rows from the vault index"},
             {"role": "user", "content": "summarise that"},
         ],

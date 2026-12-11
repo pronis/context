@@ -3,7 +3,7 @@
 Mirrors test_memory_integration.py, against `llamacpp_embedder()` instead of
 `ollama_embedder()`: a second llama-server instance, `--embeddings` only,
 serving the embedding GGUF (`pronis-llama-embed.service`, :18706 by default —
-`machine/boot/units/hai-llama-embed.service`, installed by
+`machine/boot/units/pronis-llama-embed.service`, installed by
 `machine/install/model-backend.sh`). Nothing in this repo starts that service
 for a task (RULES.md — installers never enable/start anything themselves), so
 this is skipped, not failed, on a box where it is not already running; it

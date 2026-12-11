@@ -283,7 +283,7 @@ async def test_a_model_under_the_size_floor_may_not_code_until_the_owner_says_so
         capabilities_file.write_text(json.dumps({"models": {"Ornith-1.0-35B": ["code"]}}))
         cleared = await within(c.post(CHAT, json=chat(model=unknown, stream=False), headers=CODE))
         monkeypatch.delenv("PRONIS_CODE_MIN_PARAMS_B")
-        monkeypatch.delenv("HAI_CODE_MIN_PARAMS_B", raising=False)
+        monkeypatch.delenv("PRONIS_CODE_MIN_PARAMS_B", raising=False)
         capabilities_file.unlink()
         by_size = await within(c.post(CHAT, json=chat(model=unknown, stream=False), headers=CODE))
     assert refused.status_code == 422 and refused.json()["error"]["code"] == "model_not_cleared"

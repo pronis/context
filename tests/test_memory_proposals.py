@@ -1,4 +1,4 @@
-"""memory_write goes through the owner's evening review (D.83); `hai-memory write -` does not."""
+"""memory_write goes through the owner's evening review (D.83); `pronis-memory write -` does not."""
 
 from __future__ import annotations
 
@@ -116,9 +116,9 @@ def test_the_cli_delete_removes_a_page_and_rejects_an_unknown_one(field, monkeyp
     assert json.loads(capsys.readouterr().out) == {"deleted": page.page_id}
 
 
-@pytest.mark.skipif(not PROPOSALS_PY.exists(), reason="no hai-os checkout above hai-context")
-def test_a_record_written_here_loads_in_hai_os(proposals_elsewhere):
-    spec = importlib.util.spec_from_file_location("hai_os_proposals", PROPOSALS_PY)
+@pytest.mark.skipif(not PROPOSALS_PY.exists(), reason="no composition checkout above context")
+def test_a_record_written_here_loads_in_the_composition(proposals_elsewhere):
+    spec = importlib.util.spec_from_file_location("composition_proposals", PROPOSALS_PY)
     contract = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(contract)
 

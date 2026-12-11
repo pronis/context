@@ -169,7 +169,7 @@ def test_register_adds_only_the_memoryfield_key(memory_registry, field):
 
 def test_register_from_env_is_a_no_op_without_a_root(memory_registry, monkeypatch):
     monkeypatch.delenv("PRONIS_MEMORYFIELD_ROOT", raising=False)
-    monkeypatch.delenv("HAI_MEMORYFIELD_ROOT", raising=False)
+    monkeypatch.delenv("PRONIS_MEMORYFIELD_ROOT", raising=False)
 
     assert memoryfield.register_from_env() is None
     assert memory_registry.keys() == ()

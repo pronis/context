@@ -14,7 +14,7 @@ from context.slots import SlotClient, slot_filename, slot_id_for
 from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"
-AUTH = {"x-hai-token": TOKEN, "x-pronis-session": "chat-1"}
+AUTH = {"x-pronis-token": TOKEN, "x-pronis-session": "chat-1"}
 
 
 def payload(content: str) -> dict:
@@ -110,7 +110,7 @@ async def test_restoring_a_compaction_restores_its_slot(narrow_app, upstream):
 
         await talk.post(
             f"/v1/context/compactions/{marker['compaction']}/restore",
-            headers={"x-hai-token": TOKEN},
+            headers={"x-pronis-token": TOKEN},
         )
 
     restores = [r for r in upstream.slot_requests if r.url.params["action"] == "restore"]

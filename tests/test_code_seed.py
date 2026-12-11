@@ -40,10 +40,10 @@ def github_dir(tmp_path):
     root.mkdir()
     _make_repo(
         root,
-        "hai-context",
+        "context",
         readme=textwrap.dedent(
             """\
-            # hai-context
+            # context
 
             An OpenAI-compatible recording proxy in front of the model server.
 
@@ -121,21 +121,21 @@ def test_discovers_only_real_git_repos(github_dir):
     capabilities = code_seed.discover_local_repos(github_dir)
 
     names = {c.name for c in capabilities}
-    assert names == {"hai-context", "llmfit", "no-readme"}
+    assert names == {"context", "llmfit", "no-readme"}
 
 
 def test_a_repo_directly_inside_a_repo_is_its_own_capability(tmp_path):
     root = tmp_path / "GitHub"
-    composition = _make_repo(root, "hai-os")
-    _make_repo(composition, "hai-voice", readme="# hai-voice\n\nThe box's own voice.\n")
+    composition = _make_repo(root, "pronis")
+    _make_repo(composition, "voice", readme="# voice\n\nThe box's own voice.\n")
     (composition / "machine").mkdir()
     _make_repo(composition / "machine", "too-deep")
 
     by_name = {c.name: c for c in code_seed.discover_local_repos(root)}
 
-    assert set(by_name) == {"hai-os", "hai-voice"}
-    assert by_name["hai-voice"].pointer == str(composition / "hai-voice")
-    assert by_name["hai-voice"].usefulness == "The box's own voice."
+    assert set(by_name) == {"pronis", "voice"}
+    assert by_name["voice"].pointer == str(composition / "voice")
+    assert by_name["voice"].usefulness == "The box's own voice."
 
 
 def test_curated_clone_is_marked_cloned_not_authored(github_dir):
@@ -143,14 +143,14 @@ def test_curated_clone_is_marked_cloned_not_authored(github_dir):
 
     by_name = {c.name: c for c in capabilities}
     assert by_name["llmfit"].origin == "cloned"
-    assert by_name["hai-context"].origin == "authored-by-owner"
+    assert by_name["context"].origin == "authored-by-owner"
 
 
 def test_readme_paragraph_used_when_present_else_generic_fallback(github_dir):
     capabilities = code_seed.discover_local_repos(github_dir)
 
     by_name = {c.name: c for c in capabilities}
-    assert "OpenAI-compatible recording proxy" in by_name["hai-context"].usefulness
+    assert "OpenAI-compatible recording proxy" in by_name["context"].usefulness
     assert "no README present" in by_name["no-readme"].usefulness
 
 
@@ -158,7 +158,7 @@ def test_conductor_check_presence_becomes_the_self_check(github_dir):
     capabilities = code_seed.discover_local_repos(github_dir)
 
     by_name = {c.name: c for c in capabilities}
-    assert by_name["hai-context"].self_check == ".conductor-check present"
+    assert by_name["context"].self_check == ".conductor-check present"
     assert by_name["llmfit"].self_check == ""
 
 
@@ -289,9 +289,9 @@ def test_a_synthetic_external_candidate_ranks_below_a_used_local_capability(fiel
     used_page = code_seed._write_capability(
         field,
         code_seed.CodeCapability(
-            name="hai-context",
+            name="context",
             kind="local-repo",
-            pointer=str(github_dir / "hai-context"),
+            pointer=str(github_dir / "context"),
             usefulness="An OpenAI-compatible recording proxy in front of the model server, "
             "used daily as the context sidecar.",
             origin="authored-by-owner",
@@ -310,7 +310,7 @@ def test_a_synthetic_external_candidate_ranks_below_a_used_local_capability(fiel
     hits = code_seed.query(field, "OpenAI-compatible recording proxy in front of a model server")
 
     ranked_names = [hit["name"] for hit in hits]
-    used_rank = ranked_names.index("hai-context")
+    used_rank = ranked_names.index("context")
     candidate_rank = ranked_names.index("unrelated-recording-proxy-clone")
     assert used_rank < candidate_rank
     assert hits[used_rank]["priority"] == "high"
