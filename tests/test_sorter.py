@@ -64,3 +64,39 @@ def test_an_image_with_no_words_is_a_human_turn_never_empty():
 def test_any_text_sorts_into_the_fixed_words(text):
     kind, weight = sort(text)
     assert kind in KINDS and weight in WEIGHTS
+
+
+@pytest.mark.parametrize("text, kind", [
+    ("remind me about the meeting on 2026-12-11", "memory"),
+    ("Call me at 0470-12-34-56", "human"),
+    ("What is the weather like on 3/4?", "research"),
+    ("Is the 3/4 of the group coming?", "human"),
+])
+def test_dates_phone_numbers_and_fractions_are_not_sums(text, kind):
+    assert sort(text)[0] == kind
+
+
+@pytest.mark.parametrize("text", ["what is 17 * 23", "12 + 30", "3 / 4 of 120", "9 - 4", "17*23"])
+def test_a_sum_is_reasoning(text):
+    assert sort(text)[0] == "reasoning"
+
+
+@pytest.mark.parametrize("text", [
+    "Explain quantum physics to my kid",
+    "Can you help me draft a reply to my boss?",
+])
+def test_a_preposition_and_my_is_not_a_memory_cue(text):
+    assert sort(text)[0] == "human"
+
+
+def test_a_tie_goes_to_the_kind_that_needs_the_bigger_model():
+    # modeltier floors: code 24B, reasoning 14B, the rest 3B.
+    assert sort("I went to my friend's place. Prove that sqrt 2 is irrational")[0] == "reasoning"
+    assert sort("remind me to solve this equation")[0] == "reasoning"
+    assert sort("remember the git commit")[0] == "code"
+
+
+@pytest.mark.parametrize("apostrophe", ["'", "’"])
+def test_french_cues_accept_a_straight_or_a_curly_apostrophe(apostrophe):
+    assert sort(f"Qu{apostrophe}est-ce que j{apostrophe}avais noté hier ?")[0] == "memory"
+    assert sort(f"je t{apostrophe}avais dit quoi ?")[0] == "memory"

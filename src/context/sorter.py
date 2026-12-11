@@ -13,8 +13,9 @@ import re
 
 from context.route import WEIGHTS
 
-#: Kinds in the order a tie is broken: the narrower work first, a talk last.
-_ORDER = ("code", "memory", "reasoning", "research")
+#: Kinds in the order a tie is broken: the kind that needs the bigger model first (modeltier's
+#: floors: code 24B, reasoning 14B, the rest 3B), a talk last.
+_ORDER = ("code", "reasoning", "memory", "research")
 
 
 def _words(*alternatives: str) -> re.Pattern[str]:
@@ -33,15 +34,15 @@ _KIND_WORDS = {
     "memory": _words(
         r"remember", r"remind me", r"my notes", r"i noted", r"i wrote", r"did i", r"had i",
         r"last (?:week|month|time|year)", r"we (?:talked|discussed|said)", r"my journal",
-        r"my vault", r"rappelle", r"souviens", r"mes notes", r"j'ai noté", r"j'avais",
+        r"my vault", r"rappelle", r"souviens", r"mes notes", r"j['’]ai noté", r"j['’]avais",
         r"la semaine dernière", r"on a parlé", r"mon journal", r"onthoud", r"herinner",
         r"mijn notities", r"had ik", r"heb ik", r"vorige week", r"we bespraken",
         r"mijn dagboek",
         # The owner's own stores: a list, the calendar, his tasks, what he wrote or said.
-        r"(?:to|in|on|from) my", r"my (?:calendar|agenda|list|shopping list|tasks?|to-?dos?)",
-        r"save this", r"everything i(?:'ve)? (?:written|said)", r"every (?:note|conversation)",
-        r"conversations? we(?:'ve)? had", r"à mes", r"dans mes", r"mon (?:agenda|calendrier)",
-        r"mes (?:tâches|rendez-vous)", r"je t'avais dit", r"op mijn", r"in mijn",
+        r"my (?:calendar|agenda|list|shopping list|tasks?|to-?dos?)",
+        r"save this", r"everything i(?:['’]ve)? (?:written|said)", r"every (?:note|conversation)",
+        r"conversations? we(?:['’]ve)? had", r"mon (?:agenda|calendrier)",
+        r"mes (?:tâches|rendez-vous)", r"je t['’]avais dit",
         r"mijn (?:agenda|lijst|boodschappenlijst|taken)", r"gesprekken over mijn",
     ),
     "reasoning": _words(
@@ -64,7 +65,7 @@ _KIND_WORDS = {
 _KIND_SIGNS = {
     "code": re.compile(r"```|traceback \(most recent call last\)|\w\.(?:py|js|ts|tsx|rs|go|"
                        r"java|c|cpp|sh|sql|json|ya?ml|toml)\b"),
-    "reasoning": re.compile(r"\d\s*(?:[-+*/×÷^]|%)\s*\d|\d\s*%"),
+    "reasoning": re.compile(r"\d\s*(?:[+*×÷^]\s*\d|%)|\d\s+[-/]\s+\d"),
     "research": re.compile(r"https?://"),
 }
 #: A turn that asks for depth or for a piece of work made, whatever its length.

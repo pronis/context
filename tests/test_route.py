@@ -72,14 +72,11 @@ def test_a_turn_kept_local_never_reaches_the_cloud():
 
 def test_never_keeps_the_cloud_out_and_ranked_takes_a_cloud_entry_in_its_turn():
     assert choose("code", "heavy", [CARD], policy="never", cloud_model=CLOUD).model is None
-    ranked = choose("human", "light", FLEET, policy="ranked", prefer=["cloud/x/y", "own-local"])
+    ranked = choose("human", "light", FLEET, policy="ranked", prefer=["cloud/x/y", "own-local"],
+                    cloud_slugs=("x/y",))
     assert (ranked.model, ranked.cloud) == ("x/y", True)
     fallback = choose("human", "light", FLEET, policy="fallback", prefer=["cloud/x/y"])
     assert fallback.model == "own-local"
-
-
-def test_an_unknown_policy_is_the_default():
-    assert choose("code", "heavy", [CARD], policy="yolo", cloud_model=CLOUD).cloud
 
 
 def test_a_talk_keeps_its_last_model_while_the_kind_holds_and_the_weight_does_not_rise():
@@ -160,3 +157,31 @@ async def test_the_endpoint_keeps_the_last_model_the_caller_names(route):
 
 async def test_the_endpoint_refuses_a_body_that_is_not_an_object(route):
     assert (await route([1, 2])).status_code == 400
+
+
+def test_a_ranked_cloud_entry_needs_a_configured_pass_through_slug():
+    ranked = dict(policy="ranked", prefer=["cloud/x/y", "cloud/" + CLOUD])
+    # Not served by the pass-through lane (or no cloud lane at all): skipped, local answers.
+    for slugs in ((), ("other/model",)):
+        assert choose("human", "light", FLEET, cloud_slugs=slugs, **ranked).model == "own-local"
+    picked = choose("human", "light", FLEET, cloud_slugs=(CLOUD,), **ranked)
+    assert (picked.model, picked.cloud) == (CLOUD, True)
+
+
+def test_an_unknown_policy_keeps_the_cloud_out():
+    assert choose("code", "heavy", [CARD], policy="yolo", cloud_model=CLOUD).model is None
+    assert choose("code", "heavy", [CARD], policy="", cloud_model=CLOUD).cloud  # unset: default
+
+
+async def test_the_endpoint_reads_an_unknown_cloud_policy_as_never(route, capabilities_file):
+    capabilities_file.write_text(json.dumps({"routing": {"cloud": "yolo"}}))
+    answer = (await route({"kind": "code", "weight": "heavy"})).json()
+    assert answer["model"] is None and not answer["cloud"]
+
+
+async def test_the_endpoint_skips_a_ranked_cloud_slug_the_lane_does_not_serve(
+        route, capabilities_file):  # fmt: skip
+    capabilities_file.write_text(json.dumps({"routing": {"cloud": "ranked"},
+                                             "prefer": {"human/light": ["cloud/not/served"]}}))
+    answer = (await route({"kind": "human", "weight": "light"})).json()
+    assert answer["model"] == "own-local" and not answer["cloud"]

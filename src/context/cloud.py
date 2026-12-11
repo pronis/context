@@ -149,6 +149,9 @@ PRINCIPAL_PURPOSES: dict[str, tuple[str, ...]] = {
     # The benches' token: the routing battery measures cloud models as arms (pronis D.200).
     "evals": (PASSTHROUGH_PURPOSE,),
 }
+#: Principals that reach the pass-through lane only: `escalate` refuses them for any purpose,
+#: `code` included, which that lane's own purpose would otherwise let through.
+PASSTHROUGH_ONLY = frozenset({"evals"})
 
 
 def read_api_key(env: dict[str, str] | None = None) -> str:

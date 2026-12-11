@@ -63,14 +63,17 @@ def _size(c: Candidate) -> float:
 def choose(kind: object, weight: object, candidates: list[Candidate], *,
            prefer: list[str] | None = None, policy: str = DEFAULT_POLICY,
            local_only: str | None = None, cloud_model: str | None = None,
-           last: object = None) -> Choice:  # fmt: skip
+           cloud_slugs: tuple[str, ...] = (), last: object = None) -> Choice:  # fmt: skip
     """The model for one turn. `local_only` names why the cloud is out (privacy mode, notes
     read); `cloud_model` is the pass-through slug the fallback would use, None when the box
-    has no cloud lane. `last` is the talk's previous answer, `(model, kind, weight)`: a talk
-    stays on that model while the kind holds and the weight does not rise and the model is
+    has no cloud lane. `cloud_slugs` are the models the pass-through lane serves now, empty when
+    the cloud is not configured: a ranked `cloud/<slug>` outside them is skipped. `last` is the
+    talk's previous answer, `(model, kind, weight)`: a talk stays on that model while the kind holds and the weight does not rise and the model is
     still reachable and cleared, so it does not hop between models turn by turn."""
     kind, weight = sorted_as(kind, weight)
-    policy = policy if policy in POLICIES else DEFAULT_POLICY
+    # Unset is the default; a value no policy names is the safest one, never a way to the cloud.
+    policy = policy or DEFAULT_POLICY
+    policy = policy if policy in POLICIES else "never"
     cloud_ok = policy != "never" and local_only is None
     fits = [c for c in candidates if cleared(c.model, kind)]
     cell = f"{kind} · {weight}"
@@ -83,10 +86,10 @@ def choose(kind: object, weight: object, candidates: list[Candidate], *,
 
     for wanted in prefer or []:
         if wanted.startswith(CLOUD_PREFIX):
-            if cloud_ok and policy == "ranked":
-                return Choice(wanted[len(CLOUD_PREFIX):], kind, weight,
-                              f"{cell}: {wanted[len(CLOUD_PREFIX):]} in the cloud, your ranking",
-                              cloud=True)  # fmt: skip
+            slug = wanted[len(CLOUD_PREFIX):]
+            if cloud_ok and policy == "ranked" and slug in cloud_slugs:
+                return Choice(slug, kind, weight, f"{cell}: {slug} in the cloud, your ranking",
+                              cloud=True)
             continue
         if found := next((c for c in fits if _same(c.model, wanted)), None):
             name = found.model.rsplit("/", 1)[-1]

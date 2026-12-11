@@ -25,6 +25,7 @@ from context import pronis, thinking, toolcalls
 from context.auth import CREDENTIAL_HEADERS, GATEWAY, SURFACE, principal, redact
 from context.boxes import ANY_LOCAL, BoxLane, box_target, read_boxes, read_last
 from context.cloud import (
+    PASSTHROUGH_ONLY,
     PASSTHROUGH_PURPOSE,
     PASSTHROUGH_RESERVE_USD,
     PRINCIPAL_PURPOSES,
@@ -1009,7 +1010,8 @@ def create_app(
         principal may use the proxy, but a leaked token cannot buy cloud tokens for
         anything wider than its own job. The refusal is here, at the one door into the
         lane, rather than at the call sites that reach it."""
-        if who != GATEWAY and purpose not in PRINCIPAL_PURPOSES.get(who, ()):
+        if who != GATEWAY and (who in PASSTHROUGH_ONLY
+                               or purpose not in PRINCIPAL_PURPOSES.get(who, ())):
             return _error(
                 403,
                 f"principal {who!r} may not escalate to the cloud for {purpose!r}: that lane"
@@ -2168,10 +2170,10 @@ def create_app(
         last = asked.get("last")
         last = (last.get("model"), last.get("kind"), last.get("weight")) \
             if isinstance(last, dict) else None
+        lane = cloud_config.passthrough if cloud is not None else ()
         picked = choose(kind, weight, candidates, prefer=prefer.get(cell),
-                        policy=policy or "fallback", local_only=local_only, last=last,
-                        cloud_model=cloud_config.passthrough[0]
-                        if cloud is not None and cloud_config.passthrough else None)  # fmt: skip
+                        policy=policy, local_only=local_only, last=last,
+                        cloud_model=lane[0] if lane else None, cloud_slugs=lane)
         return JSONResponse({"model": picked.model, "kind": picked.kind, "weight": picked.weight,
                              "reason": picked.reason, "cloud": picked.cloud,
                              "sorted_by": sorted_by})

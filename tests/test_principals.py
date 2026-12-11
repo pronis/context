@@ -240,3 +240,17 @@ async def test_the_bench_token_measures_cloud_models_on_the_pass_through_lane(co
     assert measured.status_code == 200
     assert escalated.status_code == 403
     assert [row["purpose"] for row in app.state.ledger.entries()] == ["code"]
+
+
+async def test_the_bench_token_cannot_escalate_even_for_the_pass_through_purpose(config, upstream):
+    """`evals` is for measured pass-through calls only: `code` is the lane's purpose, and the
+    escalation lane (the gateway's) refuses it for this token whatever purpose it names."""
+    app = create_app(replace(config, tokens={GATEWAY: TOKEN, "evals": "evals-only-secret"}),
+                     httpx.AsyncClient(transport=upstream))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://ctx") as bench:
+        for purpose in ("code", "wrap", "cheap"):
+            sent = await bench.post(CHAT, json=PAYLOAD,
+                                    headers=escalation("evals-only-secret", purpose))
+            assert sent.status_code == 403
+    assert not app.state.ledger.entries()
