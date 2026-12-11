@@ -298,6 +298,20 @@ async def test_a_persons_wait_is_capped():
     assert time.monotonic() - began < 0.3
 
 
+async def test_the_next_person_does_not_wait_for_rest_an_earlier_one_already_skipped():
+    """2026-12-11: after a 455 s lane call, every voice clip and chat turn waited its share of
+    that same rest again, so a two-call chat answer took 428 s."""
+    pace = Pace()
+    await _worked(pace, 0.5)
+    (await within(pace.take(rest_ratio=1.0, person=(0.2, 10.0))))()  # waits 0.1, skips 0.4
+    began = time.monotonic()
+    for _ in range(4):
+        (await within(pace.take(rest_ratio=1.0, person=(0.2, 10.0))))()
+    assert time.monotonic() - began < 0.1  # their own rest is next to nothing
+    (await within(pace.take()))()  # the skipped rest is still owed before background work
+    assert time.monotonic() - began >= 0.35
+
+
 async def test_a_person_goes_ahead_of_a_background_request_still_resting():
     pace = Pace()
     await _worked(pace, 0.4)

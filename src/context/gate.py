@@ -89,6 +89,8 @@ class Pace:
     A person waiting (the owner or a guest, `person`) waits only part of the rest: `ratio`
     of it, at most `most` seconds, never less than the pause; they go ahead of background
     requests still resting, and what they skipped is added to the rest after their request.
+    That added part is owed before background work only: the next person waits a share of the
+    last request's own rest, never of rest an earlier person already skipped.
     """
 
     def __init__(self, clock: Callable[[], float] = time.monotonic, rest_until: float = 0.0,
@@ -99,6 +101,7 @@ class Pace:
         self._busy = False
         self._free_at = clock() + max(0.0, rest_until - time.time())
         self._rest_from = clock()  # when the rest under way began
+        self._own = self._free_at - self._rest_from  # the last request's rest, nothing carried
         self._pause = 0.0  # the shortest rest the last release asked for
         self._carried = 0.0  # rest a person skipped, owed after their request
         self._on_rest = on_rest
@@ -106,8 +109,7 @@ class Pace:
         self._timer: asyncio.TimerHandle | None = None
 
     def _person_at(self, ratio: float, most: float) -> float:
-        owed = self._free_at - self._rest_from
-        return min(self._free_at, self._rest_from + max(self._pause, min(owed * ratio, most)))
+        return min(self._free_at, self._rest_from + max(self._pause, min(self._own * ratio, most)))
 
     def _next(self) -> None:
         if self._busy:
@@ -182,7 +184,8 @@ class Pace:
 
     def _release(self, started: float, pause_s: float, rest_ratio: float) -> None:
         now = self._clock()
-        self._free_at = now + max(pause_s, (now - started) * rest_ratio) + self._carried
+        self._own = max(pause_s, (now - started) * rest_ratio)
+        self._free_at = now + self._own + self._carried
         self._rest_from, self._pause, self._carried = now, pause_s, 0.0
         self._busy = False
         if self._on_rest is not None:
