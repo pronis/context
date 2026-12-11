@@ -514,7 +514,7 @@ def create_app(
     slots = SlotClient(client, config.upstream, n_parallel=config.slot_parallel)
     # The proxy-wide privacy mode governs. A key under privacy mode leaves the cloud off and
     # the box answering locally (privacy mode ships on, and a key may be added later, pronis
-    # D.198); both cloud lanes then answer 503 `privacy_mode` with `cloud_held`.
+    # D.199); both cloud lanes then answer 503 `privacy_mode` with `cloud_held`.
     # `CloudUpstream.__init__` still refuses, should anything else try to build one.
     cloud_config = replace(config.cloud, privacy=config.privacy)
     cloud_held = cloud_config.configured and config.privacy.held(

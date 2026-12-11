@@ -436,7 +436,7 @@ async def test_privacy_mode_refuses_a_remote_that_is_not_exempt(
 async def test_privacy_mode_for_the_cloud_only_lets_a_friends_box_through(
     config, remotes_file, net, friend_door
 ):
-    """`HAI_CONTEXT_LOCAL_ONLY=cloud`, what a new box ships with (pronis D.198): a friend's
+    """`HAI_CONTEXT_LOCAL_ONLY=cloud`, what a new box ships with (pronis D.199): a friend's
     box is a person the owner chose, so it answers; strict (`=1`) is the test above."""
     remotes_file.write_text(json.dumps(REMOTES))
     net.peers[PEER] = Door(friend_door)

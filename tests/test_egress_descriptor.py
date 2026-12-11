@@ -257,7 +257,7 @@ def local_config(tmp_path, **overrides) -> Config:
 
 
 async def test_local_only_with_a_cloud_key_boots_with_the_cloud_off(tmp_path, upstream, caplog):
-    """Privacy mode on by default meets a key added later (pronis D.198): the box keeps
+    """Privacy mode on by default meets a key added later (pronis D.199): the box keeps
     answering locally, and both cloud lanes say why they are off instead of the service
     refusing to start."""
     from context.cloud import PASSTHROUGH_MODELS

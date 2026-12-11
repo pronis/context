@@ -102,7 +102,7 @@ class Privacy:
     local_only: bool = False
     exempt: tuple[str, ...] = ()
     #: Whether friends' boxes (`remotes.json`) are refused too. `HAI_CONTEXT_LOCAL_ONLY=cloud`
-    #: refuses the cloud only, what a new box ships with (pronis D.198); `1`, the meaning it
+    #: refuses the cloud only, what a new box ships with (pronis D.199); `1`, the meaning it
     #: always had, and any other word refuse both.
     strict: bool = True
 
