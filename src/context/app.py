@@ -746,6 +746,8 @@ def create_app(
                     {"purpose": r.purpose, "model": r.model} for r in config.cloud.routes
                 ],
                 "local_only": config.privacy.local_only,
+                # Strict privacy refuses friends' boxes too; `cloud` mode lets them through.
+                "strict": config.privacy.local_only and config.privacy.strict,
                 "calls": ledger.entries(),
                 "egress": ledger.egress_entries(),
                 "chain": {

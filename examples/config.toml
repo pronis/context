@@ -55,7 +55,8 @@ host = "http://127.0.0.1:18701"
 # privacy_mode, the box keeps answering locally), and an HAI_CONTEXT_UPSTREAM
 # pointing anywhere but loopback fails at boot naming it:
 #
-#   HAI_CONTEXT_LOCAL_ONLY=1
+#   HAI_CONTEXT_LOCAL_ONLY=cloud            # the cloud only; friends' boxes still answer
+#   HAI_CONTEXT_LOCAL_ONLY=1                # strict: friends' boxes refused too
 #   HAI_CONTEXT_LOCAL_ONLY_EXEMPT=          # empty by default; comma-separated hosts
 #
 # What is about to leave is announced before it leaves: one descriptor row per

@@ -188,9 +188,11 @@ OPENROUTER_API_KEY. Remove that line, unset HAI_CONTEXT_LOCAL_ONLY, or name the 
 HAI_CONTEXT_LOCAL_ONLY_EXEMPT (exemptions now: none).
 ```
 
+Privacy mode comes in two strengths. `HAI_CONTEXT_LOCAL_ONLY=cloud` refuses the cloud only: a friend's box in `remotes.json` still answers, being a person the owner chose (what a new box ships with, pronis D.198). `HAI_CONTEXT_LOCAL_ONLY=1`, the meaning it always had, is strict: friends' boxes are refused too, unless named in the exemptions. Any other non-empty word than `0` reads as strict, never as off. `GET /v1/cloud/ledger` says which (`local_only`, `strict`).
+
 Both upstreams are covered: the escalation lane, and `HAI_CONTEXT_UPSTREAM` when it points anywhere but loopback (a LAN address is somebody else's machine and counts as egress). `HAI_CONTEXT_LOCAL_ONLY_EXEMPT` is a comma-separated list of service hostnames, **empty by default** — a service leaves the box only because it was named.
 
-The exceptions are the owner's own machines (next two sections): an inference box on a point-to-point USB link, and his other boxes on the tailnet. Both count as local and privacy mode lets them through.
+In either strength, the exceptions are the owner's own machines (next two sections): an inference box on a point-to-point USB link, and his other boxes on the tailnet. Both count as local and privacy mode lets them through.
 
 ## The owner's own box (the box lane)
 

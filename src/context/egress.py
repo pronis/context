@@ -68,6 +68,7 @@ PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 LOCAL_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "0.0.0.0"})
 
 LOCAL_ONLY_ENV = "HAI_CONTEXT_LOCAL_ONLY"
+CLOUD_ONLY = "cloud"
 EXEMPT_ENV = "HAI_CONTEXT_LOCAL_ONLY_EXEMPT"
 
 # Ordered, low to high; `raised` never runs off the end.
@@ -100,14 +101,20 @@ class Privacy:
 
     local_only: bool = False
     exempt: tuple[str, ...] = ()
+    #: Whether friends' boxes (`remotes.json`) are refused too. `HAI_CONTEXT_LOCAL_ONLY=cloud`
+    #: refuses the cloud only, what a new box ships with (pronis D.198); `1`, the meaning it
+    #: always had, and any other word refuse both.
+    strict: bool = True
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Privacy:
         env = os.environ if env is None else env
         names = pronis.env_in(env, EXEMPT_ENV, "")
+        value = pronis.env_in(env, LOCAL_ONLY_ENV, "").strip().lower()
         return cls(
-            local_only=pronis.env_in(env, LOCAL_ONLY_ENV, "") == "1",
+            local_only=value not in ("", "0"),
             exempt=tuple(name.strip() for name in names.split(",") if name.strip()),
+            strict=value != CLOUD_ONLY,
         )
 
     def held(self, service: str, enabled_by: str) -> str | None:

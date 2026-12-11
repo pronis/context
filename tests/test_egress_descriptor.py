@@ -216,7 +216,7 @@ async def test_the_ledger_endpoint_carries_the_descriptors_for_the_cockpit(clien
 
     body = (await client.get("/v1/cloud/ledger", headers=AUTH)).json()
 
-    assert body["local_only"] is False
+    assert body["local_only"] is False and body["strict"] is False
     (row,) = body["egress"]
     assert row["model_requested"] == "deepseek/deepseek-v4-pro-0813"
 
@@ -275,6 +275,11 @@ async def test_local_only_with_a_cloud_key_boots_with_the_cloud_off(tmp_path, up
                                    headers=AUTH)
 
     assert local.status_code == 200
+    # `Privacy(local_only=True)`, as `=1` reads: the strict reading, said to the cockpit.
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://ctx") as client:
+        mode = (await client.get("/v1/cloud/ledger", headers=AUTH)).json()
+    assert (mode["local_only"], mode["strict"]) == (True, True)
     for refused in (escalated, passed):
         assert refused.status_code == 503, refused.text
         assert refused.json()["error"]["code"] == "privacy_mode"
@@ -307,6 +312,17 @@ def test_an_explicit_exemption_lets_one_named_service_through(tmp_path, upstream
     )
 
     assert create_app(config, httpx.AsyncClient(transport=upstream)) is not None
+
+
+@pytest.mark.parametrize("value, local_only, strict", [
+    ("", False, False), ("0", False, False), ("cloud", True, False), ("1", True, True),
+    ("strict", True, True), ("yes", True, True)])
+def test_privacy_mode_reads_cloud_as_cloud_only_and_anything_else_set_as_strict(
+        value, local_only, strict):  # fmt: skip
+    """`1` keeps the meaning it always had (strict), so a box that set it sees no change;
+    an unknown word is the stricter reading, never off."""
+    privacy = Privacy.from_env({LOCAL_ONLY_ENV: value})
+    assert (privacy.local_only, privacy.local_only and privacy.strict) == (local_only, strict)
 
 
 def test_the_exemption_list_is_empty_unless_the_environment_names_a_service():
