@@ -103,6 +103,7 @@ from context.reviews import Reviews
 from context.route import Candidate, choose, sorted_as
 from context.scroll import ScrollStore, Turn, message_text, session_key
 from context.slots import SlotClient, slot_filename
+from context.sorter import sort
 from context.store import TranscriptStore
 from context.tokenjuice import JuiceStash, parse_range, squeeze
 from context.tokens import TokenCounter, estimate
@@ -2124,7 +2125,8 @@ def create_app(
 
     async def route(request: Request) -> Response:
         """`{"kind", "weight", "local_only"?}` -> the model "best" sends this turn to, with the
-        reason line (pronis D.198). Read only: nothing is loaded, restored or woken."""
+        reason line (pronis D.198). With no kind, `{"text", "image"?}` is sorted by the rules
+        (`sorter.sort`). Read only: nothing is loaded, restored or woken."""
         if principal(request.headers, config.tokens) is None:
             return _error(401, "local token missing or wrong", "invalid_api_key")
         try:
@@ -2152,6 +2154,11 @@ def create_app(
         candidates.append(Candidate(CARD_ALIASES[0], bool(stem), "this computer",
                                     size=params_b(stem or "nemotron-3-nano-4b")))
         prefer, policy = ranking()
+        sorted_by = "caller"
+        if asked.get("kind") is None and isinstance(asked.get("text"), str):
+            found = sort(asked["text"], image=asked.get("image") is True)
+            asked = {**asked, "kind": found[0], "weight": found[1]}
+            sorted_by = "rules"
         kind, weight = sorted_as(asked.get("kind"), asked.get("weight"))
         cell = f"{kind}/{weight}"
         picked = choose(kind, weight, candidates, prefer=prefer.get(cell),
@@ -2159,7 +2166,8 @@ def create_app(
                         cloud_model=cloud_config.passthrough[0]
                         if cloud is not None and cloud_config.passthrough else None)  # fmt: skip
         return JSONResponse({"model": picked.model, "kind": picked.kind, "weight": picked.weight,
-                             "reason": picked.reason, "cloud": picked.cloud})
+                             "reason": picked.reason, "cloud": picked.cloud,
+                             "sorted_by": sorted_by})
 
     @asynccontextmanager
     async def lifespan(_: Starlette) -> AsyncIterator[None]:

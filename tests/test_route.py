@@ -119,5 +119,12 @@ async def test_the_endpoint_keeps_a_turn_the_caller_marks_local(route):
     assert answer["model"] is None and "kept local (notes read)" in answer["reason"]
 
 
+async def test_the_endpoint_sorts_the_text_when_the_caller_names_no_kind(route):
+    answer = (await route({"text": "how do I squash two git commits?"})).json()
+    assert (answer["kind"], answer["weight"], answer["sorted_by"]) == ("code", "light", "rules")
+    named = (await route({"kind": "human", "weight": "light", "text": "fix my git"})).json()
+    assert (named["kind"], named["sorted_by"]) == ("human", "caller")
+
+
 async def test_the_endpoint_refuses_a_body_that_is_not_an_object(route):
     assert (await route([1, 2])).status_code == 400
