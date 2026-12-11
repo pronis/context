@@ -330,3 +330,20 @@ def test_the_exemption_list_is_empty_unless_the_environment_names_a_service():
     assert Privacy.from_env({LOCAL_ONLY_ENV: "1"}).exempt == ()
     parsed = Privacy.from_env({LOCAL_ONLY_ENV: "1", EXEMPT_ENV: "openrouter.ai, api.deepl.com"})
     assert parsed == Privacy(local_only=True, exempt=("openrouter.ai", "api.deepl.com"))
+
+
+def test_cloud_only_mode_boots_on_a_non_loopback_upstream_and_strict_still_refuses(
+        tmp_path, config):  # fmt: skip
+    """Cloud only fences the cloud, not the model box on the tailnet: choosing it must not
+    crash-loop a box whose upstream is a LAN address."""
+    lan = replace(config, upstream="http://192.168.1.20:8080", db_path=tmp_path / "lan.sqlite3")
+    create_app(replace(lan, privacy=Privacy(local_only=True, strict=False)))
+    with pytest.raises(LocalOnlyError):
+        create_app(replace(lan, privacy=Privacy(local_only=True, strict=True)))
+
+
+def test_the_refusal_names_the_mode_that_is_set():
+    cloud = Privacy(local_only=True, strict=False).held("openrouter.ai", "the key")
+    strict = Privacy(local_only=True, strict=True).held("openrouter.ai", "the key")
+    assert f"({LOCAL_ONLY_ENV}=cloud)" in cloud and "=1" not in cloud
+    assert f"({LOCAL_ONLY_ENV}=1)" in strict

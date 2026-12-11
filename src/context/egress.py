@@ -121,8 +121,9 @@ class Privacy:
         """Why this service may not be constructed, naming what to change; None if it may."""
         if not self.local_only or service in self.exempt:
             return None
+        mode = "1" if self.strict else CLOUD_ONLY
         return (
-            f"privacy mode ({LOCAL_ONLY_ENV}=1) refuses to construct the non-local upstream"
+            f"privacy mode ({LOCAL_ONLY_ENV}={mode}) refuses to construct the non-local upstream"
             f" {service!r}, enabled by {enabled_by}. Remove that line, unset {LOCAL_ONLY_ENV},"
             f" or name the service in {EXEMPT_ENV} (exemptions now:"
             f" {', '.join(self.exempt) or 'none'})."

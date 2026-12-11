@@ -496,7 +496,8 @@ def create_app(
 ) -> Starlette:
     # Privacy mode refuses to construct, never merely to call: both upstreams are checked
     # here, at boot, and the error names the service and the config line that enables it.
-    if not is_local(config.upstream):
+    # Cloud only fences the cloud: a model box on the LAN or tailnet is the owner's own.
+    if config.privacy.strict and not is_local(config.upstream):
         config.privacy.refuse(
             service_of(config.upstream), f"PRONIS_CONTEXT_UPSTREAM={config.upstream}"
         )
