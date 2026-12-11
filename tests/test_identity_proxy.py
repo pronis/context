@@ -19,7 +19,7 @@ from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"
 JUDGE = {AUDIENCE_HEADER: "owner", KIND_HEADER: "reasoning"}
-HEADERS = {"x-hai-token": TOKEN, "x-hai-session": "s1"}
+HEADERS = {"x-hai-token": TOKEN, "x-pronis-session": "s1"}
 JUDGE_SOUL = "Grade what the run did.\nNever grade what it claimed."
 OWNER_SOUL = "Owner only.\nThe box's map lives here."
 
@@ -30,7 +30,7 @@ def personas(tmp_path, monkeypatch):
     for folder, text in (("owner/reasoning", JUDGE_SOUL), ("owner", OWNER_SOUL)):
         (tmp_path / folder).mkdir(parents=True, exist_ok=True)
         (tmp_path / folder / "SOUL.md").write_text(text)
-    monkeypatch.setenv("HAI_PERSONAS_ROOT", str(tmp_path))
+    monkeypatch.setenv("PRONIS_PERSONAS_ROOT", str(tmp_path))
     return tmp_path
 
 

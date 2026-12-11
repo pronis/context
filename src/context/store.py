@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS exchanges (
 # ran. Migrated in rather than added to CREATE TABLE alone, so a store opened against
 # an existing db (scroll.py's own ADDED_COLUMNS pattern) still gets the column.
 # `principal` (auth.principal): which token's holder sent the request, NULL when none
-# matched; with the `x-hai-task` it sent, it is how the bar names who is using the model.
+# matched; with the `x-pronis-task` it sent, it is how the bar names who is using the model.
 ADDED_COLUMNS = (
     ("exchanges", "concept_sources", "TEXT"),
     ("exchanges", "principal", "TEXT"),

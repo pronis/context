@@ -90,7 +90,7 @@ REFUSED_PROVENANCE = frozenset({Provenance.EXTERNAL_UNTRUSTED})
 DEFAULT_PROVENANCE = Provenance.MODEL_INFERRED
 
 #: The cosine below which a page is not offered as context, overridable with
-#: `HAI_MEMORYFIELD_MIN_SCORE`. Without it every turn got the nearest page however
+#: `PRONIS_MEMORYFIELD_MIN_SCORE`. Without it every turn got the nearest page however
 #: far: "hello how are you" pulled a bunx page into the prompt. Measured
 #: 2026-10-07 on this field's 178 pages with nomic-embed-text-v1.5 (no task
 #: prefix): 14 unrelated questions topped out at 0.524, 9 on-topic ones started
@@ -128,10 +128,10 @@ _GENERIC_NAMES = frozenset({
 def _private_words() -> list[tuple[str, str]]:
     """(label, word) pairs a shared page must not carry, read on every write.
 
-    `HAI_PRIVATE_WORDS` (default `~/.config/hai/private-words.txt`) is the owner's own
+    `PRONIS_PRIVATE_WORDS` (default `~/.config/pronis/private-words.txt`) is the owner's own
     list, one word or name per line, `#` for a comment: people, a bank, other boxes."""
-    path = Path(pronis.env("HAI_PRIVATE_WORDS")
-                or Path.home() / ".config" / "hai" / "private-words.txt")
+    path = Path(pronis.env("PRONIS_PRIVATE_WORDS")
+                or Path.home() / ".config" / "pronis" / "private-words.txt")
     pairs = [("this box's hostname", os.uname().nodename),
              ("this box's username", getpass.getuser())]
     pairs = [(label, word) for label, word in pairs if word.lower() not in _GENERIC_NAMES]
@@ -786,7 +786,7 @@ def ollama_embedder(
     return embed
 
 
-#: `hai-llama-embed.service` (D.42) — a second llama-server instance, `--embeddings`
+#: `pronis-llama-embed.service` (D.42) — a second llama-server instance, `--embeddings`
 #: only, dedicated to the embedding GGUF. Not 18703 (the chat model) or 11434
 #: (ollama, RULES.md's `MultiEngine` discovery port): see `machine/boot/units/`.
 DEFAULT_LLAMACPP_EMBED_URL = "http://127.0.0.1:18706"
@@ -800,7 +800,7 @@ def llamacpp_embedder(
 ) -> Embedder:
     """The default embedder (D.42): llama-server's own OpenAI-compatible
     `/v1/embeddings`, so a fresh box needs no model runtime beyond llama.cpp,
-    which the composition already ships for chat (`hai-llama-server.service`).
+    which the composition already ships for chat (`pronis-llama-server.service`).
 
     Verified against the real binary 2026-09-18: `POST /v1/embeddings` with
     `{"model", "input": [...]}` answers `{"model", "object": "list", "usage",
@@ -867,7 +867,7 @@ def build_backend_class() -> type:
         ) -> list[RetrievalResult]:
             # Here and not in `MemoryField.search`: this is the path that injects
             # into a prompt, while `memory_search` shows the agent every score.
-            floor = float(pronis.env("HAI_MEMORYFIELD_MIN_SCORE", MIN_SCORE))
+            floor = float(pronis.env("PRONIS_MEMORYFIELD_MIN_SCORE", MIN_SCORE))
             return [
                 RetrievalResult(
                     content=page.body,
@@ -906,17 +906,17 @@ def register(memoryfield: MemoryField) -> None:
     MemoryRegistry.register_value("memoryfield", lambda **_: backend_cls(memoryfield))
 
 
-#: Where the index lives when `HAI_MEMORYFIELD_INDEX_ROOT` names none — the
+#: Where the index lives when `PRONIS_MEMORYFIELD_INDEX_ROOT` names none — the
 #: pre-split default location, kept per-box (D.35: the index is a live
 #: SQLite file, never synced, regardless of where the pages root points).
-DEFAULT_INDEX_ROOT = Path.home() / ".local" / "state" / "hai" / "memoryfield"
+DEFAULT_INDEX_ROOT = Path.home() / ".local" / "state" / "pronis" / "memoryfield"
 
-#: Where the shared `hai-memoryfield` checkout lives when
-#: `HAI_MEMORYFIELD_SHARED_ROOT` names none (D.52) — beside the sidecars in the
+#: Where the shared `memoryfield` checkout lives when
+#: `PRONIS_MEMORYFIELD_SHARED_ROOT` names none (D.52) — beside the sidecars in the
 #: composition root, where `install.sh` clones it and every unit already
 #: assumes the root is. A box without the clone keeps its pages local: `MemoryField`
 #: ignores a shared root that is not a git checkout.
-DEFAULT_SHARED_ROOT = Path.home() / ".local" / "share" / "hai" / "root" / "hai-memoryfield"
+DEFAULT_SHARED_ROOT = Path.home() / ".local" / "share" / "pronis" / "root" / "memoryfield"
 
 
 def open_field(
@@ -933,57 +933,57 @@ def open_field(
     )
 
 
-#: `HAI_MEMORYFIELD_EMBED_BACKEND` values, each a factory of the same `Embedder`
+#: `PRONIS_MEMORYFIELD_EMBED_BACKEND` values, each a factory of the same `Embedder`
 #: shape. llamacpp first (D.42): it needs no configuration on a fresh box.
 _EMBEDDERS: dict[str, Callable[[str], Embedder]] = {
     "llamacpp": lambda model: llamacpp_embedder(
-        model=model, url=pronis.env("HAI_LLAMACPP_EMBED_URL", DEFAULT_LLAMACPP_EMBED_URL)
+        model=model, url=pronis.env("PRONIS_LLAMACPP_EMBED_URL", DEFAULT_LLAMACPP_EMBED_URL)
     ),
     "ollama": lambda model: ollama_embedder(
-        model=model, url=pronis.env("HAI_OLLAMA_URL", "http://127.0.0.1:11434")
+        model=model, url=pronis.env("PRONIS_OLLAMA_URL", "http://127.0.0.1:11434")
     ),
 }
 
 
 def field_from_env(*, heal: bool = True) -> MemoryField | None:
-    """The field `HAI_MEMORYFIELD_ROOT` names, or None when it names none.
+    """The field `PRONIS_MEMORYFIELD_ROOT` names, or None when it names none.
 
     A deployment that has not chosen where its pages live gets no field,
     rather than a default directory nobody asked for. Nothing is embedded
     here: the embedder call happens on the first write, search, or (when the
     index needs catching up) open.
 
-    The index root is a separate, optional setting (`HAI_MEMORYFIELD_INDEX_ROOT`):
+    The index root is a separate, optional setting (`PRONIS_MEMORYFIELD_INDEX_ROOT`):
     unset, it needs no configuration and lands at `DEFAULT_INDEX_ROOT`, per-box,
-    whatever `HAI_MEMORYFIELD_ROOT` (the pages root) is set to.
-    `HAI_MEMORYFIELD_SHARED_ROOT` names the git checkout that learned pages
+    whatever `PRONIS_MEMORYFIELD_ROOT` (the pages root) is set to.
+    `PRONIS_MEMORYFIELD_SHARED_ROOT` names the git checkout that learned pages
     are written to and committed in (D.52); unset, it is `DEFAULT_SHARED_ROOT`.
 
-    `HAI_MEMORYFIELD_EMBED_BACKEND` (`llamacpp`, the default, or `ollama`)
-    picks the embedder; `HAI_MEMORYFIELD_EMBED_MODEL` names the model to
+    `PRONIS_MEMORYFIELD_EMBED_BACKEND` (`llamacpp`, the default, or `ollama`)
+    picks the embedder; `PRONIS_MEMORYFIELD_EMBED_MODEL` names the model to
     either (default `nomic-embed-text` either way — the same underlying model,
     served differently). `heal=False` is `mcp_server.py`'s own fallback, never
     a deployment setting.
     """
-    root = pronis.env("HAI_MEMORYFIELD_ROOT")
+    root = pronis.env("PRONIS_MEMORYFIELD_ROOT")
     if not root:
         return None
-    index_root = pronis.env("HAI_MEMORYFIELD_INDEX_ROOT") or DEFAULT_INDEX_ROOT
-    shared_root = pronis.env("HAI_MEMORYFIELD_SHARED_ROOT") or DEFAULT_SHARED_ROOT
-    backend = pronis.env("HAI_MEMORYFIELD_EMBED_BACKEND", "llamacpp")
+    index_root = pronis.env("PRONIS_MEMORYFIELD_INDEX_ROOT") or DEFAULT_INDEX_ROOT
+    shared_root = pronis.env("PRONIS_MEMORYFIELD_SHARED_ROOT") or DEFAULT_SHARED_ROOT
+    backend = pronis.env("PRONIS_MEMORYFIELD_EMBED_BACKEND", "llamacpp")
     make_embedder = _EMBEDDERS.get(backend)
     if make_embedder is None:
         raise ValueError(
-            f"HAI_MEMORYFIELD_EMBED_BACKEND={backend!r}; use one of {sorted(_EMBEDDERS)}"
+            f"PRONIS_MEMORYFIELD_EMBED_BACKEND={backend!r}; use one of {sorted(_EMBEDDERS)}"
         )
-    model = pronis.env("HAI_MEMORYFIELD_EMBED_MODEL", "nomic-embed-text")
+    model = pronis.env("PRONIS_MEMORYFIELD_EMBED_MODEL", "nomic-embed-text")
     return open_field(
         root, make_embedder(model), index_root=index_root, heal=heal, shared_root=shared_root
     )
 
 
 def register_from_env() -> MemoryField | None:
-    """Register the tier when `HAI_MEMORYFIELD_ROOT` names one; a no-op when it does not."""
+    """Register the tier when `PRONIS_MEMORYFIELD_ROOT` names one; a no-op when it does not."""
     memoryfield = field_from_env()
     if memoryfield is not None:
         register(memoryfield)

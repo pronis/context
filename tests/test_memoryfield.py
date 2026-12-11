@@ -62,7 +62,7 @@ def test_retrieve_offers_no_page_below_the_relevance_floor(backend, field, monke
     # The search under it still ranks every page; only the prompt path is cut.
     assert len(field.search("pancake recipe with blueberries", top_k=5)) == 2
 
-    monkeypatch.setenv("HAI_MEMORYFIELD_MIN_SCORE", "0.2")
+    monkeypatch.setenv("PRONIS_MEMORYFIELD_MIN_SCORE", "0.2")
     assert len(backend.retrieve("terse morning replies decided by the owner", top_k=5)) == 2
 
 
@@ -168,6 +168,7 @@ def test_register_adds_only_the_memoryfield_key(memory_registry, field):
 
 
 def test_register_from_env_is_a_no_op_without_a_root(memory_registry, monkeypatch):
+    monkeypatch.delenv("PRONIS_MEMORYFIELD_ROOT", raising=False)
     monkeypatch.delenv("HAI_MEMORYFIELD_ROOT", raising=False)
 
     assert memoryfield.register_from_env() is None
@@ -175,7 +176,7 @@ def test_register_from_env_is_a_no_op_without_a_root(memory_registry, monkeypatc
 
 
 def test_register_from_env_registers_the_configured_root(memory_registry, monkeypatch, tmp_path):
-    monkeypatch.setenv("HAI_MEMORYFIELD_ROOT", str(tmp_path / "field"))
+    monkeypatch.setenv("PRONIS_MEMORYFIELD_ROOT", str(tmp_path / "field"))
 
     # No embedding happens on registration, so no Ollama is contacted here.
     field = memoryfield.register_from_env()
@@ -293,7 +294,7 @@ def test_llamacpp_embedder_posts_v1_embeddings_and_sorts_by_index(monkeypatch):
 
 
 def test_llamacpp_embedder_presents_the_backend_key(monkeypatch, backend_key_file):
-    """hai-llama-embed.service asks the key llama-key.sh mints; no key minted, no header."""
+    """pronis-llama-embed.service asks the key llama-key.sh mints; no key minted, no header."""
     import httpx as httpx_module
 
     seen = []

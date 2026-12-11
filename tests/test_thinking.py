@@ -65,9 +65,9 @@ def config(tmp_path) -> Config:
 
 
 async def ask(client, who: str, body: dict, task: str | None = None) -> httpx.Response:
-    headers = {"Authorization": f"Bearer {TOKENS[who]}", "x-hai-session": f"s-{who}-{task}"}
+    headers = {"Authorization": f"Bearer {TOKENS[who]}", "x-pronis-session": f"s-{who}-{task}"}
     if task:
-        headers["x-hai-task"] = task
+        headers["x-pronis-task"] = task
     return await client.post(CHAT, json=body, headers=headers)
 
 

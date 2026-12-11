@@ -16,17 +16,17 @@ host = "http://127.0.0.1:18701"
 # hai-context itself is configured separately, by environment, not by this
 # file — it is a sidecar process OpenJarvis does not launch:
 #
-#   HAI_TOKEN_FILE=~/.config/hai/token \
-#   HAI_CONTEXT_UPSTREAM=http://127.0.0.1:18703 \
-#   HAI_CONTEXT_DB=~/.local/share/hai/context/transcripts.sqlite3 \
+#   PRONIS_TOKEN_FILE=~/.config/pronis/token \
+#   PRONIS_CONTEXT_UPSTREAM=http://127.0.0.1:18703 \
+#   PRONIS_CONTEXT_DB=~/.local/share/pronis/context/transcripts.sqlite3 \
 #     uv run hai-context
 #
-# Every request needs the token from HAI_TOKEN_FILE. LlamaCppEngineConfig has
+# Every request needs the token from PRONIS_TOKEN_FILE. LlamaCppEngineConfig has
 # no api_key field to set in this file, but the engine reads one from
 # LLAMACPP_API_KEY and sends it as `Authorization: Bearer <value>` — put the
 # same token there:
 #
-#   export LLAMACPP_API_KEY="$(cat ~/.config/hai/token)"
+#   export LLAMACPP_API_KEY="$(cat ~/.config/pronis/token)"
 
 # ---------------------------------------------------------------------------
 # Cloud escalation (Spec 5 Stage 4). Nothing below is needed for the local hop;
@@ -34,16 +34,16 @@ host = "http://127.0.0.1:18701"
 # never written into this file or any other in a repo — systemd-creds, or the
 # environment of the proxy process, and nowhere else:
 #
-#   systemd-run --user -p LoadCredential=openrouter:%h/.config/hai/openrouter.key \
-#     -p Environment=HAI_CLOUD_DAY_USD=2.00 \
-#     -p Environment=HAI_CLOUD_TASK_USD=0.50 \
+#   systemd-run --user -p LoadCredential=openrouter:%h/.config/pronis/openrouter.key \
+#     -p Environment=PRONIS_CLOUD_DAY_USD=2.00 \
+#     -p Environment=PRONIS_CLOUD_TASK_USD=0.50 \
 #     uv run hai-context
 #
 # The core escalates by sending one header on an ordinary chat request:
 #
-#   X-HAI-Escalate: reason           # the purpose; picks the pinned model
-#   X-HAI-Escalate-Reason: 3 consecutive tool failures
-#   X-HAI-Task: T-77                 # what the per-task cap is charged against
+#   X-Pronis-Escalate: reason           # the purpose; picks the pinned model
+#   X-Pronis-Escalate-Reason: 3 consecutive tool failures
+#   X-Pronis-Task: T-77                 # what the per-task cap is charged against
 #
 # and tags any retrieved message the fence must keep local:
 #
@@ -52,12 +52,12 @@ host = "http://127.0.0.1:18701"
 # ---------------------------------------------------------------------------
 # Privacy mode. With this on, the proxy refuses to *construct* any non-local
 # upstream: a cloud key is left unused (both cloud lanes answer 503
-# privacy_mode, the box keeps answering locally), and an HAI_CONTEXT_UPSTREAM
+# privacy_mode, the box keeps answering locally), and an PRONIS_CONTEXT_UPSTREAM
 # pointing anywhere but loopback fails at boot naming it:
 #
-#   HAI_CONTEXT_LOCAL_ONLY=cloud            # the cloud only; friends' boxes still answer
-#   HAI_CONTEXT_LOCAL_ONLY=1                # strict: friends' boxes refused too
-#   HAI_CONTEXT_LOCAL_ONLY_EXEMPT=          # empty by default; comma-separated hosts
+#   PRONIS_CONTEXT_LOCAL_ONLY=cloud            # the cloud only; friends' boxes still answer
+#   PRONIS_CONTEXT_LOCAL_ONLY=1                # strict: friends' boxes refused too
+#   PRONIS_CONTEXT_LOCAL_ONLY_EXEMPT=          # empty by default; comma-separated hosts
 #
 # What is about to leave is announced before it leaves: one descriptor row per
 # request on GET /v1/cloud/ledger ("egress"), live on GET /v1/cloud/egress (SSE).

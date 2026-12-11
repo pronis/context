@@ -1,4 +1,4 @@
-"""Each exchange row names the principal that sent it, next to the `x-hai-task` it
+"""Each exchange row names the principal that sent it, next to the `x-pronis-task` it
 carried: the pair is how the polybar GPU label (hai-os machine/install/polybar) names
 who is using the local model, which a socket scan alone sees only as hai-context."""
 
@@ -22,11 +22,11 @@ async def test_a_local_exchange_records_its_principal_and_task(config, upstream)
         await client.post(
             CHAT,
             json={"model": "qwen3", "messages": [{"role": "user", "content": "hi"}]},
-            headers={"x-hai-token": TOKEN, "x-hai-session": "s1", "x-hai-task": "morning"},
+            headers={"x-hai-token": TOKEN, "x-pronis-session": "s1", "x-pronis-task": "morning"},
         )
     (exchange,) = app.state.store.exchanges()
     assert exchange["principal"] == GATEWAY
-    assert json.loads(exchange["request_headers"])["x-hai-task"] == "morning"
+    assert json.loads(exchange["request_headers"])["x-pronis-task"] == "morning"
 
 
 async def test_an_unauthenticated_exchange_records_no_principal(config, upstream):

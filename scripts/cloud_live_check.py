@@ -20,7 +20,7 @@ Cost: one exchange of a few dozen tokens on the cheapest route in the table,
 which is fractions of a cent. It prints the cost it actually incurred.
 
 Usage:
-    CREDENTIALS_DIRECTORY=~/.config/hai/credentials python3 scripts/cloud_live_check.py
+    CREDENTIALS_DIRECTORY=~/.config/pronis/credentials python3 scripts/cloud_live_check.py
 """
 
 from __future__ import annotations

@@ -22,7 +22,7 @@ from tests.conftest import CLOUD_KEY, TOKEN
 
 CHAT = "/v1/chat/completions"
 AUTH = {"authorization": f"Bearer {TOKEN}"}
-ESCALATE = {**AUTH, "x-hai-session": "s1", "x-hai-escalate": "reason"}
+ESCALATE = {**AUTH, "x-pronis-session": "s1", "x-pronis-escalate": "reason"}
 PAYLOAD = {"model": "qwen3", "messages": [{"role": "user", "content": "prove this theorem"}]}
 
 
@@ -48,7 +48,7 @@ async def test_the_descriptor_is_on_the_ledger_before_the_upstream_is_called(
 
     upstream.handle_async_request = watch
 
-    await escalated(client, {**ESCALATE, "x-hai-escalate-reason": "3 tool failures"})
+    await escalated(client, {**ESCALATE, "x-pronis-escalate-reason": "3 tool failures"})
 
     assert at_send, "the cloud upstream was never called"
     (row,) = at_send[0]
@@ -169,7 +169,7 @@ async def auto_client(auto_app):
 
 
 async def test_an_auto_route_says_so_and_carries_one_level_more_risk(auto_client, auto_app):
-    await escalated(auto_client, {**ESCALATE, "x-hai-escalate": "auto"})
+    await escalated(auto_client, {**ESCALATE, "x-pronis-escalate": "auto"})
 
     (row,) = auto_app.state.ledger.egress_entries()
     assert row["model_requested"] == AUTO_MODEL
@@ -223,7 +223,7 @@ async def test_the_ledger_endpoint_carries_the_descriptors_for_the_cockpit(clien
 
 async def test_a_refused_call_never_gets_a_descriptor(client, app):
     """No send, no descriptor: the row means something is on the wire."""
-    response = await escalated(client, {**ESCALATE, "x-hai-escalate": "unknown-purpose"})
+    response = await escalated(client, {**ESCALATE, "x-pronis-escalate": "unknown-purpose"})
 
     assert response.status_code == 400
     assert app.state.ledger.egress_entries() == []
@@ -295,7 +295,7 @@ def test_local_only_refuses_a_non_local_forwarding_upstream_too(tmp_path, upstre
         create_app(config, httpx.AsyncClient(transport=upstream))
 
     assert "models.example.com" in str(raised.value)
-    assert "HAI_CONTEXT_UPSTREAM=http://models.example.com:8080" in str(raised.value)
+    assert "PRONIS_CONTEXT_UPSTREAM=http://models.example.com:8080" in str(raised.value)
 
 
 def test_local_only_with_nothing_cloud_configured_boots(tmp_path, upstream):

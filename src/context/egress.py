@@ -67,9 +67,9 @@ PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 # counts as egress here, same as the public internet.
 LOCAL_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "0.0.0.0"})
 
-LOCAL_ONLY_ENV = "HAI_CONTEXT_LOCAL_ONLY"
+LOCAL_ONLY_ENV = "PRONIS_CONTEXT_LOCAL_ONLY"
 CLOUD_ONLY = "cloud"
-EXEMPT_ENV = "HAI_CONTEXT_LOCAL_ONLY_EXEMPT"
+EXEMPT_ENV = "PRONIS_CONTEXT_LOCAL_ONLY_EXEMPT"
 
 # Ordered, low to high; `raised` never runs off the end.
 RISK_LEVELS = ("low", "medium", "high", "critical")
@@ -101,7 +101,7 @@ class Privacy:
 
     local_only: bool = False
     exempt: tuple[str, ...] = ()
-    #: Whether friends' boxes (`remotes.json`) are refused too. `HAI_CONTEXT_LOCAL_ONLY=cloud`
+    #: Whether friends' boxes (`remotes.json`) are refused too. `PRONIS_CONTEXT_LOCAL_ONLY=cloud`
     #: refuses the cloud only, what a new box ships with (pronis D.199); `1`, the meaning it
     #: always had, and any other word refuse both.
     strict: bool = True
@@ -274,10 +274,9 @@ def provenance_of(message: dict) -> str:
 # The engine names what a conversation holds of the owner's: notes, messages, mail, or what
 # looks like PII or a secret. Such a conversation never leaves the owner's own computers, to a
 # friend's box or a cloud model, unless the engine asked and the owner said yes.
-# Spelled the old way for wire.header, which also reads (and prefers) x-pronis-taint and
-# x-pronis-private-ok, the spelling the engine sends.
-TAINT_HEADER = "x-hai-taint"
-PRIVATE_OK_HEADER = "x-hai-private-ok"
+# Read through wire.header, so an engine still sending x-hai-taint or x-hai-private-ok counts too.
+TAINT_HEADER = "x-pronis-taint"
+PRIVATE_OK_HEADER = "x-pronis-private-ok"
 PRIVATE_LABELS = frozenset({"user_private", "pii", "secret"})
 PRIVATE_REFUSAL = "private_context"
 

@@ -132,6 +132,6 @@ async def test_the_door_rows_carry_the_gates_load(theirs, their_door):  # noqa: 
     assert response.status_code == 200, response.text
     rows = {m["id"]: m for m in response.json()["data"]}
     assert rows and QWEN in "".join(rows)
-    assert rows[MODEL]["hai_load"] == {"running": 1, "queued": 2}
-    assert rows["local"]["hai_load"] == {"running": 0, "queued": 0}
+    assert rows[MODEL]["pronis_load"] == {"running": 1, "queued": 2}
+    assert rows["local"]["pronis_load"] == {"running": 0, "queued": 0}
     assert "ana@x" not in json.dumps(response.json())

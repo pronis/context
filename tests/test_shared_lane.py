@@ -191,12 +191,12 @@ async def test_no_credential_of_this_box_reaches_the_remote(
     await post(
         owner_app,
         asked(),
-        {**OWNER, "x-api-key": TOKEN, "cookie": f"s={TOKEN}", "x-hai-task": "t"},
+        {**OWNER, "x-api-key": TOKEN, "cookie": f"s={TOKEN}", "x-pronis-task": "t"},
     )
 
     assert net.seen, "the request never reached the peer"
     for _, _, headers, body in net.seen:
-        assert {"authorization", "x-api-key", "cookie", "x-hai-task"}.isdisjoint(headers)
+        assert {"authorization", "x-api-key", "cookie", "x-pronis-task"}.isdisjoint(headers)
         assert TOKEN not in str(headers) + body.decode()
         assert LLAMA_KEY not in str(headers) + body.decode()
 
@@ -436,7 +436,7 @@ async def test_privacy_mode_refuses_a_remote_that_is_not_exempt(
 async def test_privacy_mode_for_the_cloud_only_lets_a_friends_box_through(
     config, remotes_file, net, friend_door
 ):
-    """`HAI_CONTEXT_LOCAL_ONLY=cloud`, what a new box ships with (pronis D.199): a friend's
+    """`PRONIS_CONTEXT_LOCAL_ONLY=cloud`, what a new box ships with (pronis D.199): a friend's
     box is a person the owner chose, so it answers; strict (`=1`) is the test above."""
     remotes_file.write_text(json.dumps(REMOTES))
     net.peers[PEER] = Door(friend_door)
@@ -447,7 +447,7 @@ async def test_privacy_mode_for_the_cloud_only_lets_a_friends_box_through(
 
     async with talk(app) as client:
         listed = await within(client.get("/v1/models?shared=only", headers=OWNER))
-    lent = {m["id"]: m["hai_shared"] for m in listed.json()["data"]}
+    lent = {m["id"]: m["pronis_shared"] for m in listed.json()["data"]}
 
     assert lent["shared/friend/model-a"].get("available") is not False, lent
     assert (await post(app, asked())).status_code == 200
@@ -541,14 +541,14 @@ async def test_a_live_remote_and_a_dead_one_show_in_one_list(owner, remotes_file
         "id": "shared/friend/model-a",
         "object": "model",
         "owned_by": "friend",
-        "hai_shared": {"remote": "friend", "available": True},
-        "hai_load": {"loaded": True, "waiting": 0},  # the friend's door says so, as counts
+        "pronis_shared": {"remote": "friend", "available": True},
+        "pronis_load": {"loaded": True, "waiting": 0},  # the friend's door says so, as counts
     }
     assert entries["shared/eve"] == {
         "id": "shared/eve",
         "object": "model",
         "owned_by": "eve",
-        "hai_shared": {"remote": "eve", "available": False,
+        "pronis_shared": {"remote": "eve", "available": False,
                        "reason": "offline (that box is off, or Tailscale is off on this one)"},
     }
 
@@ -567,9 +567,9 @@ async def test_a_remote_that_refuses_or_shares_nothing_says_so(
         answer = await within(client.get("/v1/models?shared=only", headers=OWNER))
 
     reasons = {
-        m["owned_by"]: m["hai_shared"]["reason"]
+        m["owned_by"]: m["pronis_shared"]["reason"]
         for m in answer.json()["data"]
-        if "reason" in m.get("hai_shared", {})
+        if "reason" in m.get("pronis_shared", {})
     }
     assert reasons == {
         "friend": "shares no model right now",
@@ -593,9 +593,9 @@ async def test_a_slow_remote_is_given_up_on_and_the_others_are_asked_at_once(
         answer = await within(client.get("/v1/models?shared=only", headers=OWNER))
 
     assert time.monotonic() - started < 1.0
-    unavailable = [m for m in answer.json()["data"] if m.get("hai_shared")]
+    unavailable = [m for m in answer.json()["data"] if m.get("pronis_shared")]
     assert len(unavailable) == 3
-    assert {m["hai_shared"]["reason"] for m in unavailable} == {"did not answer in time"}
+    assert {m["pronis_shared"]["reason"] for m in unavailable} == {"did not answer in time"}
 
 
 async def test_the_friends_list_alone_never_asks_the_local_server(
@@ -734,7 +734,7 @@ async def test_any_shared_from_the_menu_goes_to_a_friend_when_no_box_of_the_owne
     async with talk(owner) as client:
         listed = (await within(client.get("/v1/models?shared=only", headers=OWNER))).json()
     (pick,) = [m for m in listed["data"] if m["id"] == "shared/any"]
-    assert pick["hai_shared"] == {"remote": "friend", "available": True, "any": True,
+    assert pick["pronis_shared"] == {"remote": "friend", "available": True, "any": True,
                                   "label": "model-a"}  # fmt: skip
 
     response = await post(owner, asked(model="shared/any"))

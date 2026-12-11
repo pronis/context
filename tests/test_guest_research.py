@@ -35,10 +35,10 @@ FAKE = """
 import json, os, sys, time
 record, mode = sys.argv[1], sys.argv[2]
 with open(record, "a") as out:
-    out.write(json.dumps({"argv": sys.argv[3:], "proxy": os.environ.get("HAI_RESEARCH_PROXY"),
-                          "headers": os.environ.get("HAI_RESEARCH_HEADERS"),
-                          "searxng": os.environ.get("HAI_RESEARCH_SEARXNG_URL")}) + "\\n")
-if os.environ.get("HAI_RESEARCH_PROGRESS"):
+    out.write(json.dumps({"argv": sys.argv[3:], "proxy": os.environ.get("PRONIS_RESEARCH_PROXY"),
+                          "headers": os.environ.get("PRONIS_RESEARCH_HEADERS"),
+                          "searxng": os.environ.get("PRONIS_RESEARCH_SEARXNG_URL")}) + "\\n")
+if os.environ.get("PRONIS_RESEARCH_PROGRESS"):
     print("progress: Searching the web: bees", file=sys.stderr, flush=True)
     print("progress: Reading https://a.example/bees", file=sys.stderr, flush=True)
 if mode == "slow":
@@ -143,9 +143,10 @@ async def test_the_door_built_as_served_hands_the_run_its_searxng(
     config, sharing, fake_cli, monkeypatch
 ):
     """The door as `create_guest_app` builds it in production (no researcher passed): the CLI
-    from `HAI_RESEARCH_CLI`, and the door's own SearXNG handed on. Without it hai-research fell
+    from `PRONIS_RESEARCH_CLI`, and the door's own SearXNG handed on. Without it hai-research fell
     back to DuckDuckGo, which blocks this box: every lent run on 2026-11-08 failed."""
-    monkeypatch.setenv("HAI_RESEARCH_CLI", shlex.join(fake_cli()))
+    monkeypatch.setenv("PRONIS_RESEARCH_CLI", shlex.join(fake_cli()))
+    monkeypatch.delenv("PRONIS_RESEARCH_SEARXNG_URL", raising=False)
     monkeypatch.delenv("HAI_RESEARCH_SEARXNG_URL", raising=False)
     config = dataclasses.replace(config, searxng="http://searx.invalid:8888", research_sources=9)
     model = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: pytest.fail("model hit")))
@@ -228,10 +229,11 @@ async def test_a_failure_is_told_without_the_clis_text(config, sharing, fake_cli
     assert "127.0.0.1" not in text
 
 
-def test_the_default_command_is_the_checkouts_hai_research(monkeypatch, tmp_path):
+def test_the_default_command_is_the_checkouts_pronis_research(monkeypatch, tmp_path):
+    monkeypatch.delenv("PRONIS_RESEARCH_CLI", raising=False)
     monkeypatch.delenv("HAI_RESEARCH_CLI", raising=False)
-    assert guest_research.command(tmp_path / "hai-context") == [
-        str(tmp_path / "hai-research" / ".venv" / "bin" / "hai-research")
+    assert guest_research.command(tmp_path / "context") == [
+        str(tmp_path / "research" / ".venv" / "bin" / "pronis-research")
     ]
 
 

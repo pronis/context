@@ -1,5 +1,5 @@
 """The real upstream context window (window.py) and the request's own model, both read
-off the wire instead of trusted from HAI_CONTEXT_WINDOW alone or left unrecorded."""
+off the wire instead of trusted from PRONIS_CONTEXT_WINDOW alone or left unrecorded."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from context.window import CONFIGURED, MEASURED
 from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"
-AUTH = {"x-hai-token": TOKEN, "x-hai-session": "win-1"}
+AUTH = {"x-hai-token": TOKEN, "x-pronis-session": "win-1"}
 
 
 def payload(*contents: str) -> dict:

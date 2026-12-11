@@ -18,7 +18,7 @@ from context.tokens import estimate
 from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"
-HEADERS = {"x-hai-token": TOKEN, "x-hai-session": "s1"}
+HEADERS = {"x-hai-token": TOKEN, "x-pronis-session": "s1"}
 
 
 def _payload(text: str) -> dict:

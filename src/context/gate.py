@@ -7,7 +7,7 @@ guest request is sent: one guest at a time, logins taking turns, and behind the 
 `sharing.json` `priority` says: `strict`, never while an owner request is in flight, or
 `turns`, also after `guest_turn_after` owner requests started while a guest waited.
 
-A background request (`x-hai-priority: background`, sent by the owner's scheduled jobs) is
+A background request (`x-pronis-priority: background`, sent by the owner's scheduled jobs) is
 held here before it is sent, one at a time, behind whom `sharing.json` `background_yield`
 says: `everyone` (no owner request in flight, no guest running or waiting), `owner` (no owner
 request in flight; guests wait behind it as behind one), or `nobody` (an owner request). A
@@ -46,8 +46,8 @@ from context.wire import header
 PRIORITY_STRICT = "strict"
 PRIORITY_TURNS = "turns"
 OWNER = "owner"
-PRIORITY_HEADER = "x-hai-priority"
-KIND_HEADER = "x-hai-kind"
+PRIORITY_HEADER = "x-pronis-priority"
+KIND_HEADER = "x-pronis-kind"
 CODE_KIND = "code"
 BACKGROUND = "background"
 YIELD_EVERYONE = "everyone"
@@ -64,7 +64,7 @@ BACKGROUND_PRINCIPALS = frozenset({"evals", "scheduler"})  # benches and jobs, n
 
 def is_background(headers, who: str | None = None) -> bool:
     """Whether a request waits as a background job: its headers ask, it is coding work (only
-    the coding lane and scheduled jobs send `x-hai-kind: code`, and a run on code older than
+    the coding lane and scheduled jobs send `x-pronis-kind: code`, and a run on code older than
     its priority mark sends that alone), or `who` is a principal that only ever runs jobs."""
     return who in BACKGROUND_PRINCIPALS or \
         header(headers, PRIORITY_HEADER).strip().lower() == BACKGROUND or \

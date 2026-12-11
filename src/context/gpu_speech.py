@@ -30,7 +30,7 @@ DEFAULT_NEED_MIB = 5000
 # Covers a cold start and a long clip; the worker answers one request at a time.
 TIMEOUT = httpx.Timeout(120.0, connect=5.0)
 # Stopped after a swap, so the chat model can load again into the room the worker held.
-WHISPER_UNITS = ("hai-whisper-proxy.service", "hai-whisper.service")
+WHISPER_UNITS = ("pronis-whisper-proxy.service", "pronis-whisper.service")
 
 
 async def free_mib() -> int | None:
