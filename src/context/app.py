@@ -25,6 +25,7 @@ from context import pronis, thinking, toolcalls
 from context.auth import CREDENTIAL_HEADERS, GATEWAY, SURFACE, principal, redact
 from context.boxes import ANY_LOCAL, BoxLane, box_target, read_boxes, read_last
 from context.cloud import (
+    PASSTHROUGH_ONLY,
     PASSTHROUGH_PURPOSE,
     PASSTHROUGH_RESERVE_USD,
     PRINCIPAL_PURPOSES,
@@ -86,7 +87,7 @@ from context.ledger import (
     Ledger,
     local_today,
 )
-from context.modeltier import CARD_ALIASES, cleared
+from context.modeltier import CARD_ALIASES, cleared, params_b, ranking
 from context.own import FALL_THROUGH, OwnLane, Tailnet, any_local, card_name
 from context.policy import HISTORY, RETRIEVED
 from context.refine import CloudRefiner, Refiner
@@ -100,8 +101,10 @@ from context.remotes import (
 )
 from context.retry import CONTEXT_LENGTH_STATUSES, compact_body, is_context_length_error
 from context.reviews import Reviews
+from context.route import Candidate, choose, sorted_as
 from context.scroll import ScrollStore, Turn, message_text, session_key
 from context.slots import SlotClient, slot_filename
+from context.sorter import sort
 from context.store import TranscriptStore
 from context.tokenjuice import JuiceStash, parse_range, squeeze
 from context.tokens import TokenCounter, estimate
@@ -1017,7 +1020,8 @@ def create_app(
         principal may use the proxy, but a leaked token cannot buy cloud tokens for
         anything wider than its own job. The refusal is here, at the one door into the
         lane, rather than at the call sites that reach it."""
-        if who != GATEWAY and purpose not in PRINCIPAL_PURPOSES.get(who, ()):
+        if who != GATEWAY and (who in PASSTHROUGH_ONLY
+                               or purpose not in PRINCIPAL_PURPOSES.get(who, ())):
             return _error(
                 403,
                 f"principal {who!r} may not escalate to the cloud for {purpose!r}: that lane"
@@ -2137,6 +2141,57 @@ def create_app(
             return _error(400, "expected a JSON body naming the model to load", "invalid_request")
         return await own_lane.load(request.path_params["name"], model)
 
+    async def route(request: Request) -> Response:
+        """`{"kind", "weight", "local_only"?, "last"?}` -> the model "best" sends this turn to,
+        with the reason line (pronis D.200). With no kind, `{"text", "image"?}` is sorted by the
+        rules (`sorter.sort`). `last` is the talk's previous answer (`model`, `kind`, `weight`),
+        which the turn keeps when it can (route.choose). Read only: nothing is loaded, restored
+        or woken."""
+        if principal(request.headers, config.tokens) is None:
+            return _error(401, "local token missing or wrong", "invalid_api_key")
+        try:
+            asked = await request.json()
+        except ValueError:
+            asked = None
+        if not isinstance(asked, dict):
+            return _error(400, "expected a JSON object with kind and weight", "invalid_request")
+        local_only = asked.get("local_only")
+        if config.privacy.local_only:
+            local_only = "privacy mode"
+        elif not (isinstance(local_only, str) and local_only.strip()):
+            local_only = None
+        candidates = []
+        for row in await box_lane.models():
+            info = wire_field(row, "hai_box") or {}
+            if info.get("available") and info.get("chat", True):
+                candidates.append(Candidate(row["id"], bool(info.get("loaded")), info["box"]))
+        for row in await own_lane.models():
+            info = wire_field(row, "hai_shared") or {}
+            # A box another of the owner's computers holds; its card names no model to judge.
+            if info.get("available") and "/box/" in row["id"]:
+                candidates.append(Candidate(row["id"], bool(info.get("loaded")), info["remote"]))
+        stem = await card_name(client, config)
+        candidates.append(Candidate(CARD_ALIASES[0], bool(stem), "this computer",
+                                    size=params_b(stem or "nemotron-3-nano-4b")))
+        prefer, policy = ranking()
+        sorted_by = "caller"
+        if asked.get("kind") is None and isinstance(asked.get("text"), str):
+            found = sort(asked["text"], image=asked.get("image") is True)
+            asked = {**asked, "kind": found[0], "weight": found[1]}
+            sorted_by = "rules"
+        kind, weight = sorted_as(asked.get("kind"), asked.get("weight"))
+        cell = f"{kind}/{weight}"
+        last = asked.get("last")
+        last = (last.get("model"), last.get("kind"), last.get("weight")) \
+            if isinstance(last, dict) else None
+        lane = cloud_config.passthrough if cloud is not None else ()
+        picked = choose(kind, weight, candidates, prefer=prefer.get(cell),
+                        policy=policy, local_only=local_only, last=last,
+                        cloud_model=lane[0] if lane else None, cloud_slugs=lane)
+        return JSONResponse({"model": picked.model, "kind": picked.kind, "weight": picked.weight,
+                             "reason": picked.reason, "cloud": picked.cloud,
+                             "sorted_by": sorted_by})
+
     @asynccontextmanager
     async def lifespan(_: Starlette) -> AsyncIterator[None]:
         try:
@@ -2159,6 +2214,7 @@ def create_app(
             Route("/v1/context/sessions/{session}", session_view),
             Route("/v1/context/juice/{digest}", juice_retrieve),
             Route("/v1/cloud/ledger", cloud_ledger),
+            Route("/v1/route", route, methods=["POST"]),
             Route("/v1/cloud/egress", egress_stream),
             Route("/v1/chat/reasoning", reasoning_stream),
             Route("/v1/chat/stop", chat_stop, methods=["POST"]),
