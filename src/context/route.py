@@ -80,8 +80,9 @@ def choose(kind: object, weight: object, candidates: list[Candidate], *,
                               cloud=True)  # fmt: skip
             continue
         if found := next((c for c in fits if _same(c.model, wanted)), None):
+            name = found.model.rsplit("/", 1)[-1]
             return Choice(found.model, kind, weight,
-                          f"{cell}: {found.model.rsplit('/', 1)[-1]} on {found.where}, your ranking")
+                          f"{cell}: {name} on {found.where}, your ranking")
 
     if fits:
         if weight == "light":
@@ -96,7 +97,8 @@ def choose(kind: object, weight: object, candidates: list[Candidate], *,
 
     if cloud_ok and cloud_model:
         return Choice(cloud_model, kind, weight,
-                      f"{cell}: no local model is cleared for {kind}, so {cloud_model} in the cloud",
+                      f"{cell}: no local model is cleared for {kind},"
+                      f" so {cloud_model} in the cloud",
                       cloud=True)  # fmt: skip
     why = (f"kept local ({local_only})" if local_only
            else "the cloud is off in your setting" if policy == "never"

@@ -89,7 +89,6 @@ from context.ledger import (
 from context.modeltier import CARD_ALIASES, cleared, params_b, ranking
 from context.own import FALL_THROUGH, OwnLane, Tailnet, any_local, card_name
 from context.policy import HISTORY, RETRIEVED
-from context.route import Candidate, choose, sorted_as
 from context.refine import CloudRefiner, Refiner
 from context.remotes import (
     ANY_LENT,
@@ -101,6 +100,7 @@ from context.remotes import (
 )
 from context.retry import CONTEXT_LENGTH_STATUSES, compact_body, is_context_length_error
 from context.reviews import Reviews
+from context.route import Candidate, choose, sorted_as
 from context.scroll import ScrollStore, Turn, message_text, session_key
 from context.slots import SlotClient, slot_filename
 from context.store import TranscriptStore
