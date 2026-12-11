@@ -146,6 +146,8 @@ PRINCIPAL_PURPOSES: dict[str, tuple[str, ...]] = {
     "research": ("reason", "cheap"),
     # The omp agents' own token: the pass-through their cloud tiers call through.
     "omp": (PASSTHROUGH_PURPOSE,),
+    # The benches' token: the routing battery measures cloud models as arms (pronis D.198).
+    "evals": (PASSTHROUGH_PURPOSE,),
 }
 
 

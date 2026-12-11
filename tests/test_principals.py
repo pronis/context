@@ -222,3 +222,21 @@ async def test_the_omp_agents_spend_on_the_code_lane_and_nothing_wider(config, u
     assert coded.status_code == 200
     assert escalated.status_code == 403
     assert [row["purpose"] for row in app.state.ledger.entries()] == ["code"]
+
+
+async def test_the_bench_token_measures_cloud_models_on_the_pass_through_lane_only(config, upstream):
+    """`evals` (the routing battery, pronis D.198) reaches a pass-through model under the same
+    caps and ledger, and still may not escalate: its spend is a measured arm, nothing wider."""
+    from context.cloud import PASSTHROUGH_MODELS
+
+    app = create_app(replace(config, tokens={GATEWAY: TOKEN, "evals": "evals-only-secret"}),
+                     httpx.AsyncClient(transport=upstream))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://ctx") as bench:
+        measured = await bench.post(CHAT, json={**PAYLOAD, "model": PASSTHROUGH_MODELS[0]},
+                                    headers={"authorization": "Bearer evals-only-secret"})
+        escalated = await bench.post(CHAT, json=PAYLOAD, headers=escalation("evals-only-secret"))
+
+    assert measured.status_code == 200
+    assert escalated.status_code == 403
+    assert [row["purpose"] for row in app.state.ledger.entries()] == ["code"]
