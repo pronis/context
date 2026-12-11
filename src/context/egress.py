@@ -67,8 +67,8 @@ PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 # counts as egress here, same as the public internet.
 LOCAL_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "0.0.0.0"})
 
-LOCAL_ONLY_ENV = "HAI_CONTEXT_LOCAL_ONLY"
-EXEMPT_ENV = "HAI_CONTEXT_LOCAL_ONLY_EXEMPT"
+LOCAL_ONLY_ENV = "PRONIS_CONTEXT_LOCAL_ONLY"
+EXEMPT_ENV = "PRONIS_CONTEXT_LOCAL_ONLY_EXEMPT"
 
 # Ordered, low to high; `raised` never runs off the end.
 RISK_LEVELS = ("low", "medium", "high", "critical")

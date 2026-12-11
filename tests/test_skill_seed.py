@@ -32,7 +32,7 @@ def _write_skill(
 def agent_skills(tmp_path, monkeypatch):
     """The agents' skill library, empty and in tmp: never the real `~/.agents/skills`."""
     library = tmp_path / "agent_skills"
-    monkeypatch.setenv("HAI_AGENT_SKILLS", str(library))
+    monkeypatch.setenv("PRONIS_AGENT_SKILLS", str(library))
     return library
 
 
@@ -98,7 +98,7 @@ def test_discovers_personal_and_plugin_skills(claude_dir):
 
 
 def test_the_default_claude_dir_follows_the_setting(claude_dir, monkeypatch):
-    monkeypatch.setenv("HAI_CLAUDE_CONFIG_DIR", str(claude_dir))
+    monkeypatch.setenv("PRONIS_CLAUDE_CONFIG_DIR", str(claude_dir))
     docs, _ = skill_seed.discover_skills()
     assert {doc.name for doc in docs} == {"systematic-debugging", "verification-before-completion"}
 

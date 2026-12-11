@@ -149,9 +149,9 @@ def test_a_sizeless_id_keeps_the_default_of_every_kind_but_code():
 
 
 def test_the_code_floor_env_override_still_moves_only_code(monkeypatch):
-    monkeypatch.setenv("HAI_CODE_MIN_PARAMS_B", "40")
+    monkeypatch.setenv("PRONIS_CODE_MIN_PARAMS_B", "40")
     assert not cleared("mystery-35b", "code") and cleared("mystery-35b", "reasoning")
-    monkeypatch.setenv("HAI_CODE_MIN_PARAMS_B", "8")
+    monkeypatch.setenv("PRONIS_CODE_MIN_PARAMS_B", "8")
     assert cleared("mystery-8b", "code") and not cleared("mystery-8b", "reasoning")
 
 
@@ -274,7 +274,7 @@ async def test_a_model_under_the_size_floor_may_not_code_until_the_owner_says_so
 ):
     """2026-11-22, the owner: a model the table does not know codes by default only when its
     id names a size past the floor; under it, `code` waits for his file, every other kind not."""
-    monkeypatch.setenv("HAI_CODE_MIN_PARAMS_B", "40")
+    monkeypatch.setenv("PRONIS_CODE_MIN_PARAMS_B", "40")
     unknown = "box/tiiny/Ornith-1.0-35B"
     async with talk(owner) as c:
         refused = await within(c.post(CHAT, json=chat(model=unknown, stream=False), headers=CODE))
@@ -282,7 +282,8 @@ async def test_a_model_under_the_size_floor_may_not_code_until_the_owner_says_so
                                     headers={**CODE, "x-hai-kind": "reasoning"}))
         capabilities_file.write_text(json.dumps({"models": {"Ornith-1.0-35B": ["code"]}}))
         cleared = await within(c.post(CHAT, json=chat(model=unknown, stream=False), headers=CODE))
-        monkeypatch.delenv("HAI_CODE_MIN_PARAMS_B")
+        monkeypatch.delenv("PRONIS_CODE_MIN_PARAMS_B")
+        monkeypatch.delenv("HAI_CODE_MIN_PARAMS_B", raising=False)
         capabilities_file.unlink()
         by_size = await within(c.post(CHAT, json=chat(model=unknown, stream=False), headers=CODE))
     assert refused.status_code == 422 and refused.json()["error"]["code"] == "model_not_cleared"

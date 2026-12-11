@@ -230,7 +230,7 @@ def _anneal_major() -> int:
 def test_the_real_anneal_binary_wraps_the_way_this_backend_expects(memory_registry, tmp_path):
     """prepare → token, a malformed save refused, cancel releases, a real save lands."""
     db = tmp_path / "memory.db"
-    # Created open, as hai-gateway.service creates the composition's store (machine/boot),
+    # Created open, as pronis-gateway.service creates the composition's store (machine/boot),
     # with its fallback: an anneal before 1.0 has no baton and refuses `--no-baton`.
     init = ["anneal-memory", "--db", str(db), "init"]
     if subprocess.run([*init, "--no-baton"], capture_output=True).returncode:

@@ -471,7 +471,9 @@ def test_the_pinned_table_names_one_model_per_purpose():
 
 
 def test_a_model_can_be_repinned_by_environment():
-    config = CloudConfig.from_env({"HAI_CLOUD_MODEL_LONG_CONTEXT": "meta-llama/llama-4-maverick"})
+    config = CloudConfig.from_env(
+        {"PRONIS_CLOUD_MODEL_LONG_CONTEXT": "meta-llama/llama-4-maverick"}
+    )
 
     assert config.route_for("long-context").model == "meta-llama/llama-4-maverick"
     assert config.route_for("code").model == "qwen/qwen3-coder"
@@ -546,9 +548,9 @@ async def test_the_thinking_routes_ask_for_low_effort_thinking(client, upstream)
 
 async def test_an_escalation_has_a_read_timeout_the_owner_can_set(config, upstream):
     """The shared client waits forever on a read; a hung cloud answer held the call and its
-    reservation open for good. Default 120 s, `HAI_CLOUD_TIMEOUT_S` sets it."""
+    reservation open for good. Default 120 s, `PRONIS_CLOUD_TIMEOUT_S` sets it."""
     assert CloudConfig.from_env({}).timeout_s == 120.0
-    assert CloudConfig.from_env({"HAI_CLOUD_TIMEOUT_S": "7"}).timeout_s == 7.0
+    assert CloudConfig.from_env({"PRONIS_CLOUD_TIMEOUT_S": "7"}).timeout_s == 7.0
     app = create_app(
         replace(config, cloud=replace(config.cloud, timeout_s=7.0)),
         httpx.AsyncClient(transport=upstream),

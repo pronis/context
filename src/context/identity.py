@@ -8,7 +8,7 @@ The engine's `SystemPromptBuilder` is what normally puts SOUL.md in front of a
 model, so every caller that reaches a model *without* going through the agent
 loop runs with no constitution at all. That is not an edge: it is the coding
 judge (`background/plugin.py` sends a lone user message), the research
-synthesiser (`hai-research/synth.py` sends its own local system prompt) and the
+synthesiser (`research/synth.py` sends its own local system prompt) and the
 cloud escalation lane (no agent loop by construction). The judge grading an
 unattended coding run is about as decision-facing as this box gets, and it has
 been doing it with none of the owner's rules in front of it.
@@ -50,7 +50,7 @@ UNAUTHENTICATED = "unknown"
 
 
 def personas_root() -> Path:
-    return Path(pronis.env("HAI_PERSONAS_ROOT") or Path.home() / ".openjarvis" / "personas")
+    return Path(pronis.env("PRONIS_PERSONAS_ROOT") or Path.home() / ".openjarvis" / "personas")
 
 
 def resolve_audience(claimed: str | None, principal: str | None) -> str | None:

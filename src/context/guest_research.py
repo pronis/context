@@ -4,8 +4,8 @@ A run is hai-research's own CLI in a subprocess (the pattern hai-surface's resea
 never an import: `ask --no-save --no-critic --where web --depth <d>`. So a lent run reads the
 web only (never the owner's code, docs or vault), writes nothing on this box, and never calls
 the critic, which is a cloud model: a guest's question does not leave the box or spend the
-owner's budget. Its model calls go back through this door as the guest (`HAI_RESEARCH_PROXY`,
-`HAI_RESEARCH_HEADERS`), so they wait at the same gate, count against the guest's daily
+owner's budget. Its model calls go back through this door as the guest (`PRONIS_RESEARCH_PROXY`,
+`PRONIS_RESEARCH_HEADERS`), so they wait at the same gate, count against the guest's daily
 tokens, and are refused while another program holds the graphics card.
 
 One run at a time across every guest: a run is minutes of the model, and a second one would
@@ -40,8 +40,8 @@ TIMEOUT_S = {"normal": 600.0, "extended": 1500.0}
 # tell them from the same guest's chats: Tailscale Serve passes a client's own headers through,
 # so the header alone proves nothing, the key does.
 KEY_HEADER = "x-hai-lent-research"
-#: From `hai-context/`, the checkout layout the composition runs from.
-DEFAULT_COMMAND = "../hai-research/.venv/bin/hai-research"
+#: From `context/`, the checkout layout the composition runs from.
+DEFAULT_COMMAND = "../research/.venv/bin/pronis-research"
 #: The door's search fallback, `hai-research search`: one ddgs query takes about two seconds.
 SEARCH_TIMEOUT_S = 20.0
 SEARCH_RESULTS = 10
@@ -70,7 +70,7 @@ TOOL = {
 
 #: hai-research prints each step on stderr behind this prefix when `PROGRESS_ENV` is set
 #: (`synth.progress`); the run's caller sees them as MCP progress notifications.
-PROGRESS_ENV = "HAI_RESEARCH_PROGRESS"
+PROGRESS_ENV = "PRONIS_RESEARCH_PROGRESS"
 PROGRESS_PREFIX = "progress: "
 Progress = Callable[[str], Awaitable[None]]
 
@@ -82,8 +82,8 @@ REPORT = ("Tell the person the research failed and why; do not run the research 
 
 
 def command(repo_root: Path | None = None) -> list[str]:
-    """The CLI's argv: `HAI_RESEARCH_CLI` (the name hai-surface reads), else the checkout's."""
-    argv = shlex.split(pronis.env("HAI_RESEARCH_CLI") or DEFAULT_COMMAND)
+    """The CLI's argv: `PRONIS_RESEARCH_CLI` (the name hai-surface reads), else the checkout's."""
+    argv = shlex.split(pronis.env("PRONIS_RESEARCH_CLI") or DEFAULT_COMMAND)
     root = repo_root or Path(__file__).resolve().parents[2]
     if argv and not Path(argv[0]).is_absolute():
         argv[0] = os.path.normpath(root / argv[0])
@@ -119,11 +119,11 @@ def child_env(
     headers = {login_header: login, **({KEY_HEADER: key} if key else {})}
     env = {
         **os.environ,
-        "HAI_RESEARCH_PROXY": door_url,
-        "HAI_RESEARCH_HEADERS": json.dumps(headers),
+        "PRONIS_RESEARCH_PROXY": door_url,
+        "PRONIS_RESEARCH_HEADERS": json.dumps(headers),
     }
     if searxng:
-        env["HAI_RESEARCH_SEARXNG_URL"] = searxng
+        env["PRONIS_RESEARCH_SEARXNG_URL"] = searxng
     return env
 
 

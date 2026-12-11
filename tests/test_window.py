@@ -1,5 +1,5 @@
 """The real upstream context window (window.py) and the request's own model, both read
-off the wire instead of trusted from HAI_CONTEXT_WINDOW alone or left unrecorded."""
+off the wire instead of trusted from PRONIS_CONTEXT_WINDOW alone or left unrecorded."""
 
 from __future__ import annotations
 

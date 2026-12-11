@@ -30,7 +30,7 @@ def personas(tmp_path, monkeypatch):
     for folder, text in (("owner/reasoning", JUDGE_SOUL), ("owner", OWNER_SOUL)):
         (tmp_path / folder).mkdir(parents=True, exist_ok=True)
         (tmp_path / folder / "SOUL.md").write_text(text)
-    monkeypatch.setenv("HAI_PERSONAS_ROOT", str(tmp_path))
+    monkeypatch.setenv("PRONIS_PERSONAS_ROOT", str(tmp_path))
     return tmp_path
 
 

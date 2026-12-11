@@ -59,15 +59,15 @@ from context.remotes import tailnet_url
 from context.thinking import StreamFailed, gather
 
 logger = logging.getLogger(__name__)
-DEFAULT_BOXES_FILE = "~/.config/hai/boxes.json"
-DEFAULT_KEY_DIR = "~/.config/hai/credentials"
+DEFAULT_BOXES_FILE = "~/.config/pronis/boxes.json"
+DEFAULT_KEY_DIR = "~/.config/pronis/credentials"
 # The chat model each box last ran, so the guest door still lends it while the box is idle.
-DEFAULT_LAST_FILE = "~/.local/state/hai/box-last.json"
+DEFAULT_LAST_FILE = "~/.local/state/pronis/box-last.json"
 # What each box ran before a guest allowed to pick its model swapped it (`wake`), put back after.
-DEFAULT_SWAP_FILE = "~/.local/state/hai/box-swapped.json"
+DEFAULT_SWAP_FILE = "~/.local/state/pronis/box-swapped.json"
 #: When each box's rest ends (epoch seconds), so a restart right after long work, which is when
 #: git_sync's restart lands (a bench just ended), does not wipe the rest that keeps it cool.
-DEFAULT_REST_FILE = "~/.local/state/hai/box-rest.json"
+DEFAULT_REST_FILE = "~/.local/state/pronis/box-rest.json"
 RESTORE_POLL_S = 30.0
 PREFIX = "box/"
 #: A chat naming this answers on the model running on the owner's box, else on this box's own
@@ -159,16 +159,16 @@ def _rest(entry: dict, key: str, most: float, absent: float = 0.0) -> float | No
 
 
 def boxes_path() -> Path:
-    return Path(pronis.env("HAI_BOXES_FILE", DEFAULT_BOXES_FILE)).expanduser()
+    return Path(pronis.env("PRONIS_BOXES_FILE", DEFAULT_BOXES_FILE)).expanduser()
 
 
 def key_path(name: str) -> Path:
-    base = Path(pronis.env("HAI_BOX_KEY_DIR", DEFAULT_KEY_DIR)).expanduser()
+    base = Path(pronis.env("PRONIS_BOX_KEY_DIR", DEFAULT_KEY_DIR)).expanduser()
     return base / f"box-{name}"
 
 
 def last_path() -> Path:
-    return Path(pronis.env("HAI_BOX_LAST_FILE", DEFAULT_LAST_FILE)).expanduser()
+    return Path(pronis.env("PRONIS_BOX_LAST_FILE", DEFAULT_LAST_FILE)).expanduser()
 
 
 def read_last() -> dict[str, dict]:
@@ -183,7 +183,7 @@ def read_last() -> dict[str, dict]:
 
 
 def rest_path() -> Path:
-    return Path(pronis.env("HAI_BOX_REST_FILE", DEFAULT_REST_FILE)).expanduser()
+    return Path(pronis.env("PRONIS_BOX_REST_FILE", DEFAULT_REST_FILE)).expanduser()
 
 
 def read_rest() -> dict[str, float]:
@@ -216,7 +216,7 @@ def write_rest(name: str, until: float) -> None:
 
 
 def swap_path() -> Path:
-    return Path(pronis.env("HAI_BOX_SWAP_FILE", DEFAULT_SWAP_FILE)).expanduser()
+    return Path(pronis.env("PRONIS_BOX_SWAP_FILE", DEFAULT_SWAP_FILE)).expanduser()
 
 
 def read_swapped() -> dict[str, dict]:

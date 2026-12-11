@@ -37,7 +37,7 @@ from context.egress import (
 from context.guests import STRICT_HEADER, ReleasingStream
 from context.wire import wire_field
 
-DEFAULT_REMOTES_FILE = "~/.config/hai/remotes.json"
+DEFAULT_REMOTES_FILE = "~/.config/pronis/remotes.json"
 PREFIX = "shared/"
 #: The first model any remote lends right now, resolved per call (`RemoteLane.first`): a
 #: name a tier can carry without naming a friend (background/tiers.toml `any-shared`).
@@ -56,7 +56,7 @@ LIST_SECONDS = 3.0
 
 
 def remotes_path() -> Path:
-    return Path(pronis.env("HAI_REMOTES_FILE", DEFAULT_REMOTES_FILE)).expanduser()
+    return Path(pronis.env("PRONIS_REMOTES_FILE", DEFAULT_REMOTES_FILE)).expanduser()
 
 
 def tailnet_url(raw: object) -> str | None:

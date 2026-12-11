@@ -276,7 +276,7 @@ def test_local_only_refuses_a_non_local_forwarding_upstream_too(tmp_path, upstre
         create_app(config, httpx.AsyncClient(transport=upstream))
 
     assert "models.example.com" in str(raised.value)
-    assert "HAI_CONTEXT_UPSTREAM=http://models.example.com:8080" in str(raised.value)
+    assert "PRONIS_CONTEXT_UPSTREAM=http://models.example.com:8080" in str(raised.value)
 
 
 def test_local_only_with_nothing_cloud_configured_boots(tmp_path, upstream):

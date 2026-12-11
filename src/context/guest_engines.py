@@ -38,8 +38,8 @@ from context.config import Config
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_COMMAND = "../EvolveJarvis/.venv/bin/jarvis"
-DEFAULT_ROOT = "~/.local/state/hai/guest-engines"
+DEFAULT_COMMAND = "../engine/.venv/bin/jarvis"
+DEFAULT_ROOT = "~/.local/state/pronis/guest-engines"
 # The phone app's WebView origins. A website never is one: it would carry the viewer's
 # Tailscale identity to the owner's engine.
 APP_ORIGINS = ("http://tauri.localhost", "https://tauri.localhost", "tauri://localhost")

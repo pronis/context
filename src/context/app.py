@@ -117,11 +117,11 @@ BUSY_MAX_S = 48 * 3600
 BUSY_MAX_MODELS = 50
 #: Where the declared ends are kept, so a restart of this service (a sync, the cockpit's restart
 #: button) does not forget a long job that is still running.
-DEFAULT_BUSY_FILE = "~/.local/state/hai/busy.json"
+DEFAULT_BUSY_FILE = "~/.local/state/pronis/busy.json"
 
 
 def busy_path() -> Path:
-    return Path(pronis.env("HAI_BUSY_FILE", DEFAULT_BUSY_FILE)).expanduser()
+    return Path(pronis.env("PRONIS_BUSY_FILE", DEFAULT_BUSY_FILE)).expanduser()
 
 
 def _until_or_refusal(raw: object) -> float | None | Response:
@@ -498,7 +498,7 @@ def create_app(
     # here, at boot, and the error names the service and the config line that enables it.
     if not is_local(config.upstream):
         config.privacy.refuse(
-            service_of(config.upstream), f"HAI_CONTEXT_UPSTREAM={config.upstream}"
+            service_of(config.upstream), f"PRONIS_CONTEXT_UPSTREAM={config.upstream}"
         )
     store = TranscriptStore(config.db_path)
     scroll = ScrollStore(config.db_path, window_tokens=config.window_tokens)
@@ -1029,7 +1029,7 @@ def create_app(
             return _error(
                 400,
                 f"no pinned model for purpose {purpose!r} (known: {known};"
-                " 'auto' needs HAI_CLOUD_ALLOW_AUTO=1) — a call whose model we cannot name"
+                " 'auto' needs PRONIS_CLOUD_ALLOW_AUTO=1) — a call whose model we cannot name"
                 " in advance does not leave",
                 "unknown_purpose",
             )

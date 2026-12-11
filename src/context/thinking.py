@@ -33,7 +33,7 @@ LANES = (CHAT, RESEARCH)
 
 def settings_file() -> Path:
     return Path(
-        pronis.env("HAI_THINKING_FILE") or Path.home() / ".config/hai/thinking.json"
+        pronis.env("PRONIS_THINKING_FILE") or Path.home() / ".config/pronis/thinking.json"
     )
 
 

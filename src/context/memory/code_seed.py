@@ -169,7 +169,7 @@ def discover_local_repos(github_dir: Path = DEFAULT_GITHUB_DIR) -> list[CodeCapa
     """Every git repo under `github_dir`, and every repo directly inside one of those.
 
     One level down, because a composition root keeps its sidecars as nested
-    checkouts (hai-os holds hai-context, hai-voice, EvolveJarvis and the rest,
+    checkouts (hai-os holds hai-context, hai-voice, engine and the rest,
     since 2026-09-08), and each is a capability of its own.
     """
     capabilities = []

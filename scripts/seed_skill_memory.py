@@ -7,7 +7,7 @@ Needs a real embedder: this writes real pages, so unlike the test suite it
 calls the deployment's `nomic-embed-text` over Ollama, not a fake. Run it
 whenever the skill set changes; it is safe to re-run.
 
-    HAI_MEMORYFIELD_ROOT=~/.hai/memoryfield python3 scripts/seed_skill_memory.py
+    PRONIS_MEMORYFIELD_ROOT=~/.hai/memoryfield python3 scripts/seed_skill_memory.py
 """
 
 from __future__ import annotations
@@ -23,10 +23,10 @@ from context.memory.skill_seed import DEFAULT_CLAUDE_DIR, seed  # noqa: E402
 
 
 def main() -> int:
-    root = pronis.env("HAI_MEMORYFIELD_ROOT")
+    root = pronis.env("PRONIS_MEMORYFIELD_ROOT")
     if not root:
         print(
-            "seed_skill_memory: set HAI_MEMORYFIELD_ROOT to the memoryfield directory",
+            "seed_skill_memory: set PRONIS_MEMORYFIELD_ROOT to the memoryfield directory",
             file=sys.stderr,
         )
         return 1
@@ -34,8 +34,8 @@ def main() -> int:
     field = open_field(
         root,
         ollama_embedder(
-            model=pronis.env("HAI_MEMORYFIELD_EMBED_MODEL", "nomic-embed-text"),
-            url=pronis.env("HAI_OLLAMA_URL", "http://127.0.0.1:11434"),
+            model=pronis.env("PRONIS_MEMORYFIELD_EMBED_MODEL", "nomic-embed-text"),
+            url=pronis.env("PRONIS_OLLAMA_URL", "http://127.0.0.1:11434"),
         ),
     )
     try:
