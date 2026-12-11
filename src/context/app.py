@@ -512,11 +512,18 @@ def create_app(
     counter = TokenCounter(client, config.upstream, config.llama_backend)
     window_probe = WindowProbe(client, config.upstream, config.window_tokens)
     slots = SlotClient(client, config.upstream, n_parallel=config.slot_parallel)
-    # The proxy-wide privacy mode governs; `CloudUpstream.__init__` is where it refuses. The
-    # cloud upstream is built only when there is a key, so a private box with no cloud
-    # configured has nothing to refuse and boots.
+    # The proxy-wide privacy mode governs. A key under privacy mode leaves the cloud off and
+    # the box answering locally (privacy mode ships on, and a key may be added later, pronis
+    # D.198); both cloud lanes then answer 503 `privacy_mode` with `cloud_held`.
+    # `CloudUpstream.__init__` still refuses, should anything else try to build one.
     cloud_config = replace(config.cloud, privacy=config.privacy)
-    cloud = CloudUpstream(client, cloud_config) if cloud_config.configured else None
+    cloud_held = cloud_config.configured and config.privacy.held(
+        cloud_config.service,
+        "the cloud key in CREDENTIALS_DIRECTORY/openrouter or OPENROUTER_API_KEY")
+    if cloud_held:
+        logger.warning("the cloud is off: %s", cloud_held)
+    cloud = CloudUpstream(client, cloud_config) if cloud_config.configured and not cloud_held \
+        else None
     def caps_now() -> Caps:
         """The caps in force for this call: the owner's published numbers over
         the configured ones, field by field.
@@ -553,7 +560,7 @@ def create_app(
     # or the policy is on and cloud is configured; either way it only ever runs when
     # `config.doubleshot_when` says to fire for this turn.
     doubleshot = doubleshot_refiner
-    if doubleshot is None and config.doubleshot_when != DOUBLESHOT_OFF and cloud_config.configured:
+    if doubleshot is None and config.doubleshot_when != DOUBLESHOT_OFF and cloud is not None:
         doubleshot = CloudRefiner(cloud_config)
     # concepts.py's composition seam: which sources are enabled is config, the concepts
     # themselves are data a caller supplies (no corpus reader lives in this sidecar).
@@ -1016,7 +1023,9 @@ def create_app(
             )
         reason = header(request.headers, REASON_HEADER, "").strip() or "unstated"
         task = header(request.headers, TASK_HEADER, "").strip() or key
-        if not config.cloud.configured:
+        if cloud_held:
+            return _error(503, cloud_held, "privacy_mode")
+        if cloud is None:
             return _error(
                 503,
                 "no cloud upstream configured: the key is read at start from systemd-creds"
@@ -1188,6 +1197,8 @@ def create_app(
                 f" {GATEWAY}'s, and cloud.PRINCIPAL_PURPOSES names what else may use it",
                 "principal_forbidden",
             )
+        if cloud_held:
+            return _error(503, cloud_held, "privacy_mode")
         if cloud is None:
             return _error(
                 503,

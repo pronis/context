@@ -110,17 +110,22 @@ class Privacy:
             exempt=tuple(name.strip() for name in names.split(",") if name.strip()),
         )
 
-    def refuse(self, service: str, enabled_by: str) -> None:
-        """Raise unless this service may be constructed. Called from the constructor of the
-        upstream itself, so the refusal happens at boot and names what to change."""
+    def held(self, service: str, enabled_by: str) -> str | None:
+        """Why this service may not be constructed, naming what to change; None if it may."""
         if not self.local_only or service in self.exempt:
-            return
-        raise LocalOnlyError(
+            return None
+        return (
             f"privacy mode ({LOCAL_ONLY_ENV}=1) refuses to construct the non-local upstream"
             f" {service!r}, enabled by {enabled_by}. Remove that line, unset {LOCAL_ONLY_ENV},"
             f" or name the service in {EXEMPT_ENV} (exemptions now:"
             f" {', '.join(self.exempt) or 'none'})."
         )
+
+    def refuse(self, service: str, enabled_by: str) -> None:
+        """Raise unless this service may be constructed. Called from the constructor of the
+        upstream itself, so the refusal happens at boot and names what to change."""
+        if (why := self.held(service, enabled_by)) is not None:
+            raise LocalOnlyError(why)
 
 
 @dataclass(frozen=True)

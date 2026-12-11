@@ -51,8 +51,9 @@ host = "http://127.0.0.1:18701"
 
 # ---------------------------------------------------------------------------
 # Privacy mode. With this on, the proxy refuses to *construct* any non-local
-# upstream and fails at boot naming it — the escalation lane above, and
-# HAI_CONTEXT_UPSTREAM if it points anywhere but loopback:
+# upstream: a cloud key is left unused (both cloud lanes answer 503
+# privacy_mode, the box keeps answering locally), and an HAI_CONTEXT_UPSTREAM
+# pointing anywhere but loopback fails at boot naming it:
 #
 #   HAI_CONTEXT_LOCAL_ONLY=1
 #   HAI_CONTEXT_LOCAL_ONLY_EXEMPT=          # empty by default; comma-separated hosts

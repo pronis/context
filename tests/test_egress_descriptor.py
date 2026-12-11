@@ -256,17 +256,31 @@ def local_config(tmp_path, **overrides) -> Config:
     return Config(**{**fields, **overrides})
 
 
-def test_local_only_boot_with_a_cloud_upstream_configured_fails_at_start(tmp_path, upstream):
+async def test_local_only_with_a_cloud_key_boots_with_the_cloud_off(tmp_path, upstream, caplog):
+    """Privacy mode on by default meets a key added later (pronis D.198): the box keeps
+    answering locally, and both cloud lanes say why they are off instead of the service
+    refusing to start."""
+    from context.cloud import PASSTHROUGH_MODELS
+
     config = local_config(tmp_path, cloud=CloudConfig(api_key=CLOUD_KEY))
+    with caplog.at_level("WARNING"):
+        app = create_app(config, httpx.AsyncClient(transport=upstream))
+    assert "openrouter.ai" in caplog.text and LOCAL_ONLY_ENV in caplog.text
 
-    with pytest.raises(LocalOnlyError) as raised:
-        create_app(config, httpx.AsyncClient(transport=upstream))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://ctx") as client:
+        local = await client.post(CHAT, json=PAYLOAD, headers=AUTH)
+        escalated = await client.post(CHAT, json=PAYLOAD, headers=ESCALATE)
+        passed = await client.post(CHAT, json={**PAYLOAD, "model": PASSTHROUGH_MODELS[0]},
+                                   headers=AUTH)
 
-    message = str(raised.value)
-    # The refusal names the upstream, the config line that enables it, and the way out.
-    assert "openrouter.ai" in message
-    assert "OPENROUTER_API_KEY" in message
-    assert LOCAL_ONLY_ENV in message and EXEMPT_ENV in message
+    assert local.status_code == 200
+    for refused in (escalated, passed):
+        assert refused.status_code == 503, refused.text
+        assert refused.json()["error"]["code"] == "privacy_mode"
+        # The way out is named: which variable, and the exemption for one service.
+        assert LOCAL_ONLY_ENV in refused.json()["error"]["message"]
+    assert upstream.cloud_requests == []
 
 
 def test_local_only_refuses_a_non_local_forwarding_upstream_too(tmp_path, upstream):
