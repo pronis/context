@@ -261,8 +261,10 @@ def provenance_of(message: dict) -> str:
 # The engine names what a conversation holds of the owner's: notes, messages, mail, or what
 # looks like PII or a secret. Such a conversation never leaves the owner's own computers, to a
 # friend's box or a cloud model, unless the engine asked and the owner said yes.
-# Read from the `x-pronis-*` headers alone.
+# The label is read in its old spelling too: an engine process still on the code from before the
+# rename sends only that one, and missing it would let private text out. The owner's yes is not.
 TAINT_HEADER = "x-pronis-taint"
+OLD_TAINT_HEADER = "x-hai-taint"
 PRIVATE_OK_HEADER = "x-pronis-private-ok"
 PRIVATE_LABELS = frozenset({"user_private", "pii", "secret"})
 PRIVATE_REFUSAL = "private_context"
@@ -270,7 +272,8 @@ PRIVATE_REFUSAL = "private_context"
 
 def private_unapproved(headers: Mapping[str, str]) -> str:
     """The private labels a request carries without the owner's yes, joined; "" when none."""
-    said = {label.strip().lower() for label in headers.get(TAINT_HEADER, "").split(",")}
+    sent = f"{headers.get(TAINT_HEADER, '')},{headers.get(OLD_TAINT_HEADER, '')}"
+    said = {label.strip().lower() for label in sent.split(",")}
     labels = said & PRIVATE_LABELS
     if not labels or headers.get(PRIVATE_OK_HEADER, "").strip() == "1":
         return ""

@@ -71,3 +71,13 @@ def test_both_token_spellings_are_redacted_in_the_transcript():
     got = redact({"x-pronis-token": "secret", "X-Hai-Token": "secret", "x-pronis-task": "t"})
     assert got == {"x-pronis-token": "<redacted>", "X-Hai-Token": "<redacted>",
                    "x-pronis-task": "t"}
+
+
+def test_private_text_is_held_back_under_either_spelling_and_only_the_new_yes_frees_it():
+    from context.egress import private_unapproved
+
+    assert private_unapproved({"x-hai-taint": "external,user_private"}) == "user_private"
+    assert private_unapproved({"x-pronis-taint": "external", "x-hai-taint": "pii"}) == "pii"
+    assert private_unapproved({"x-hai-taint": "pii", "x-hai-private-ok": "1"}) == "pii"
+    assert private_unapproved({"x-hai-taint": "pii", "x-pronis-private-ok": "1"}) == ""
+    assert private_unapproved({"x-hai-taint": "external"}) == ""

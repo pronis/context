@@ -33,6 +33,8 @@ ALLOWED: list[tuple[str, str, str]] = [
     ("src/context/auth.py", r"x-hai-token",
      "the list that masks a credential keeps both spellings: a list that protects is never"
      " narrowed"),
+    ("src/context/egress.py", r"x-hai-taint",
+     "the label that keeps private text off the cloud: a check that only refuses is never narrowed"),
     ("src/context/guest_research.py", r"HAI_RESEARCH_SEARXNG_URL",
      "the variable stripped from a child's environment keeps both names: an old env file may"
      " still hold it"),
