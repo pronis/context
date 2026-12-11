@@ -262,8 +262,7 @@ def provenance_of(message: dict) -> str:
 # The engine names what a conversation holds of the owner's: notes, messages, mail, or what
 # looks like PII or a secret. Such a conversation never leaves the owner's own computers, to a
 # friend's box or a cloud model, unless the engine asked and the owner said yes.
-# Spelled the old way for wire.header, which also reads (and prefers) x-pronis-taint and
-# x-pronis-private-ok, the spelling the engine sends.
+# Read through wire.header, so an engine still sending x-hai-taint or x-hai-private-ok counts too.
 TAINT_HEADER = "x-pronis-taint"
 PRIVATE_OK_HEADER = "x-pronis-private-ok"
 PRIVATE_LABELS = frozenset({"user_private", "pii", "secret"})
