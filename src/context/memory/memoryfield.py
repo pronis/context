@@ -131,7 +131,7 @@ def _private_words() -> list[tuple[str, str]]:
     `PRONIS_PRIVATE_WORDS` (default `~/.config/pronis/private-words.txt`) is the owner's own
     list, one word or name per line, `#` for a comment: people, a bank, other boxes."""
     path = Path(pronis.env("PRONIS_PRIVATE_WORDS")
-                or Path.home() / ".config" / "hai" / "private-words.txt")
+                or Path.home() / ".config" / "pronis" / "private-words.txt")
     pairs = [("this box's hostname", os.uname().nodename),
              ("this box's username", getpass.getuser())]
     pairs = [(label, word) for label, word in pairs if word.lower() not in _GENERIC_NAMES]
@@ -909,14 +909,14 @@ def register(memoryfield: MemoryField) -> None:
 #: Where the index lives when `PRONIS_MEMORYFIELD_INDEX_ROOT` names none — the
 #: pre-split default location, kept per-box (D.35: the index is a live
 #: SQLite file, never synced, regardless of where the pages root points).
-DEFAULT_INDEX_ROOT = Path.home() / ".local" / "state" / "hai" / "memoryfield"
+DEFAULT_INDEX_ROOT = Path.home() / ".local" / "state" / "pronis" / "memoryfield"
 
-#: Where the shared `hai-memoryfield` checkout lives when
+#: Where the shared `memoryfield` checkout lives when
 #: `PRONIS_MEMORYFIELD_SHARED_ROOT` names none (D.52) — beside the sidecars in the
 #: composition root, where `install.sh` clones it and every unit already
 #: assumes the root is. A box without the clone keeps its pages local: `MemoryField`
 #: ignores a shared root that is not a git checkout.
-DEFAULT_SHARED_ROOT = Path.home() / ".local" / "share" / "hai" / "root" / "hai-memoryfield"
+DEFAULT_SHARED_ROOT = Path.home() / ".local" / "share" / "pronis" / "root" / "memoryfield"
 
 
 def open_field(

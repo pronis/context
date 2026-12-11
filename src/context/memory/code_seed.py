@@ -46,7 +46,7 @@ GENERATED_BY = "code_library_seed"
 DEFAULT_GITHUB_DIR = Path.home() / "Documents" / "GitHub"
 DEFAULT_TOOL_DIRS = (Path.home() / ".local" / "bin", Path.home() / ".bun" / "bin")
 DEFAULT_CLAUDE_SCRIPTS_DIR = Path.home() / ".claude" / "scripts"
-DEFAULT_SHELF_DIR = DEFAULT_GITHUB_DIR / "hai-os" / "hai-research" / "seed" / "shelf"
+DEFAULT_SHELF_DIR = DEFAULT_GITHUB_DIR / "hai-os" / "research" / "seed" / "shelf"
 
 #: RULES.md / CLAUDE.md's own curation: repos on this box the owner cloned and
 #: is never credited for, never his own work. Everything else under
