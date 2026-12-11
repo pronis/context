@@ -22,8 +22,8 @@ out of scope for this task's hard rules (pyproject.toml declares only
 starlette/httpx/uvicorn; `uv sync --locked` never pulls it in), so this
 file's own venv can never `import openjarvis` directly.
 
-The real source IS on this machine, though, in the sibling EvolveJarvis
-checkout (`~/Documents/GitHub/hai-os/EvolveJarvis/src`) — the fork hai-os actually
+The real source IS on this machine, though, in the sibling engine
+checkout (`~/Documents/GitHub/hai-os/engine/src`) — the fork hai-os actually
 runs, and the only one of the two OpenJarvis checkouts on disk that even has
 `openjarvis/system/plugins.py` (plain upstream open-jarvis/OpenJarvis, at
 `~/Documents/GitHub/OpenJarvis`, has no plugin loader at all — verified by
@@ -38,11 +38,11 @@ with this same explanation instead of failing to collect.
 
 Even with a real `openjarvis` importable, `context.memory.plugin` cannot
 be exercised end to end here as-is: its module-level code registers
-"anneal" *first*, unconditionally, by launching `HAI_ANNEAL_MCP_COMMAND`
+"anneal" *first*, unconditionally, by launching `PRONIS_ANNEAL_MCP_COMMAND`
 and only afterwards registers
 "memoryfield" — a failure in the anneal leg aborts the whole module import,
 taking memoryfield down with it. hai-os's RULES.md is explicit: "anneal-memory
-→ never touch it." So `HAI_ANNEAL_MCP_COMMAND` here points at
+→ never touch it." So `PRONIS_ANNEAL_MCP_COMMAND` here points at
 tests/support/fake_mcp.py's stand-in server — the same from-scratch
 JSON-RPC-over-stdio process test_memory_anneal_backend.py already uses and
 already documents as never touching anneal-memory — never at the real
@@ -72,19 +72,19 @@ import pytest
 
 from tests.support.fake_mcp import SERVER_SCRIPT
 
-#: The composition's own fork first — hai-os carries EvolveJarvis as a
+#: The composition's own fork first — hai-os carries engine as a
 #: directory inside itself, and this list named only the standalone sibling
 #: checkout, so on the box that actually runs HAI OS the whole file skipped and
 #: the one test proving this seam proved nothing (found 2026-09-08).
 _EVOLVEJARVIS_CANDIDATES = (
-    Path.home() / "Documents" / "GitHub" / "hai-os" / "EvolveJarvis" / "src",
-    Path.home() / "Documents" / "GitHub" / "EvolveJarvis" / "src",
+    Path.home() / "Documents" / "GitHub" / "hai-os" / "engine" / "src",
+    Path.home() / "Documents" / "GitHub" / "engine" / "src",
 )
 EVOLVEJARVIS_SRC = next(
     (p for p in _EVOLVEJARVIS_CANDIDATES if (p / "openjarvis" / "system" / "plugins.py").is_file()),
     _EVOLVEJARVIS_CANDIDATES[0],
 )
-HAI_CONTEXT_SRC = Path(__file__).resolve().parent.parent / "src"
+PRONIS_CONTEXT_SRC = Path(__file__).resolve().parent.parent / "src"
 
 pytestmark = pytest.mark.skipif(
     not (EVOLVEJARVIS_SRC / "openjarvis" / "system" / "plugins.py").is_file(),
@@ -92,7 +92,7 @@ pytestmark = pytest.mark.skipif(
         "openjarvis is not a dependency of hai-context and is not importable in this "
         "repo's own venv (`.venv/bin/python -c \"import openjarvis\"` raises "
         "ModuleNotFoundError: No module named 'openjarvis'); this test reaches the real "
-        f"package via the sibling EvolveJarvis checkout at {EVOLVEJARVIS_SRC}, which is "
+        f"package via the sibling engine checkout at {EVOLVEJARVIS_SRC}, which is "
         "not present on this machine"
     ),
 )
@@ -186,17 +186,17 @@ def _run_harness(tmp_path: Path, embed_url: str) -> subprocess.CompletedProcess[
     stub_server.write_text(SERVER_SCRIPT)
     env = {
         **os.environ,
-        "HAI_ANNEAL_MCP_COMMAND": f"{sys.executable} {stub_server}",
-        "HAI_MEMORYFIELD_ROOT": str(tmp_path / "field"),
+        "PRONIS_ANNEAL_MCP_COMMAND": f"{sys.executable} {stub_server}",
+        "PRONIS_MEMORYFIELD_ROOT": str(tmp_path / "field"),
         # This test proves the plugin wiring, not an embedder: a stub answers in
         # the default backend's shape (llamacpp, D.42), so the result no longer
         # depends on which embedder a box happens to run. It used to pin Ollama,
         # and failed on every box without it.
-        "HAI_MEMORYFIELD_EMBED_BACKEND": "llamacpp",
-        "HAI_LLAMACPP_EMBED_URL": embed_url,
+        "PRONIS_MEMORYFIELD_EMBED_BACKEND": "llamacpp",
+        "PRONIS_LLAMACPP_EMBED_URL": embed_url,
     }
     return subprocess.run(
-        [sys.executable, "-c", _HARNESS, str(EVOLVEJARVIS_SRC), str(HAI_CONTEXT_SRC)],
+        [sys.executable, "-c", _HARNESS, str(EVOLVEJARVIS_SRC), str(PRONIS_CONTEXT_SRC)],
         env=env,
         capture_output=True,
         text=True,

@@ -6,7 +6,7 @@ function bodies, precisely so it can be tested without the real (dependency-
 heavy) OpenJarvis package installed. This mirrors those two modules' real
 shapes closely enough for the lazy imports to resolve — read from
 `src/openjarvis/tools/storage/_stubs.py` and `src/openjarvis/core/registry.py`
-in the EvolveJarvis worktree — without pulling in the real package or any of
+in the engine worktree — without pulling in the real package or any of
 its dependencies.
 """
 

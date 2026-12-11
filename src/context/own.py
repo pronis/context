@@ -35,7 +35,7 @@ from context.guests import (
 )
 from context.modeltier import cleared
 from context.remotes import NAME, PREFIX, TAILNET_HOST, _refusal_of, valid_load
-from context.wire import wire_field
+from context.wire import both, wire_field
 
 if TYPE_CHECKING:
     from context.boxes import BoxLane
@@ -275,12 +275,12 @@ class OwnerDoor:
         on_box = (await self._boxes.running() or await self._boxes.idle()) \
             if self._boxes is not None and read_boxes() else None  # fmt: skip
         name = guest_name(on_box[1]) if on_box else await self._card_name()
-        listed: list[dict] = [{"id": LOCAL, "object": "model", "hai_own": {"name": name},
-                               "hai_load": self._gate.load()}]  # fmt: skip
+        listed: list[dict] = [{"id": LOCAL, "object": "model", "pronis_own": {"name": name},
+                               "pronis_load": self._gate.load()}]  # fmt: skip
         if self._boxes is not None and read_boxes():
             for row in await self._boxes.models():
                 box = wire_field(row, "hai_box")
-                listed.append({**row, "hai_load": self._boxes.gate(box["box"]).load()}
+                listed.append({**row, "pronis_load": self._boxes.gate(box["box"]).load()}
                               if isinstance(box, dict) else row)  # fmt: skip
         return JSONResponse({"object": "list", "data": listed})
 
@@ -388,7 +388,7 @@ class OwnerDoor:
 
 
 def _friend_words(raw: object, loaded: bool) -> dict | None:
-    """The owner door's `hai_load` (`running`, `queued`, `busy_until` in epoch seconds) in the
+    """The owner door's `pronis_load` (`running`, `queued`, `busy_until` in epoch seconds) in the
     words a friend's door uses (`guests.door_load`), so one panel line reads both: `waiting`
     is everyone at that gate, the request running included. None when the door sent none."""
     if not isinstance(raw, dict):
@@ -449,7 +449,7 @@ class OwnLane:
         found: list[tuple[str, str]] = []
         idle: list[tuple[str, str]] = []
         for entry in await self.models():
-            shared = entry["hai_shared"]
+            shared = wire_field(entry, "hai_shared")
             ident = entry["id"].removeprefix(f"{PREFIX}{shared['remote']}/")
             if box_target(ident) is None:
                 continue
@@ -542,8 +542,8 @@ class OwnLane:
                 continue  # a door that lists for a guest: not the owner's answer
             load = valid_load(_friend_words(wire_field(row, "hai_load"), bool(info["loaded"])))
             out.append({"id": f"{PREFIX}{name}/{ident}", "object": "model", "owned_by": name,
-                        "hai_shared": {"remote": name, "own": True, **info},
-                        **({"hai_load": load} if load else {})})  # fmt: skip
+                        "pronis_shared": {"remote": name, "own": True, **info},
+                        **({"pronis_load": load} if load else {})})  # fmt: skip
         return out
 
     async def chat(self, *, name: str, model: str, payload: dict, path: str, who: str,
@@ -560,7 +560,7 @@ class OwnLane:
         request = self._client.build_request(
             "POST", url + CHAT, content=wire,
             headers={"content-type": "application/json",
-                     **({PRIORITY_HEADER: BACKGROUND} if background else {})},
+                     **(both(PRIORITY_HEADER, BACKGROUND) if background else {})},
             timeout=CALL_TIMEOUT,
         )  # fmt: skip
         try:
@@ -630,7 +630,7 @@ class OwnLane:
         if len(raw) > MAX_IMAGE_BODY:
             return _error(413, f"the request is over {MAX_IMAGE_BODY} bytes", "too_large")
         holder = next((e["owned_by"] for e in await self.models()
-                       if e["hai_shared"].get("available") and e["id"].startswith(
+                       if wire_field(e, "hai_shared").get("available") and e["id"].startswith(
                            f"{PREFIX}{e['owned_by']}/box/{box}/")), None)  # fmt: skip
         url = (await self.nodes()).get(holder) if holder else None
         if url is None:

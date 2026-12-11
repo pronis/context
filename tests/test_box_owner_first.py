@@ -30,7 +30,7 @@ from tests.test_box_lane import (  # noqa: F401
 )
 from tests.test_guest_door import talk, within
 
-BACKGROUND = {**OWNER, "x-hai-priority": "background"}
+BACKGROUND = {**OWNER, "x-pronis-priority": "background"}
 EVALS_TOKEN = "evals-only-secret"
 SCHEDULER_TOKEN = "scheduler-only-secret"
 SURFACE_TOKEN = "surface-only-secret"

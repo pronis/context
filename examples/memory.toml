@@ -2,7 +2,7 @@
 # "OpenJarvis's MemoryRegistry ... under its own key, via the MCP client,
 # never as default_backend"). Drop the blocks below into
 # ~/.openjarvis/config.toml. hai-context ships the plugin module that does the
-# registration (src/context/memory/); nothing in EvolveJarvis's own tree
+# registration (src/context/memory/); nothing in engine's own tree
 # is touched to add this.
 
 [plugins]
@@ -52,12 +52,12 @@ context_from_memory = false
 # other's WAL. Name the store this deployment owns. `--db` is a global flag and
 # precedes the subcommand (anneal 0.9.9):
 #
-#   HAI_ANNEAL_MCP_COMMAND="anneal-memory --db $HOME/.local/state/hai/anneal/memory.db serve"
-#   HAI_ANNEAL_OPERATOR="dream"        # default "sdk" if unset
+#   PRONIS_ANNEAL_MCP_COMMAND="anneal-memory --db $HOME/.local/state/pronis/anneal/memory.db serve"
+#   PRONIS_ANNEAL_OPERATOR="dream"        # default "sdk" if unset
 #
 # Create that store once before the engine starts:
 #
-#   anneal-memory --db "$HOME/.local/state/hai/anneal/memory.db" init --project-name "HAI OS"
+#   anneal-memory --db "$HOME/.local/state/pronis/anneal/memory.db" init --project-name "HAI OS"
 
 # ---------------------------------------------------------------------------
 # The fourth tier: memoryfield (calpaterson.com/memoryfields.html) — semantic
@@ -69,11 +69,11 @@ context_from_memory = false
 #
 # Registered by the same plugin module above, under its own key
 # ("memoryfield") — never default_backend, for the same reason as anneal.
-# Unset HAI_MEMORYFIELD_ROOT and the tier simply does not register:
+# Unset PRONIS_MEMORYFIELD_ROOT and the tier simply does not register:
 #
-#   HAI_MEMORYFIELD_ROOT="$HOME/.hai/memoryfield"
-#   HAI_MEMORYFIELD_EMBED_MODEL="nomic-embed-text"   # default
-#   HAI_OLLAMA_URL="http://127.0.0.1:11434"          # default
+#   PRONIS_MEMORYFIELD_ROOT="$HOME/.hai/memoryfield"
+#   PRONIS_MEMORYFIELD_EMBED_MODEL="nomic-embed-text"   # default
+#   PRONIS_OLLAMA_URL="http://127.0.0.1:11434"          # default
 #
 # Write boundary, enforced in code (src/context/memory/memoryfield.py):
 # every write declares one of hai-os memory_policy's four provenance labels —

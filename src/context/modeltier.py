@@ -1,7 +1,7 @@
 """Which instruction-detail tier a model gets, from arithmetic over its own spec —
 never a second model call and never a second tier vocabulary.
 
-EvolveJarvis's `core/types.py` `ModelSpec` already carries `parameter_count_b` and
+engine's `core/types.py` `ModelSpec` already carries `parameter_count_b` and
 `context_length`, and `learning/routing/candidates.py` already names the tier
 vocabulary (`_SMALL_TIERS`/`_LARGE_TIERS`). This module mirrors both rather than
 minting a second meaning of "tier": the shape is copied, not imported, because
@@ -109,7 +109,7 @@ def tier_for(model: str | None) -> str:
 
 
 #: The size a model must name before it codes by default (the owner, 2026-11-22: HAI OS needs
-#: about a 27B model to be useful); `HAI_CODE_MIN_PARAMS_B` changes it, read per call.
+#: about a 27B model to be useful); `PRONIS_CODE_MIN_PARAMS_B` changes it, read per call.
 CODE_MIN_PARAMS_B = 24.0
 #: The size an unlisted model must name for each other kind (the owner, 2026-11-23: judge a
 #: model by what its size can carry; a 1.7B Lucy can search, a 0.6B can do nothing).
@@ -125,7 +125,7 @@ def _named_size(name: str) -> float | None:
 
 def _kinds_by_size(size: float) -> frozenset[str]:
     try:
-        code_floor = float(pronis.env("HAI_CODE_MIN_PARAMS_B") or CODE_MIN_PARAMS_B)
+        code_floor = float(pronis.env("PRONIS_CODE_MIN_PARAMS_B") or CODE_MIN_PARAMS_B)
     except ValueError:
         code_floor = CODE_MIN_PARAMS_B
     floors = {**KIND_MIN_PARAMS_B, CODE: code_floor}
@@ -141,8 +141,8 @@ def params_b(model: str | None) -> float | None:
 
 
 def capabilities_path() -> Path:
-    return Path(pronis.env("HAI_CAPABILITIES_FILE")
-                or Path.home() / ".config/hai/capabilities.json")
+    return Path(pronis.env("PRONIS_CAPABILITIES_FILE")
+                or Path.home() / ".config/pronis/capabilities.json")
 
 
 def _section(name: str) -> dict:

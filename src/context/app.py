@@ -109,7 +109,7 @@ from context.tokenjuice import JuiceStash, parse_range, squeeze
 from context.tokens import TokenCounter, estimate
 from context.toolschemas import compact_tools
 from context.window import WindowProbe
-from context.wire import has_header, header
+from context.wire import has_header, header, wire_field
 
 logger = logging.getLogger(__name__)
 
@@ -119,11 +119,11 @@ BUSY_MAX_S = 48 * 3600
 BUSY_MAX_MODELS = 50
 #: Where the declared ends are kept, so a restart of this service (a sync, the cockpit's restart
 #: button) does not forget a long job that is still running.
-DEFAULT_BUSY_FILE = "~/.local/state/hai/busy.json"
+DEFAULT_BUSY_FILE = "~/.local/state/pronis/busy.json"
 
 
 def busy_path() -> Path:
-    return Path(pronis.env("HAI_BUSY_FILE", DEFAULT_BUSY_FILE)).expanduser()
+    return Path(pronis.env("PRONIS_BUSY_FILE", DEFAULT_BUSY_FILE)).expanduser()
 
 
 def _until_or_refusal(raw: object) -> float | None | Response:
@@ -182,11 +182,11 @@ def write_busy(name: str, until: float | None, label: str,
 
 # R4 decides to escalate and says so on these headers; this port only carries the verdict
 # (RULES, "one escalation contract"). No header, no cloud call — ever.
-ESCALATE_HEADER = "x-hai-escalate"
-REASON_HEADER = "x-hai-escalate-reason"
-TASK_HEADER = "x-hai-task"
+ESCALATE_HEADER = "x-pronis-escalate"
+REASON_HEADER = "x-pronis-escalate-reason"
+TASK_HEADER = "x-pronis-task"
 #: On every completion this proxy serves: the upstream model id that answered (D.150).
-ANSWERED_BY_HEADER = "x-hai-answered-by"
+ANSWERED_BY_HEADER = "x-pronis-answered-by"
 
 # Headers that describe this hop only; the ones below are re-derived by the next hop.
 HOP_BY_HOP = {
@@ -478,7 +478,7 @@ def _returned_response_headers(response: httpx.Response) -> dict[str, str]:
 # against the upstream (window.py now does, where /props exists) — so this never refuses or
 # edits the forwarded body over budget. It only tells whoever reads response headers that the
 # local tracking already disagreed with what shipped.
-BUDGET_HEADER = "X-HAI-Context-Over-Budget"
+BUDGET_HEADER = "x-pronis-context-over-budget"
 
 
 def _with_budget_header(
@@ -500,7 +500,7 @@ def create_app(
     # here, at boot, and the error names the service and the config line that enables it.
     if not is_local(config.upstream):
         config.privacy.refuse(
-            service_of(config.upstream), f"HAI_CONTEXT_UPSTREAM={config.upstream}"
+            service_of(config.upstream), f"PRONIS_CONTEXT_UPSTREAM={config.upstream}"
         )
     store = TranscriptStore(config.db_path)
     scroll = ScrollStore(config.db_path, window_tokens=config.window_tokens)
@@ -1031,7 +1031,7 @@ def create_app(
             return _error(
                 400,
                 f"no pinned model for purpose {purpose!r} (known: {known};"
-                " 'auto' needs HAI_CLOUD_ALLOW_AUTO=1) — a call whose model we cannot name"
+                " 'auto' needs PRONIS_CLOUD_ALLOW_AUTO=1) — a call whose model we cannot name"
                 " in advance does not leave",
                 "unknown_purpose",
             )
@@ -1573,8 +1573,9 @@ def create_app(
                 listing = await lent_listing()
                 if friend_private:
                     # Only the owner's own boxes: a friend's is never picked for it unasked.
-                    listing = [e for e in listing if isinstance(e.get("hai_shared"), dict)
-                               and e["hai_shared"].get("own")]
+                    listing = [e for e in listing
+                               if isinstance(wire_field(e, "hai_shared"), dict)
+                               and wire_field(e, "hai_shared").get("own")]
                     if lent_first(listing) is None:
                         return kept_home("a friend's model (none of the owner's own boxes is free)")
                 if (found := lent_first(listing)) is None:
@@ -2023,9 +2024,10 @@ def create_app(
         if shared not in ("only", "boxes", "installed"):
             answer = await proxy(request)
             # This box's llama-server off (a box that loads no model of its own) with a box
-            # plugged in: `any-local` still answers there, so the engine's probe must not fail.
-            if (answer.status_code >= 500 and read_boxes()
-                    and principal(request.headers, config.tokens) is not None):
+            # plugged in, or another box lending one: `any-local` or a `shared/` model still
+            # answers, so the engine's probe must not fail and hold every message as offline.
+            if (answer.status_code >= 500 and principal(request.headers, config.tokens) is not None
+                    and (read_boxes() or read_remotes() or await own_lane.nodes())):
                 return JSONResponse({"object": "list", "data": [
                     {"id": ANY_LOCAL, "object": "model", "owned_by": "hai-context"}]})
             if answer.status_code == 200 and isinstance(answer, StreamingResponse) \
@@ -2039,9 +2041,9 @@ def create_app(
             return JSONResponse({"object": "list", "data": boxed})
         listed = await lent_listing()
         if (found := lent_first(listed)) is not None:
-            shown = found["hai_shared"].get("label") or shared_target(found["id"])[1]
+            shown = wire_field(found, "hai_shared").get("label") or shared_target(found["id"])[1]
             listed.append({"id": ANY_LENT, "object": "model", "owned_by": found["owned_by"],
-                           "hai_shared": {"remote": found["owned_by"], "available": True,
+                           "pronis_shared": {"remote": found["owned_by"], "available": True,
                                           "any": True, "label": shown}})  # fmt: skip
         listed += await box_lane.models() if read_boxes() else []
         return JSONResponse({"object": "list", "data": listed})
@@ -2125,7 +2127,7 @@ def create_app(
 
     async def route(request: Request) -> Response:
         """`{"kind", "weight", "local_only"?, "last"?}` -> the model "best" sends this turn to,
-        with the reason line (pronis D.198). With no kind, `{"text", "image"?}` is sorted by the
+        with the reason line (pronis D.200). With no kind, `{"text", "image"?}` is sorted by the
         rules (`sorter.sort`). `last` is the talk's previous answer (`model`, `kind`, `weight`),
         which the turn keeps when it can (route.choose). Read only: nothing is loaded, restored
         or woken."""
@@ -2144,11 +2146,11 @@ def create_app(
             local_only = None
         candidates = []
         for row in await box_lane.models():
-            info = row.get("hai_box") or {}
+            info = wire_field(row, "hai_box") or {}
             if info.get("available") and info.get("chat", True):
                 candidates.append(Candidate(row["id"], bool(info.get("loaded")), info["box"]))
         for row in await own_lane.models():
-            info = row.get("hai_shared") or {}
+            info = wire_field(row, "hai_shared") or {}
             # A box another of the owner's computers holds; its card names no model to judge.
             if info.get("available") and "/box/" in row["id"]:
                 candidates.append(Candidate(row["id"], bool(info.get("loaded")), info["remote"]))

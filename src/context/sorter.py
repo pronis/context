@@ -1,4 +1,4 @@
-"""The sorter for "best" (pronis D.198, plan `docs/plans/2026-12-11-best-model-routing.md`
+"""The sorter for "best" (pronis D.200, plan `docs/plans/2026-12-11-best-model-routing.md`
 chunk 4): a turn's text to one of identity.KINDS and one of route.WEIGHTS, by rules in code.
 
 It names what the turn is, never which model takes it or how smart that model must be (the

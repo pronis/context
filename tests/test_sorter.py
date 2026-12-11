@@ -1,4 +1,4 @@
-"""The rules sorter (pronis D.198, plan chunk 4): a turn's text to one of the fixed kinds and
+"""The rules sorter (pronis D.200, plan chunk 4): a turn's text to one of the fixed kinds and
 weights, in code. These cases are written here, apart from the battery's labelled set, so the
 battery still grades the rules on turns they were not tuned on."""
 

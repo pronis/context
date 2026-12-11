@@ -65,7 +65,7 @@ class CloudRefiner:
         # Same rule as CloudUpstream (cloud.py): privacy mode refuses to construct, never
         # merely to call, so a private box fails at boot rather than at the first refine.
         config.privacy.refuse(
-            config.service, "the outgoing-prompt double shot (HAI_DOUBLESHOT_WHEN)"
+            config.service, "the outgoing-prompt double shot (PRONIS_DOUBLESHOT_WHEN)"
         )
         self._config = config
         self.purpose = purpose

@@ -151,7 +151,7 @@ async def test_the_marker_is_on_the_port_and_restore_needs_the_token(config, ups
     from context.app import create_app
 
     app = create_app(replace(config, window_tokens=20), httpx.AsyncClient(transport=upstream))
-    auth = {"x-hai-token": TOKEN, "x-hai-session": "chat-1"}
+    auth = {"x-hai-token": TOKEN, "x-pronis-session": "chat-1"}
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://ctx") as talk:
         for i in range(8):

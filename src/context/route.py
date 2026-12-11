@@ -1,4 +1,4 @@
-"""Which model takes a turn when the owner picked "best" (pronis D.198, plan
+"""Which model takes a turn when the owner picked "best" (pronis D.200, plan
 `docs/plans/2026-12-11-best-model-routing.md` chunk 3).
 
 A sorter names the turn's kind (identity.KINDS) and weight (light or heavy); this module

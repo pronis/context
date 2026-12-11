@@ -61,7 +61,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_SHARING_FILE = "~/.config/hai/sharing.json"
+DEFAULT_SHARING_FILE = "~/.config/pronis/sharing.json"
 LOGIN_HEADER = "tailscale-user-login"
 # What the owner's phone may send to hai-surface through `/talk`; hai-surface's `phone`
 # principal enforces the same list, and the door drops the rest before they leave.
@@ -73,7 +73,7 @@ POLICY_FINISH = "finish"
 POLICY_STOP = "stop"
 # A client that must get the model it named (a box using this one through its shared lane)
 # sends this; the door then refuses any other name instead of serving whatever is loaded.
-STRICT_HEADER = "x-hai-model-strict"
+STRICT_HEADER = "x-pronis-model-strict"
 # The door's limits, each overridable in `sharing.json`. The most one answer may generate:
 # under the `finish` policy the owner waits for it, so it bounds how long a guest holds the
 # model.
@@ -153,7 +153,7 @@ GPU_POLL_S = 5.0
 _NVIDIA_DEVICE = re.compile(r"/dev/nvidia\d+")
 # The model's server units, stopped when a game starts; the socket stays, so the next request
 # loads the model again. The same names as hai-surface's `models.UNIT` and `models.PROXY`.
-MODEL_UNITS = ("hai-llama-proxy.service", "hai-llama-server.service")
+MODEL_UNITS = ("pronis-llama-proxy.service", "pronis-llama-server.service")
 QUEUE_TIMEOUT_ERROR = {
     "error": {
         "message": "the shared model stayed busy too long; try again later",
@@ -246,7 +246,7 @@ def gpu_users(proc: str | Path = "/proc", ignore: tuple[str, ...] = ()) -> list[
         # The model itself and the embedder (also a llama-server) are the owner's own HAI OS.
         # `comm` is cut at 15 characters, so a name the owner gives matches as a prefix.
         # The Whisper worker shares the card by design (`gpu_speech.py`).
-        if not comm.startswith(("llama-server", "hai-whisper", *ignore)):
+        if not comm.startswith(("llama-server", "hai-whisper", "pronis-whisper", *ignore)):
             found.append(comm)
     return sorted(set(found))
 
@@ -280,7 +280,7 @@ def left_today(settings: Sharing, login: str, spent: int) -> int | None:
 
 
 def sharing_path() -> Path:
-    return Path(pronis.env("HAI_SHARING_FILE", DEFAULT_SHARING_FILE)).expanduser()
+    return Path(pronis.env("PRONIS_SHARING_FILE", DEFAULT_SHARING_FILE)).expanduser()
 
 
 def read_sharing(path: Path | None = None) -> Sharing:
@@ -769,11 +769,11 @@ def _stem(name: str) -> str:
     return name[: -len(".gguf")] if name.lower().endswith(".gguf") else name
 
 
-DEFAULT_WINDOW_FILE = "~/.local/state/hai/door-windows.json"
+DEFAULT_WINDOW_FILE = "~/.local/state/pronis/door-windows.json"
 
 
 def window_path() -> Path:
-    return Path(pronis.env("HAI_DOOR_WINDOW_FILE", DEFAULT_WINDOW_FILE)).expanduser()
+    return Path(pronis.env("PRONIS_DOOR_WINDOW_FILE", DEFAULT_WINDOW_FILE)).expanduser()
 
 
 def read_windows() -> dict[str, int]:
@@ -1270,7 +1270,7 @@ def create_guest_app(
             return JSONResponse({"object": "list", "data": [
                 {"id": n, "object": "model", **({"context_length": windows[n]}
                                                 if windows.get(n) else {}),
-                 "hai_load": loads[n]}
+                 "pronis_load": loads[n]}
                 for n in names]})  # fmt: skip
         left = left_today(settings, login, usage.spent_today(login))
         if left is not None and left <= 0:

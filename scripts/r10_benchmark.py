@@ -41,7 +41,7 @@ process, so both live in one Bash call.
 
     python3 scripts/r10_benchmark.py
 
-Env overrides: LLAMA_SERVER_BIN, HAI_R10_MODEL, HAI_R10_LLAMA_PORT.
+Env overrides: LLAMA_SERVER_BIN, PRONIS_R10_MODEL, PRONIS_R10_LLAMA_PORT.
 """
 
 from __future__ import annotations
@@ -70,9 +70,9 @@ LLAMA_SERVER = Path(
     )
 )
 MODEL = Path(
-    pronis.env("HAI_R10_MODEL", str(Path.home() / "Documents/models/Qwen3-0.6B-Q8_0.gguf"))
+    pronis.env("PRONIS_R10_MODEL", str(Path.home() / "Documents/models/Qwen3-0.6B-Q8_0.gguf"))
 )
-PORT = int(pronis.env("HAI_R10_LLAMA_PORT", "18801"))
+PORT = int(pronis.env("PRONIS_R10_LLAMA_PORT", "18801"))
 UPSTREAM = f"http://127.0.0.1:{PORT}"
 # The server's own context, and the ceiling WindowProbe measures via /props: real headroom
 # for the raw prompt this script sends, sized so the "oversized" scenario below still
@@ -334,7 +334,7 @@ async def run_scenario(
         response = await talk.post(
             "/v1/chat/completions",
             json=request,
-            headers={"x-hai-token": config.token, "x-hai-session": key},
+            headers={"x-pronis-token": config.token, "x-pronis-session": key},
             timeout=180.0,
         )
         response.raise_for_status()

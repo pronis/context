@@ -8,13 +8,13 @@ The engine's `SystemPromptBuilder` is what normally puts SOUL.md in front of a
 model, so every caller that reaches a model *without* going through the agent
 loop runs with no constitution at all. That is not an edge: it is the coding
 judge (`background/plugin.py` sends a lone user message), the research
-synthesiser (`hai-research/synth.py` sends its own local system prompt) and the
+synthesiser (`research/synth.py` sends its own local system prompt) and the
 cloud escalation lane (no agent loop by construction). The judge grading an
 unattended coding run is about as decision-facing as this box gets, and it has
 been doing it with none of the owner's rules in front of it.
 
-A caller names the audience it is speaking for with `x-hai-audience` and the
-kind of work it is doing with `x-hai-kind` (D.84), and the composed persona for
+A caller names the audience it is speaking for with `x-pronis-audience` and the
+kind of work it is doing with `x-pronis-kind` (D.84), and the composed persona for
 that pair (`machine/alignment/compose.py`, written to
 the engine's own `personas/<audience>/<kind>/` directory) is prepended as a marked
 `identity` block. Marked, because `policy.section_of` then pins it in the window
@@ -36,8 +36,8 @@ from pathlib import Path
 from context import pronis
 
 IDENTITY = "identity"
-AUDIENCE_HEADER = "x-hai-audience"
-KIND_HEADER = "x-hai-kind"
+AUDIENCE_HEADER = "x-pronis-audience"
+KIND_HEADER = "x-pronis-kind"
 
 #: `machine/alignment/compose.py`'s own lists: the fork's
 #: `security.trust.TrustTier`, and the kinds of work a lane declares (D.84).
@@ -50,7 +50,7 @@ UNAUTHENTICATED = "unknown"
 
 
 def personas_root() -> Path:
-    return Path(pronis.env("HAI_PERSONAS_ROOT") or Path.home() / ".openjarvis" / "personas")
+    return Path(pronis.env("PRONIS_PERSONAS_ROOT") or Path.home() / ".openjarvis" / "personas")
 
 
 def resolve_audience(claimed: str | None, principal: str | None) -> str | None:

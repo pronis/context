@@ -168,7 +168,7 @@ import json, os, sys
 record, hits = sys.argv[1], json.loads(sys.argv[2])
 with open(record, "a") as out:
     out.write(json.dumps({"argv": sys.argv[3:],
-                          "searxng": os.environ.get("HAI_RESEARCH_SEARXNG_URL")}) + "\\n")
+                          "searxng": os.environ.get("PRONIS_RESEARCH_SEARXNG_URL")}) + "\\n")
 print(json.dumps({"results": hits}))
 """
 FALLBACK_HITS = [
@@ -180,7 +180,7 @@ FALLBACK_HITS = [
 @pytest.fixture
 def fallback(tmp_path, monkeypatch):
     """The door's ddgs fallback, run as the fake `hai-research search`; `.calls()` its runs."""
-    monkeypatch.setenv("HAI_RESEARCH_SEARXNG_URL", "http://searx.invalid:18711")
+    monkeypatch.setenv("PRONIS_RESEARCH_SEARXNG_URL", "http://searx.invalid:18711")
     script, record = tmp_path / "fake_search.py", tmp_path / "searches.jsonl"
     script.write_text(FAKE_SEARCH)
 

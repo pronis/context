@@ -122,7 +122,7 @@ async def test_a_compacted_retry_that_fits_reaches_the_caller(client, upstream_w
     tool_output = "short tool output. " * 40
 
     response = await client.post(
-        CHAT, json=chat_body(tool_output), headers={**AUTH, "x-hai-session": "retry-ok"}
+        CHAT, json=chat_body(tool_output), headers={**AUTH, "x-pronis-session": "retry-ok"}
     )
 
     assert response.status_code == 200
@@ -147,7 +147,7 @@ async def test_both_attempts_failing_returns_the_breakdown_not_the_upstream_text
     response = await client.post(
         CHAT,
         json=chat_body("short tool output"),
-        headers={**AUTH, "x-hai-session": "retry-still-fails"},
+        headers={**AUTH, "x-pronis-session": "retry-still-fails"},
     )
 
     assert response.status_code == 422
@@ -166,7 +166,9 @@ async def test_a_non_context_length_400_passes_through_without_retrying(
     upstream_with_queue.chat_queue = [(400, OTHER_ERROR_BODY)]
 
     response = await client.post(
-        CHAT, json=chat_body("short tool output"), headers={**AUTH, "x-hai-session": "not-context"}
+        CHAT,
+        json=chat_body("short tool output"),
+        headers={**AUTH, "x-pronis-session": "not-context"},
     )
 
     assert response.status_code == 400

@@ -226,8 +226,9 @@ def test_concurrent_writers_on_one_checkout_all_reach_a_commit(tmp_path):
 
 
 def test_field_from_env_defaults_the_shared_root_to_the_checkout(monkeypatch, tmp_path):
-    monkeypatch.setenv("HAI_MEMORYFIELD_ROOT", str(tmp_path / "local"))
-    monkeypatch.delenv("HAI_MEMORYFIELD_SHARED_ROOT")
+    monkeypatch.setenv("PRONIS_MEMORYFIELD_ROOT", str(tmp_path / "local"))
+    monkeypatch.delenv("PRONIS_MEMORYFIELD_SHARED_ROOT")
+    monkeypatch.delenv("HAI_MEMORYFIELD_SHARED_ROOT", raising=False)
     monkeypatch.setattr(memoryfield, "DEFAULT_SHARED_ROOT", tmp_path / "default-checkout")
     mf = memoryfield.field_from_env(heal=False)
     try:
@@ -341,7 +342,7 @@ def test_a_shared_page_naming_this_box_is_refused_and_nothing_is_written(
 def test_a_word_on_the_private_list_is_refused_in_any_case(field, shared, tmp_path, monkeypatch):
     words = tmp_path / "private-words.txt"
     words.write_text("# people and banks\nZorbank\n\n")
-    monkeypatch.setenv("HAI_PRIVATE_WORDS", str(words))
+    monkeypatch.setenv("PRONIS_PRIVATE_WORDS", str(words))
 
     with pytest.raises(memoryfield.PersonalPageRefused, match="'Zorbank'"):
         field.write("The importer reads ZORBANK exports.", provenance="tool_observed",

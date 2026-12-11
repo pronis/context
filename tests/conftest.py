@@ -180,16 +180,16 @@ def caps_file(tmp_path, monkeypatch) -> Path:
 def memoryfield_elsewhere(tmp_path, monkeypatch) -> None:
     """No test opens the box's real memoryfield index or commits into its shared checkout.
 
-    `field_from_env` defaults the index to `~/.local/state/hai/memoryfield`, and
+    `field_from_env` defaults the index to `~/.local/state/pronis/memoryfield`, and
     opening a field heals that index against the test's empty pages directory,
-    deleting the real rows; a set `HAI_MEMORYFIELD_SHARED_ROOT` would commit
+    deleting the real rows; a set `PRONIS_MEMORYFIELD_SHARED_ROOT` would commit
     test pages into the real shared repository — and unset, it defaults to
     that repository's checkout, so it is pointed at a directory that is not one.
     """
-    monkeypatch.setenv("HAI_MEMORYFIELD_INDEX_ROOT", str(tmp_path / "memoryfield-index"))
-    monkeypatch.setenv("HAI_MEMORYFIELD_SHARED_ROOT", str(tmp_path / "no-shared-memoryfield"))
+    monkeypatch.setenv("PRONIS_MEMORYFIELD_INDEX_ROOT", str(tmp_path / "memoryfield-index"))
+    monkeypatch.setenv("PRONIS_MEMORYFIELD_SHARED_ROOT", str(tmp_path / "no-shared-memoryfield"))
     # The owner's private-words list would otherwise decide which test pages may be shared.
-    monkeypatch.setenv("HAI_PRIVATE_WORDS", str(tmp_path / "no-private-words.txt"))
+    monkeypatch.setenv("PRONIS_PRIVATE_WORDS", str(tmp_path / "no-private-words.txt"))
 
 
 @pytest.fixture(autouse=True)
@@ -199,7 +199,7 @@ def backend_key_file(tmp_path, monkeypatch) -> Path:
     Absent by default, so a forward carries no Authorization; a test writes it to opt in.
     """
     path = tmp_path / "credentials" / "llama"
-    monkeypatch.setenv("HAI_LLAMA_KEY_FILE", str(path))
+    monkeypatch.setenv("PRONIS_LLAMA_KEY_FILE", str(path))
     return path
 
 
@@ -226,7 +226,7 @@ def no_gpu_users(monkeypatch) -> None:
 def sharing_file(tmp_path, monkeypatch) -> Path:
     """No test reads the owner's real `sharing.json`; absent by default, which means off."""
     path = tmp_path / "sharing.json"
-    monkeypatch.setenv("HAI_SHARING_FILE", str(path))
+    monkeypatch.setenv("PRONIS_SHARING_FILE", str(path))
     return path
 
 
@@ -234,7 +234,7 @@ def sharing_file(tmp_path, monkeypatch) -> Path:
 def capabilities_file(tmp_path, monkeypatch) -> Path:
     """No test reads the owner's real `capabilities.json`; absent means the table's defaults."""
     path = tmp_path / "capabilities.json"
-    monkeypatch.setenv("HAI_CAPABILITIES_FILE", str(path))
+    monkeypatch.setenv("PRONIS_CAPABILITIES_FILE", str(path))
     return path
 
 
@@ -242,7 +242,7 @@ def capabilities_file(tmp_path, monkeypatch) -> Path:
 def thinking_file(tmp_path, monkeypatch) -> Path:
     """No test reads the owner's real `thinking.json`; absent by default, which means off."""
     path = tmp_path / "thinking.json"
-    monkeypatch.setenv("HAI_THINKING_FILE", str(path))
+    monkeypatch.setenv("PRONIS_THINKING_FILE", str(path))
     return path
 
 
@@ -250,7 +250,7 @@ def thinking_file(tmp_path, monkeypatch) -> Path:
 def remotes_file(tmp_path, monkeypatch) -> Path:
     """No test reads the owner's real `remotes.json`; absent by default, which means none."""
     path = tmp_path / "remotes.json"
-    monkeypatch.setenv("HAI_REMOTES_FILE", str(path))
+    monkeypatch.setenv("PRONIS_REMOTES_FILE", str(path))
     return path
 
 
@@ -258,14 +258,14 @@ def remotes_file(tmp_path, monkeypatch) -> Path:
 def boxes_file(tmp_path, monkeypatch) -> Path:
     """No test reads the owner's real `boxes.json`, a box's real key or the model it last
     ran; absent means none."""
-    monkeypatch.setenv("HAI_BOX_KEY_DIR", str(tmp_path / "credentials"))
+    monkeypatch.setenv("PRONIS_BOX_KEY_DIR", str(tmp_path / "credentials"))
     path = tmp_path / "boxes.json"
-    monkeypatch.setenv("HAI_BOXES_FILE", str(path))
-    monkeypatch.setenv("HAI_BOX_LAST_FILE", str(tmp_path / "box-last.json"))
-    monkeypatch.setenv("HAI_BOX_SWAP_FILE", str(tmp_path / "box-swapped.json"))
-    monkeypatch.setenv("HAI_DOOR_WINDOW_FILE", str(tmp_path / "door-windows.json"))
-    monkeypatch.setenv("HAI_BUSY_FILE", str(tmp_path / "busy.json"))
-    monkeypatch.setenv("HAI_BOX_REST_FILE", str(tmp_path / "box-rest.json"))
+    monkeypatch.setenv("PRONIS_BOXES_FILE", str(path))
+    monkeypatch.setenv("PRONIS_BOX_LAST_FILE", str(tmp_path / "box-last.json"))
+    monkeypatch.setenv("PRONIS_BOX_SWAP_FILE", str(tmp_path / "box-swapped.json"))
+    monkeypatch.setenv("PRONIS_DOOR_WINDOW_FILE", str(tmp_path / "door-windows.json"))
+    monkeypatch.setenv("PRONIS_BUSY_FILE", str(tmp_path / "busy.json"))
+    monkeypatch.setenv("PRONIS_BOX_REST_FILE", str(tmp_path / "box-rest.json"))
     return path
 
 
@@ -286,7 +286,7 @@ def tailnet_status(monkeypatch) -> dict:
 def proposals_elsewhere(tmp_path, monkeypatch) -> Path:
     """No test writes into the box's real `.hai-shared/proposals`, the owner's evening review."""
     path = tmp_path / "proposals"
-    monkeypatch.setenv("HAI_PROPOSALS_DIR", str(path))
+    monkeypatch.setenv("PRONIS_PROPOSALS_DIR", str(path))
     return path
 
 

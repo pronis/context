@@ -114,7 +114,7 @@ async def test_an_openai_box_lists_its_models_and_answers_a_chat(owner, bare, bo
         answer = await within(c.post(CHAT, json=chat(model=f"box/bare/{MODEL}", stream=False),
                                      headers=OWNER))
     assert [m["id"] for m in listed] == [f"box/bare/{MODEL}"]
-    assert listed[0]["hai_box"]["available"] and listed[0]["hai_box"]["loaded"]
+    assert listed[0]["pronis_box"]["available"] and listed[0]["pronis_box"]["loaded"]
     assert answer.status_code == 200 and b"hi" in answer.content
     (sent,) = [r for r in bare.seen if r.url.path == CHAT]
     body = json.loads(sent.content)
@@ -244,7 +244,7 @@ async def test_a_request_whose_caller_left_while_queued_never_reaches_the_box(
         await within(asyncio.wait_for(_until(lambda: held.seen), 5))
         late = asyncio.ensure_future(gone_client(
             app, chat(model=f"box/bare/{MODEL}", stream=False),
-            {**OWNER, "x-hai-priority": "background"}))
+            {**OWNER, "x-pronis-priority": "background"}))
         await asyncio.sleep(0.05)
         assert not late.done()  # waiting its turn behind the owner's chat
         held.free.set()
@@ -269,7 +269,7 @@ async def test_a_caller_gone_by_its_turn_on_this_card_is_never_sent(config, back
     app = create_app(replace(config, tokens={GATEWAY: TOKEN, SURFACE: "surface-only-secret"}),
                      httpx.AsyncClient(transport=card))
     status = await within(gone_client(app, chat(model="hai-local", stream=False),
-                                      {**OWNER, "x-hai-priority": "background"}))
+                                      {**OWNER, "x-pronis-priority": "background"}))
     assert status == 499
     assert card.chats == []
 
@@ -288,5 +288,5 @@ async def test_an_openai_box_on_a_node_the_owner_does_not_own_is_never_called(
                                      headers=OWNER))
     assert answer.status_code == 403
     assert answer.json()["error"]["code"] == "box_not_owned"
-    assert not any(m.get("hai_box", {}).get("available") for m in listed)
+    assert not any(m.get("pronis_box", {}).get("available") for m in listed)
     assert bare.seen == []

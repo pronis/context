@@ -25,9 +25,9 @@ def body(model: str = "hai-local") -> dict:
 
 
 async def ask(client, payload: dict, task: str = "", **extra: str) -> None:
-    headers = {"authorization": f"Bearer {TOKEN}", "x-hai-session": "talk", **extra}
+    headers = {"authorization": f"Bearer {TOKEN}", "x-pronis-session": "talk", **extra}
     if task:
-        headers["x-hai-task"] = task
+        headers["x-pronis-task"] = task
     await client.post(CHAT, json=payload, headers=headers)
 
 
@@ -51,7 +51,7 @@ async def test_the_gateways_other_jobs_are_left_as_they_came(client, upstream):
     upstream.props = {"model_path": GGUF}
     await ask(client, body(), task="coder-judge")
     await ask(client, {**body(), "messages": body()["messages"][1:]})
-    await ask(client, body(), **{"x-hai-audience": "nobody"})
+    await ask(client, body(), **{"x-pronis-audience": "nobody"})
     firsts = [json.loads(r.content)["messages"][0]["content"] for r in upstream.requests]
     assert len(firsts) == 3
     assert not any("Where you run" in str(first) for first in firsts)

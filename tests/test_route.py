@@ -1,4 +1,4 @@
-""""Best" (pronis D.198): the sort checked by code, the pick among cleared reachable models,
+""""Best" (pronis D.200): the sort checked by code, the pick among cleared reachable models,
 the owner's ranking, and the cloud only under his policy and never for a turn kept local."""
 
 from __future__ import annotations
