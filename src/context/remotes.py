@@ -35,7 +35,7 @@ from context.egress import (
     settle_egress,
 )
 from context.guests import STRICT_HEADER, ReleasingStream
-from context.wire import wire_field
+from context.wire import both, wire_field
 
 DEFAULT_REMOTES_FILE = "~/.config/pronis/remotes.json"
 PREFIX = "shared/"
@@ -100,7 +100,7 @@ def read_remotes(path: Path | None = None) -> dict[str, str]:
 
 
 def valid_load(raw: object) -> dict | None:
-    """A friend door's `hai_load`, kept only as far as it checks out: `loaded` a bool and
+    """A friend door's `pronis_load`, kept only as far as it checks out: `loaded` a bool and
     `waiting` a non-negative int, else None (the whole field dropped, never zeros); `busy_until`
     only as an ISO-8601 time still ahead, else left out. An older door sends none: no field."""
     if not isinstance(raw, dict):
@@ -228,7 +228,7 @@ class RemoteLane:
         )
         # The only headers that cross: no Authorization of any kind. `auth=None` below also
         # stops the shared client's own backend-key auth from ever applying to this URL.
-        headers = {"content-type": "application/json", STRICT_HEADER: "1"}
+        headers = {"content-type": "application/json", **both(STRICT_HEADER, "1")}
         exchange_id = self._store.begin(
             method="POST",
             path=path,
@@ -344,8 +344,8 @@ class RemoteLane:
                     "id": f"{PREFIX}{name}/{model}",
                     "object": "model",
                     "owned_by": name,
-                    "hai_shared": {"remote": name, "available": True},
-                    **({"hai_load": loads[model]} if model in loads else {}),
+                    "pronis_shared": {"remote": name, "available": True},
+                    **({"pronis_load": loads[model]} if model in loads else {}),
                 }
                 for model in ids
             ]
@@ -354,12 +354,12 @@ class RemoteLane:
                 "id": f"{PREFIX}{name}",
                 "object": "model",
                 "owned_by": name,
-                "hai_shared": {"remote": name, "available": False, "reason": reason},
+                "pronis_shared": {"remote": name, "available": False, "reason": reason},
             }
         ]
 
     async def _ask(self, url: str, name: str) -> tuple[list[str], str, dict[str, dict]]:
-        """The models the remote lends, or why none, and each one's validated `hai_load`
+        """The models the remote lends, or why none, and each one's validated `pronis_load`
         (`valid_load`) when its door sent one. No body and no credential go with it."""
         if self._barred(url) is not None:
             return [], "blocked by privacy mode", {}

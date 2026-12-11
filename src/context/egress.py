@@ -264,8 +264,8 @@ def provenance_of(message: dict) -> str:
 # friend's box or a cloud model, unless the engine asked and the owner said yes.
 # Spelled the old way for wire.header, which also reads (and prefers) x-pronis-taint and
 # x-pronis-private-ok, the spelling the engine sends.
-TAINT_HEADER = "x-hai-taint"
-PRIVATE_OK_HEADER = "x-hai-private-ok"
+TAINT_HEADER = "x-pronis-taint"
+PRIVATE_OK_HEADER = "x-pronis-private-ok"
 PRIVATE_LABELS = frozenset({"user_private", "pii", "secret"})
 PRIVATE_REFUSAL = "private_context"
 

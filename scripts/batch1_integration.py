@@ -83,12 +83,12 @@ def anneal_continuity() -> tuple[str, tuple, str]:
 
 async def long_session(app, upstream: FakeUpstream) -> dict:
     transport = httpx.ASGITransport(app=app)
-    auth = {"x-hai-token": TOKEN, "x-hai-session": SESSION}
+    auth = {"x-pronis-token": TOKEN, "x-pronis-session": SESSION}
     async with httpx.AsyncClient(transport=transport, base_url="http://ctx") as talk:
         # B1: the token is required on the port.
         no_token = await talk.post(CHAT, json={"model": "q", "messages": []})
         bad_token = await talk.post(
-            CHAT, json={"model": "q", "messages": []}, headers={"x-hai-token": "wrong"}
+            CHAT, json={"model": "q", "messages": []}, headers={"x-pronis-token": "wrong"}
         )
         check(
             "B1 token required on the port",
@@ -229,7 +229,7 @@ async def long_session(app, upstream: FakeUpstream) -> dict:
             "raw_path": b"/v1/cloud/egress",
             "query_string": b"",
             "root_path": "",
-            "headers": [(b"x-hai-token", TOKEN.encode())],
+            "headers": [(b"x-pronis-token", TOKEN.encode())],
             "client": ("127.0.0.1", 33333),
             "server": ("127.0.0.1", 18701),
         }
@@ -243,9 +243,9 @@ async def long_session(app, upstream: FakeUpstream) -> dict:
             json={"model": "qwen3", "stream": False, "messages": messages},
             headers={
                 **auth,
-                "x-hai-escalate": "reason",
-                "x-hai-escalate-reason": "local model stalled",
-                "x-hai-task": "batch-integration-task",
+                "x-pronis-escalate": "reason",
+                "x-pronis-escalate-reason": "local model stalled",
+                "x-pronis-task": "batch-integration-task",
             },
         )
         check("B7 cloud call answered", cloud.status_code == 200, f"{cloud.status_code}")

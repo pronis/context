@@ -176,7 +176,7 @@ async def test_a_guest_on_the_box_waits_for_the_owners_request_on_the_box(
     request (no owner mark) and the guest's reached the box together before."""
     sharing_file.write_text(json.dumps({**SHARING, "boxes": ["tiiny"]}))
     tiiny.run(QWEN)
-    background = {**OWNER, "x-hai-priority": "background"}
+    background = {**OWNER, "x-pronis-priority": "background"}
     async with talk(owner) as o, talk(door) as g:
         first = asyncio.ensure_future(o.post(CHAT, json=box_chat("slow"), headers=background))
         await asyncio.sleep(0.05)

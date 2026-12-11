@@ -73,7 +73,7 @@ POLICY_FINISH = "finish"
 POLICY_STOP = "stop"
 # A client that must get the model it named (a box using this one through its shared lane)
 # sends this; the door then refuses any other name instead of serving whatever is loaded.
-STRICT_HEADER = "x-hai-model-strict"
+STRICT_HEADER = "x-pronis-model-strict"
 # The door's limits, each overridable in `sharing.json`. The most one answer may generate:
 # under the `finish` policy the owner waits for it, so it bounds how long a guest holds the
 # model.
@@ -1270,7 +1270,7 @@ def create_guest_app(
             return JSONResponse({"object": "list", "data": [
                 {"id": n, "object": "model", **({"context_length": windows[n]}
                                                 if windows.get(n) else {}),
-                 "hai_load": loads[n]}
+                 "pronis_load": loads[n]}
                 for n in names]})  # fmt: skip
         left = left_today(settings, login, usage.spent_today(login))
         if left is not None and left <= 0:

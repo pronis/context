@@ -18,7 +18,7 @@ NANO = "nemotron-3-nano-4b"
 NANO_FILE = "NVIDIA-Nemotron-3-Nano-4B-UD-Q4_K_XL.gguf"  # what the card's /props reports
 BIG_FILE = "Qwen3-27B-Q4_K_M.gguf"
 TIINY_BIG = "Qwen/Qwen3.6-35B-A3B"
-CODE = {**OWNER, "x-hai-kind": "code"}
+CODE = {**OWNER, "x-pronis-kind": "code"}
 
 
 def nano_only_box(box) -> None:
@@ -253,7 +253,7 @@ async def test_a_kind_outside_the_list_is_no_kind(owner, tiiny, llama, box_on): 
     nano_only_box(tiiny)
     async with talk(owner) as c:
         response = await within(c.post(CHAT, json=chat(model=boxes.ANY_LOCAL, stream=False),
-                                       headers={**OWNER, "x-hai-kind": "poetry"}))  # fmt: skip
+                                       headers={**OWNER, "x-pronis-kind": "poetry"}))  # fmt: skip
     assert response.status_code == 200 and len(chats_to_box(tiiny)) == 1
 
 
@@ -279,7 +279,7 @@ async def test_a_model_under_the_size_floor_may_not_code_until_the_owner_says_so
     async with talk(owner) as c:
         refused = await within(c.post(CHAT, json=chat(model=unknown, stream=False), headers=CODE))
         other = await within(c.post(CHAT, json=chat(model=unknown, stream=False),
-                                    headers={**CODE, "x-hai-kind": "reasoning"}))
+                                    headers={**CODE, "x-pronis-kind": "reasoning"}))
         capabilities_file.write_text(json.dumps({"models": {"Ornith-1.0-35B": ["code"]}}))
         cleared = await within(c.post(CHAT, json=chat(model=unknown, stream=False), headers=CODE))
         monkeypatch.delenv("PRONIS_CODE_MIN_PARAMS_B")
@@ -308,7 +308,7 @@ async def test_a_whole_answer_names_the_model_that_served_it(owner, tiiny, llama
     async with talk(owner) as c:
         response = await within(c.post(
             CHAT, json=chat(model=boxes.ANY_LOCAL, stream=False), headers=OWNER))
-    assert response.headers["x-hai-answered-by"] == "Ornith-1.0-35B"
+    assert response.headers["x-pronis-answered-by"] == "Ornith-1.0-35B"
 
 
 async def test_a_streamed_answer_names_the_model_that_served_it(
@@ -317,6 +317,6 @@ async def test_a_streamed_answer_names_the_model_that_served_it(
     boxes_file.unlink()  # no box: the card answers, and names its file, not its alias
     async with talk(owner) as c:
         response = await within(c.post(CHAT, json=chat(model="hai-local"),
-                                       headers={**OWNER, "x-hai-kind": "human"}))  # fmt: skip
+                                       headers={**OWNER, "x-pronis-kind": "human"}))  # fmt: skip
     assert response.status_code == 200 and b"hi" in response.content
-    assert response.headers["x-hai-answered-by"] == "model-a"
+    assert response.headers["x-pronis-answered-by"] == "model-a"

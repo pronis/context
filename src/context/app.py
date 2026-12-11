@@ -180,11 +180,11 @@ def write_busy(name: str, until: float | None, label: str,
 
 # R4 decides to escalate and says so on these headers; this port only carries the verdict
 # (RULES, "one escalation contract"). No header, no cloud call — ever.
-ESCALATE_HEADER = "x-hai-escalate"
-REASON_HEADER = "x-hai-escalate-reason"
-TASK_HEADER = "x-hai-task"
+ESCALATE_HEADER = "x-pronis-escalate"
+REASON_HEADER = "x-pronis-escalate-reason"
+TASK_HEADER = "x-pronis-task"
 #: On every completion this proxy serves: the upstream model id that answered (D.150).
-ANSWERED_BY_HEADER = "x-hai-answered-by"
+ANSWERED_BY_HEADER = "x-pronis-answered-by"
 
 # Headers that describe this hop only; the ones below are re-derived by the next hop.
 HOP_BY_HOP = {
@@ -476,7 +476,7 @@ def _returned_response_headers(response: httpx.Response) -> dict[str, str]:
 # against the upstream (window.py now does, where /props exists) — so this never refuses or
 # edits the forwarded body over budget. It only tells whoever reads response headers that the
 # local tracking already disagreed with what shipped.
-BUDGET_HEADER = "X-HAI-Context-Over-Budget"
+BUDGET_HEADER = "X-Pronis-Context-Over-Budget"
 
 
 def _with_budget_header(
@@ -2040,7 +2040,7 @@ def create_app(
         if (found := lent_first(listed)) is not None:
             shown = wire_field(found, "hai_shared").get("label") or shared_target(found["id"])[1]
             listed.append({"id": ANY_LENT, "object": "model", "owned_by": found["owned_by"],
-                           "hai_shared": {"remote": found["owned_by"], "available": True,
+                           "pronis_shared": {"remote": found["owned_by"], "available": True,
                                           "any": True, "label": shown}})  # fmt: skip
         listed += await box_lane.models() if read_boxes() else []
         return JSONResponse({"object": "list", "data": listed})

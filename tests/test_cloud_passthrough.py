@@ -25,7 +25,7 @@ from context.ledger import BLOCKED, ESTIMATE, SENT, UPSTREAM, Caps
 from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"
-AUTH = {"authorization": f"Bearer {TOKEN}", "x-hai-session": "coder"}
+AUTH = {"authorization": f"Bearer {TOKEN}", "x-pronis-session": "coder"}
 MODEL = PASSTHROUGH_MODELS[0]
 TOOLS = [{"type": "function", "function": {"name": "edit", "parameters": {"type": "object"}}}]
 BODY = {
@@ -79,7 +79,9 @@ async def test_a_secret_in_the_body_is_taken_out_before_it_leaves(client, upstre
 async def test_the_call_is_ledgered_at_the_price_the_provider_reported(client, app, upstream):
     upstream.cloud_usage = {"prompt_tokens": 900, "completion_tokens": 40, "cost": 0.0021}
 
-    await coded(client, headers={"x-hai-task": "ledger-cli", "x-hai-escalate-reason": "planned"})
+    await coded(
+        client, headers={"x-pronis-task": "ledger-cli", "x-pronis-escalate-reason": "planned"}
+    )
 
     (row,) = app.state.ledger.entries()
     assert (row["status"], row["model"], row["purpose"]) == (SENT, MODEL, "code")
@@ -156,7 +158,7 @@ async def test_a_principal_that_may_not_escalate_may_not_drive_a_cloud_model(
         response = await client.post(
             CHAT,
             json=BODY,
-            headers={"authorization": "Bearer scheduler-token", "x-hai-session": "s"},
+            headers={"authorization": "Bearer scheduler-token", "x-pronis-session": "s"},
         )
 
     assert response.status_code == 403
@@ -253,7 +255,7 @@ async def test_a_code_request_to_a_cloud_model_is_never_held_to_the_local_table(
 ):
     """Coding is opt-in for local models only (2026-11-22): `qwen/qwen3.8-27b` is no row in
     the table, and a refusal here would cut the lane's way up to the cloud."""
-    response = await coded(client, {**BODY, "model": model}, {"x-hai-kind": "code"})
+    response = await coded(client, {**BODY, "model": model}, {"x-pronis-kind": "code"})
     assert response.status_code == 200
     assert [b["model"] for b in upstream.cloud_bodies()] == [model]
 
@@ -262,12 +264,12 @@ async def test_a_private_conversation_is_kept_from_the_cloud_without_the_owners_
     client, upstream
 ):
     """The engine names what the conversation holds of the owner's."""
-    refused = await coded(client, headers={"x-hai-taint": "user_private"})
+    refused = await coded(client, headers={"x-pronis-taint": "user_private"})
     assert refused.status_code == 403
     assert refused.json()["error"]["code"] == "private_context"
     assert upstream.cloud_bodies() == []
 
-    await coded(client, headers={"x-hai-taint": "user_private", "x-hai-private-ok": "1"})
+    await coded(client, headers={"x-pronis-taint": "user_private", "x-pronis-private-ok": "1"})
     assert len(upstream.cloud_bodies()) == 1
 
 
@@ -276,7 +278,7 @@ async def test_friends_too_still_keeps_a_private_conversation_from_the_cloud(
 ):
     sharing_file.write_text(json.dumps({"private_talks": "friends"}))
 
-    refused = await coded(client, headers={"x-hai-taint": "user_private"})
+    refused = await coded(client, headers={"x-pronis-taint": "user_private"})
 
     assert refused.json()["error"]["code"] == "private_context"
     assert upstream.cloud_bodies() == []

@@ -28,7 +28,7 @@ from tests.test_box_lane import (  # noqa: F401
 from tests.test_guest_door import talk, within
 
 BENCH_MODEL = "Ornith-1.0-35B"
-BACKGROUND = {**OWNER, "x-hai-priority": "background"}
+BACKGROUND = {**OWNER, "x-pronis-priority": "background"}
 
 
 @pytest.fixture

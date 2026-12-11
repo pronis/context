@@ -41,9 +41,9 @@ host = "http://127.0.0.1:18701"
 #
 # The core escalates by sending one header on an ordinary chat request:
 #
-#   X-HAI-Escalate: reason           # the purpose; picks the pinned model
-#   X-HAI-Escalate-Reason: 3 consecutive tool failures
-#   X-HAI-Task: T-77                 # what the per-task cap is charged against
+#   X-Pronis-Escalate: reason           # the purpose; picks the pinned model
+#   X-Pronis-Escalate-Reason: 3 consecutive tool failures
+#   X-Pronis-Task: T-77                 # what the per-task cap is charged against
 #
 # and tags any retrieved message the fence must keep local:
 #

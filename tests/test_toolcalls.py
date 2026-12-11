@@ -100,7 +100,7 @@ def config(tmp_path) -> Config:
 
 async def ask(client, body: dict) -> httpx.Response:
     return await client.post(CHAT, json=body, headers={
-        "Authorization": f"Bearer {TOKENS[GATEWAY]}", "x-hai-session": "s-toolcalls"})
+        "Authorization": f"Bearer {TOKENS[GATEWAY]}", "x-pronis-session": "s-toolcalls"})
 
 
 def body(**extra) -> dict:

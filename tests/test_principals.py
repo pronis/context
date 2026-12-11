@@ -115,8 +115,8 @@ async def peers(two_principals):
 def escalation(token: str, purpose: str = "reason") -> dict:
     return {
         "authorization": f"Bearer {token}",
-        "x-hai-session": "s1",
-        "x-hai-escalate": purpose,
+        "x-pronis-session": "s1",
+        "x-pronis-escalate": purpose,
     }
 
 

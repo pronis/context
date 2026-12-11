@@ -11,7 +11,7 @@ from context.window import CONFIGURED, MEASURED
 from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"
-AUTH = {"x-hai-token": TOKEN, "x-hai-session": "win-1"}
+AUTH = {"x-hai-token": TOKEN, "x-pronis-session": "win-1"}
 
 
 def payload(*contents: str) -> dict:

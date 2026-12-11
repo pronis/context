@@ -39,7 +39,7 @@ TIMEOUT_S = {"normal": 600.0, "extended": 1500.0}
 # The run's model calls carry this header with the door's per-process key, so the door can
 # tell them from the same guest's chats: Tailscale Serve passes a client's own headers through,
 # so the header alone proves nothing, the key does.
-KEY_HEADER = "x-hai-lent-research"
+KEY_HEADER = "x-pronis-lent-research"
 #: From `context/`, the checkout layout the composition runs from.
 DEFAULT_COMMAND = "../research/.venv/bin/pronis-research"
 #: The door's search fallback, `hai-research search`: one ddgs query takes about two seconds.

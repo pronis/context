@@ -14,7 +14,7 @@ from context.slots import SlotClient, slot_filename, slot_id_for
 from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"
-AUTH = {"x-hai-token": TOKEN, "x-hai-session": "chat-1"}
+AUTH = {"x-hai-token": TOKEN, "x-pronis-session": "chat-1"}
 
 
 def payload(content: str) -> dict:

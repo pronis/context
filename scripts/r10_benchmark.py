@@ -334,7 +334,7 @@ async def run_scenario(
         response = await talk.post(
             "/v1/chat/completions",
             json=request,
-            headers={"x-hai-token": config.token, "x-hai-session": key},
+            headers={"x-pronis-token": config.token, "x-pronis-session": key},
             timeout=180.0,
         )
         response.raise_for_status()

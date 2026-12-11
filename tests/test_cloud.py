@@ -32,7 +32,7 @@ from tests.conftest import CLOUD_KEY, TOKEN
 
 CHAT = "/v1/chat/completions"
 AUTH = {"authorization": f"Bearer {TOKEN}"}
-ESCALATE = {**AUTH, "x-hai-session": "s1", "x-hai-escalate": "reason"}
+ESCALATE = {**AUTH, "x-pronis-session": "s1", "x-pronis-escalate": "reason"}
 PAYLOAD = {"model": "qwen3", "messages": [{"role": "user", "content": "prove this theorem"}]}
 
 
@@ -47,7 +47,7 @@ async def test_a_cloud_call_writes_one_ledger_row_with_model_tokens_cost_and_rea
     client, app, upstream
 ):
     response = await escalated(
-        client, {**ESCALATE, "x-hai-escalate-reason": "3 consecutive tool failures"}
+        client, {**ESCALATE, "x-pronis-escalate-reason": "3 consecutive tool failures"}
     )
 
     assert response.status_code == 200
@@ -148,7 +148,7 @@ async def test_the_caller_does_not_choose_the_model(client, upstream):
 
 
 async def test_an_unknown_purpose_never_leaves_the_box(client, upstream, app):
-    response = await escalated(client, {**ESCALATE, "x-hai-escalate": "vibes"})
+    response = await escalated(client, {**ESCALATE, "x-pronis-escalate": "vibes"})
 
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "unknown_purpose"
@@ -157,7 +157,7 @@ async def test_an_unknown_purpose_never_leaves_the_box(client, upstream, app):
 
 
 async def test_openrouter_auto_is_refused_unless_explicitly_opted_in(client, upstream):
-    response = await escalated(client, {**ESCALATE, "x-hai-escalate": "auto"})
+    response = await escalated(client, {**ESCALATE, "x-pronis-escalate": "auto"})
 
     assert response.status_code == 400
     assert upstream.cloud_requests == []
@@ -165,7 +165,7 @@ async def test_openrouter_auto_is_refused_unless_explicitly_opted_in(client, ups
 
 @pytest.mark.parametrize("cloud", [CloudConfig(api_key=CLOUD_KEY, allow_auto=True)])
 async def test_openrouter_auto_is_available_as_an_opt_in_entry(client, upstream):
-    response = await escalated(client, {**ESCALATE, "x-hai-escalate": "auto"})
+    response = await escalated(client, {**ESCALATE, "x-pronis-escalate": "auto"})
 
     assert response.status_code == 200
     assert upstream.cloud_bodies()[0]["model"] == "openrouter/auto"
@@ -357,11 +357,11 @@ async def test_the_task_cap_stops_the_next_call_of_that_task_only(client, upstre
     # `selfhost` reserves ~$0.0048 (1024 answer tokens); one answer then costs the fake
     # upstream's $0.01, which leaves the second call of T-77 over the cap and T-78 untouched.
     upstream.cloud_usage = {"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.01}
-    selfhost = {**ESCALATE, "x-hai-escalate": "selfhost"}
+    selfhost = {**ESCALATE, "x-pronis-escalate": "selfhost"}
 
-    first = await escalated(client, {**selfhost, "x-hai-task": "T-77"})
-    second = await escalated(client, {**selfhost, "x-hai-task": "T-77"})
-    other = await escalated(client, {**selfhost, "x-hai-task": "T-78"})
+    first = await escalated(client, {**selfhost, "x-pronis-task": "T-77"})
+    second = await escalated(client, {**selfhost, "x-pronis-task": "T-77"})
+    other = await escalated(client, {**selfhost, "x-pronis-task": "T-78"})
 
     assert (first.status_code, second.status_code, other.status_code) == (200, 402, 200)
     assert "task cloud budget exhausted" in second.json()["error"]["message"]
@@ -505,7 +505,9 @@ async def test_concurrent_escalations_near_the_cap_are_judged_against_what_is_in
 
     responses = await asyncio.gather(
         *(
-            escalated(client, {**ESCALATE, "x-hai-escalate": "selfhost", "x-hai-session": f"s{i}"})
+            escalated(
+                client, {**ESCALATE, "x-pronis-escalate": "selfhost", "x-pronis-session": f"s{i}"}
+            )
             for i in range(10)
         )
     )
@@ -517,7 +519,7 @@ async def test_concurrent_escalations_near_the_cap_are_judged_against_what_is_in
 async def test_an_escalation_asks_for_no_more_completion_than_it_reserved(client, upstream):
     """The preflight prices RESERVED_COMPLETION_TOKENS of answer; a body with no limit let
     the model run past what the cap was judged against."""
-    await escalated(client, {**ESCALATE, "x-hai-escalate": "selfhost"})
+    await escalated(client, {**ESCALATE, "x-pronis-escalate": "selfhost"})
 
     (sent,) = upstream.cloud_bodies()
     assert sent["max_tokens"] == RESERVED_COMPLETION_TOKENS == 1024
@@ -537,8 +539,8 @@ async def test_the_thinking_routes_ask_for_low_effort_thinking(client, upstream)
     null twice on the model estimate's verdict, and once on a research step (2026-11-23). V4.1
     Flash (`cheap`) also thinks at high effort by default, and now judges the model estimate."""
     await escalated(client)
-    await escalated(client, {**ESCALATE, "x-hai-escalate": "cheap", "x-hai-session": "other"})
-    await escalated(client, {**ESCALATE, "x-hai-escalate": "code", "x-hai-session": "third"})
+    await escalated(client, {**ESCALATE, "x-pronis-escalate": "cheap", "x-pronis-session": "other"})
+    await escalated(client, {**ESCALATE, "x-pronis-escalate": "code", "x-pronis-session": "third"})
 
     reason, cheap, code = upstream.cloud_bodies()
     assert reason["reasoning"] == {"effort": "low"} and reason["max_tokens"] == 8000

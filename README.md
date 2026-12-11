@@ -8,7 +8,7 @@ Part of Pronis — OpenJarvis (fork: engine) is the core; this is a sidecar. Bui
 
 `hai-context` serves `/v1/*` on `127.0.0.1:18701`, forwards to the configured upstream (llama-server, ollama, later the cloud key), streams the answer through chunk by chunk, and records every request and response verbatim into SQLite. A core integrates by pointing its engine `base_url` at it — no upstream edit.
 
-Every request needs the shared local token (Spec 2 rule 5), as `Authorization: Bearer …`, `api-key`, `x-api-key` or `x-hai-token`; anything else is refused with 401. The token is read from a file, never a flag; it stops here and is never forwarded, and the transcript records it as `<redacted>`.
+Every request needs the shared local token (Spec 2 rule 5), as `Authorization: Bearer …`, `api-key`, `x-api-key`, `x-pronis-token` or the older `x-hai-token`; anything else is refused with 401. The token is read from a file, never a flag; it stops here and is never forwarded, and the transcript records it as `<redacted>`.
 
 ```
 PRONIS_TOKEN_FILE=~/.config/pronis/token \
@@ -57,7 +57,7 @@ Token counts come from the upstream's own tokenizer (`POST {upstream}/tokenize`,
 
 An OpenAI-compatible request carries no session, thread or conversation field, so the scroll derives one:
 
-1. `X-HAI-Session` or `X-Session-Id` when the caller sends one — always preferred.
+1. `X-Pronis-Session` or `X-Session-Id` when the caller sends one — always preferred.
 2. Otherwise `auto-<sha256 of the first system + first user message>`, which stays stable for the life of a conversation.
 
 **Divergence risk.** The core truncates and consolidates its own history independently of this sidecar, and its request is the only thing the sidecar sees. Two consequences, both open until a caller sends a session id:
@@ -65,7 +65,7 @@ An OpenAI-compatible request carries no session, thread or conversation field, s
 - If the core rewrites or drops its _opening_ messages (a system prompt rebuilt per turn, an auto-compaction that replaces the first user message), the derived key changes and the conversation continues on a second scroll. Turns are never lost, but the span boundaries and the 80% trigger then apply per fragment.
 - The eviction here is the scroll's own bookkeeping; it does not shrink what the core sends. Until a lane consumes `sessions/{session}` for assembly, the core's truncation and the scroll's eviction are two independent decisions over the same history.
 
-A caller that sends `X-HAI-Session` avoids both.
+A caller that sends `X-Pronis-Session` avoids both.
 
 ## TokenJuice
 
@@ -118,7 +118,7 @@ Known gap the benchmark documents rather than hides: the proxy does not yet trim
 
 ## The cloud escalation lane
 
-Spec 5 Stage 4's `escalate` verdict has two lanes; this port is the first one's transport. R4 decides that a task is beyond the local model, and says so on the request — `X-HAI-Escalate: <purpose>`, with `X-HAI-Escalate-Reason` and `X-HAI-Task`. Nothing else triggers a cloud call: no header, no egress. This port never decides to escalate (RULES, "one escalation contract").
+Spec 5 Stage 4's `escalate` verdict has two lanes; this port is the first one's transport. R4 decides that a task is beyond the local model, and says so on the request — `X-Pronis-Escalate: <purpose>`, with `X-Pronis-Escalate-Reason` and `X-Pronis-Task`. Nothing else triggers a cloud call: no header, no egress. This port never decides to escalate (RULES, "one escalation contract").
 
 **The model is ours, and known before the request leaves.** OpenRouter is transport; the model comes from a small pinned table in `cloud.py`, one row per purpose, so the destination can be named in advance and B8's egress descriptor can carry it. The caller's own `model` field is ignored. An unknown purpose is a `400` — a call whose destination we cannot name does not leave.
 
@@ -154,7 +154,7 @@ PRONIS_CLOUD_DAY_USD=2.00 PRONIS_CLOUD_TASK_USD=0.50 \
 
 | endpoint | answer |
 | --- | --- |
-| `POST /v1/chat/completions` with `X-HAI-Escalate: <purpose>` | the cloud answer, non-streaming |
+| `POST /v1/chat/completions` with `X-Pronis-Escalate: <purpose>` | the cloud answer, non-streaming |
 | `GET /v1/cloud/ledger` | R8's cockpit row: the calls, the caps, today's spend, the pinned table |
 | `GET /v1/cloud/egress` | the egress descriptors as they happen (SSE), for a cockpit watching live |
 
@@ -170,7 +170,7 @@ Every request bound for a non-local upstream is described **before** it is sent.
 | `model_requested` | the model from the pinned table — B7 pins one per purpose, so the real destination is nameable in advance |
 | `model_selection` | `pinned`, or `auto` when the table entry is the opt-in `openrouter/auto` and no one can name the model until after the send |
 | `data_kinds` | the sections in the body (`identity`, `task`, `retrieved`, `history`) plus any foreign `provenance:<tag>` |
-| `reason` | what R4 gave on `X-HAI-Escalate-Reason` |
+| `reason` | what R4 gave on `X-Pronis-Escalate-Reason` |
 | `risk` | `low` for system scaffolding only, `medium` for the owner's conversation, `high` for tool output or foreign provenance — **one level higher on an `auto` route** |
 
 It is written to the R8 ledger's `egress_events` table before the request is built, and published on `GET /v1/cloud/egress` (SSE) so the cockpit shows what is leaving while it leaves. The ledger row is the record; the stream is best-effort and a subscriber that stops reading drops events rather than holding up the call.
@@ -201,8 +201,8 @@ A second machine of the owner's that runs models, today a Tiiny AI Pocket Lab, p
 - Its key is `~/.config/pronis/credentials/box-<name>` (`PRONIS_BOX_KEY_DIR`), read per call and sent to that box only.
 - A chat naming `box/<name>/<model>` goes to the box under that model's own id, stored like any exchange, with no redaction, egress row or cap. Owner requests to a box hold a `Gate` of the box's own, so a guest on the door waits for the owner there as on this card; the hold starts as soon as the route reads the `box/` model, before the request's recording and rewrites, which can take over a second.
 - The gate (`gate.py`) is also the guests' queue, one per model: owner requests are never held there (the model server queues them itself, in arrival order), guests go one at a time, logins taking turns, behind the owner as `sharing.json` `priority` says (`strict`, or `turns` after `guest_turn_after` owner requests). A streaming guest that must wait gets `: queued <n>` SSE comments every 5 s (n = requests ahead) and, past `queue_wait_s`, a `queue_timeout` error frame. `GET /v1/guests/queue` (the `surface` principal) shows who runs and who waits, by login, whether a background request is in flight (`background`), and `cloud_in_flight`, the cloud passthrough calls under way (they skip the gate), so a restart can wait for every model call; each box also carries `pace` (`busy`, `waiting`: requests waiting out its rest, `rest_s`: seconds of rest left), which the cockpit's model menu shows on the box's group.
-- A background request (`x-hai-priority: background`; `x-hai-kind: code`, which only the coding lane and scheduled jobs send, so a lane run on code older than its priority mark still goes last, 2026-12-10; or on a box any request from the `evals` or `scheduler` principal, since a bench sent no header and held the box for hours, 2026-11-26) waits in the gate as `background_yield` says, and, while `sharing.json` `owner_first` is true (off unless the owner turns it on), a running one is cut when an owner request arrives (D.166): `Gate.background_start` hands the box lane an event that `owner_start` sets, the lane closes the upstream call, records `owner_first` on the exchange and answers `503` with `Retry-After: 60` and error code `owner_first`. A stream that already sent its headers ends with an `owner_first` error frame and `[DONE]` instead. One still waiting for the box (its rest, or the call before it) gives way the same way before it is sent, and owes the box no rest. A box's rest (`Pace` in `gate.py`: `max(pause_s, worked × rest_ratio)`) ends at a time kept in `~/.local/state/pronis/box-rest.json` (`PRONIS_BOX_REST_FILE`), read back at start-up. A person's request (not background, not `evals`/`scheduler`) waits only `person_rest_ratio` of it, at most `person_rest_max_s`, never under `pause_s`, and goes ahead of background requests still resting; the skipped part is carried onto the rest after it (`boxes.json`; absent keys mean the whole rest). Under `nobody` a background request is an owner request and is never cut.
-- `GET /v1/models?shared=only` lists each box's installed chat models as `box/<name>/<id>` with `hai_box: {box, available, loaded}`, or one greyed entry with the reason (no key, locked, unplugged).
+- A background request (`x-pronis-priority: background`; `x-pronis-kind: code`, which only the coding lane and scheduled jobs send, so a lane run on code older than its priority mark still goes last, 2026-12-10; or on a box any request from the `evals` or `scheduler` principal, since a bench sent no header and held the box for hours, 2026-11-26) waits in the gate as `background_yield` says, and, while `sharing.json` `owner_first` is true (off unless the owner turns it on), a running one is cut when an owner request arrives (D.166): `Gate.background_start` hands the box lane an event that `owner_start` sets, the lane closes the upstream call, records `owner_first` on the exchange and answers `503` with `Retry-After: 60` and error code `owner_first`. A stream that already sent its headers ends with an `owner_first` error frame and `[DONE]` instead. One still waiting for the box (its rest, or the call before it) gives way the same way before it is sent, and owes the box no rest. A box's rest (`Pace` in `gate.py`: `max(pause_s, worked × rest_ratio)`) ends at a time kept in `~/.local/state/pronis/box-rest.json` (`PRONIS_BOX_REST_FILE`), read back at start-up. A person's request (not background, not `evals`/`scheduler`) waits only `person_rest_ratio` of it, at most `person_rest_max_s`, never under `pause_s`, and goes ahead of background requests still resting; the skipped part is carried onto the rest after it (`boxes.json`; absent keys mean the whole rest). Under `nobody` a background request is an owner request and is never cut.
+- `GET /v1/models?shared=only` lists each box's installed chat models as `box/<name>/<id>` with `pronis_box: {box, available, loaded}`, or one greyed entry with the reason (no key, locked, unplugged).
 - `GET /v1/window?model=<name>` says how many tokens the model that name reaches holds: a box's model as the box last listed it (`any-local` counts the largest box plugged in), otherwise this card's window as far as known (`source`: `box`, `measured` or `configured`). It never asks llama-server, which would load its model; the coding lane's `ctx` runner sizes the files it shows by it.
 - `POST /v1/boxes/<name>/load {"model": id}` (the `surface` principal only) stops the other chat models running there, starts the one asked, and returns once a one-token answer proves it runs, or 504 when it never does (a model the box has no room for).
 - The guest door lends a box's loaded models when `sharing.json` `boxes` names it, under the name's last path part (`Qwen/Qwen3-8B` reads `Qwen3-8B`). The graphics-card watch never holds a box model back.

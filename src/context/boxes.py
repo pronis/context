@@ -1122,7 +1122,7 @@ class BoxLane:
     async def models(self, *, every: bool = False) -> list[dict]:
         """One entry per chat model installed on each box, `loaded` marking the running ones,
         else one greyed entry saying why none. `every` lists the speech, image and other
-        models too (the cockpit's model panel, which removes them): `hai_box.chat` tells them
+        models too (the cockpit's model panel, which removes them): `pronis_box.chat` tells them
         apart, and nothing that routes a chat asks for it."""
         groups = await asyncio.gather(*(self._listing(b, every) for b in read_boxes().values()))
         return [entry for group in groups for entry in group]
@@ -1130,14 +1130,14 @@ class BoxLane:
     async def _listing(self, box: Box, every: bool = False) -> list[dict]:
         def gone(reason: str) -> list[dict]:
             return [{"id": PREFIX + box.name, "object": "model", "owned_by": box.name,
-                     "hai_box": {"box": box.name, "available": False, "reason": reason}}]
+                     "pronis_box": {"box": box.name, "available": False, "reason": reason}}]
 
         if box.kind == "tiiny" and not box_key(box.name):
             return gone("no key yet; paste it in Setup")
         try:
             if box.kind == "openai":
                 return [{"id": f"{PREFIX}{box.name}/{m}", "object": "model", "owned_by": box.name,
-                         "hai_box": {"box": box.name, "available": True, "loaded": True,
+                         "pronis_box": {"box": box.name, "available": True, "loaded": True,
                                      **({"window": w} if (w := self.window(box.name, m)) else {})}}
                         for m in await self.loaded(box)] or gone("lists no model")
             catalogue = await self._get(box, "/api/v1/models/?including_downloading=false")
@@ -1164,7 +1164,7 @@ class BoxLane:
         except ValueError:
             last = None
         return [{"id": f"{PREFIX}{box.name}/{m}", "object": "model", "owned_by": box.name,
-                 "hai_box": {"box": box.name, "available": True, "loaded": m in running,
+                 "pronis_box": {"box": box.name, "available": True, "loaded": m in running,
                              # a running model the catalogue does not list is taken to chat
                              "chat": m in chat or m not in listed,
                              **({"type": t} if isinstance(t := listed.get(m, {}).get("type"), str)
