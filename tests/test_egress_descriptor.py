@@ -216,7 +216,7 @@ async def test_the_ledger_endpoint_carries_the_descriptors_for_the_cockpit(clien
 
     body = (await client.get("/v1/cloud/ledger", headers=AUTH)).json()
 
-    assert body["local_only"] is False
+    assert body["local_only"] is False and body["strict"] is False
     (row,) = body["egress"]
     assert row["model_requested"] == "deepseek/deepseek-v4-pro-0813"
 
@@ -256,17 +256,36 @@ def local_config(tmp_path, **overrides) -> Config:
     return Config(**{**fields, **overrides})
 
 
-def test_local_only_boot_with_a_cloud_upstream_configured_fails_at_start(tmp_path, upstream):
+async def test_local_only_with_a_cloud_key_boots_with_the_cloud_off(tmp_path, upstream, caplog):
+    """Privacy mode on by default meets a key added later (pronis D.199): the box keeps
+    answering locally, and both cloud lanes say why they are off instead of the service
+    refusing to start."""
+    from context.cloud import PASSTHROUGH_MODELS
+
     config = local_config(tmp_path, cloud=CloudConfig(api_key=CLOUD_KEY))
+    with caplog.at_level("WARNING"):
+        app = create_app(config, httpx.AsyncClient(transport=upstream))
+    assert "openrouter.ai" in caplog.text and LOCAL_ONLY_ENV in caplog.text
 
-    with pytest.raises(LocalOnlyError) as raised:
-        create_app(config, httpx.AsyncClient(transport=upstream))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://ctx") as client:
+        local = await client.post(CHAT, json=PAYLOAD, headers=AUTH)
+        escalated = await client.post(CHAT, json=PAYLOAD, headers=ESCALATE)
+        passed = await client.post(CHAT, json={**PAYLOAD, "model": PASSTHROUGH_MODELS[0]},
+                                   headers=AUTH)
 
-    message = str(raised.value)
-    # The refusal names the upstream, the config line that enables it, and the way out.
-    assert "openrouter.ai" in message
-    assert "OPENROUTER_API_KEY" in message
-    assert LOCAL_ONLY_ENV in message and EXEMPT_ENV in message
+    assert local.status_code == 200
+    # `Privacy(local_only=True)`, as `=1` reads: the strict reading, said to the cockpit.
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://ctx") as client:
+        mode = (await client.get("/v1/cloud/ledger", headers=AUTH)).json()
+    assert (mode["local_only"], mode["strict"]) == (True, True)
+    for refused in (escalated, passed):
+        assert refused.status_code == 503, refused.text
+        assert refused.json()["error"]["code"] == "privacy_mode"
+        # The way out is named: which variable, and the exemption for one service.
+        assert LOCAL_ONLY_ENV in refused.json()["error"]["message"]
+    assert upstream.cloud_requests == []
 
 
 def test_local_only_refuses_a_non_local_forwarding_upstream_too(tmp_path, upstream):
@@ -295,8 +314,36 @@ def test_an_explicit_exemption_lets_one_named_service_through(tmp_path, upstream
     assert create_app(config, httpx.AsyncClient(transport=upstream)) is not None
 
 
+@pytest.mark.parametrize("value, local_only, strict", [
+    ("", False, False), ("0", False, False), ("cloud", True, False), ("1", True, True),
+    ("strict", True, True), ("yes", True, True)])
+def test_privacy_mode_reads_cloud_as_cloud_only_and_anything_else_set_as_strict(
+        value, local_only, strict):  # fmt: skip
+    """`1` keeps the meaning it always had (strict), so a box that set it sees no change;
+    an unknown word is the stricter reading, never off."""
+    privacy = Privacy.from_env({LOCAL_ONLY_ENV: value})
+    assert (privacy.local_only, privacy.local_only and privacy.strict) == (local_only, strict)
+
+
 def test_the_exemption_list_is_empty_unless_the_environment_names_a_service():
     assert Privacy.from_env({}) == Privacy(local_only=False, exempt=())
     assert Privacy.from_env({LOCAL_ONLY_ENV: "1"}).exempt == ()
     parsed = Privacy.from_env({LOCAL_ONLY_ENV: "1", EXEMPT_ENV: "openrouter.ai, api.deepl.com"})
     assert parsed == Privacy(local_only=True, exempt=("openrouter.ai", "api.deepl.com"))
+
+
+def test_cloud_only_mode_boots_on_a_non_loopback_upstream_and_strict_still_refuses(
+        tmp_path, config):  # fmt: skip
+    """Cloud only fences the cloud, not the model box on the tailnet: choosing it must not
+    crash-loop a box whose upstream is a LAN address."""
+    lan = replace(config, upstream="http://192.168.1.20:8080", db_path=tmp_path / "lan.sqlite3")
+    create_app(replace(lan, privacy=Privacy(local_only=True, strict=False)))
+    with pytest.raises(LocalOnlyError):
+        create_app(replace(lan, privacy=Privacy(local_only=True, strict=True)))
+
+
+def test_the_refusal_names_the_mode_that_is_set():
+    cloud = Privacy(local_only=True, strict=False).held("openrouter.ai", "the key")
+    strict = Privacy(local_only=True, strict=True).held("openrouter.ai", "the key")
+    assert f"({LOCAL_ONLY_ENV}=cloud)" in cloud and "=1" not in cloud
+    assert f"({LOCAL_ONLY_ENV}=1)" in strict

@@ -179,7 +179,7 @@ It is written to the R8 ledger's `egress_events` table before the request is bui
 
 ## Privacy mode
 
-`PRONIS_CONTEXT_LOCAL_ONLY=1` refuses to **construct** a non-local upstream — not to call one. `CloudUpstream.__init__` and `create_app` raise `LocalOnlyError` at boot, naming the upstream and the config line that enables it, so a private box fails at start rather than at the first escalation:
+`PRONIS_CONTEXT_LOCAL_ONLY=1` refuses to **construct** a non-local upstream — not to call one. With a cloud key present, the proxy still starts and answers locally: it builds no cloud upstream, logs why at start, and both cloud lanes (escalation and pass-through) answer 503 `privacy_mode` with the same text. Privacy mode ships on, and a person may add a key later, so a key alone never takes the box down (pronis D.199). A non-loopback `PRONIS_CONTEXT_UPSTREAM` is different: the proxy has nothing local to answer with, so `create_app` raises `LocalOnlyError` at boot. `CloudUpstream.__init__` and the double shot's refiner still raise if anything builds one. The text, whichever way it surfaces:
 
 ```
 privacy mode (PRONIS_CONTEXT_LOCAL_ONLY=1) refuses to construct the non-local upstream
@@ -188,9 +188,11 @@ OPENROUTER_API_KEY. Remove that line, unset PRONIS_CONTEXT_LOCAL_ONLY, or name t
 PRONIS_CONTEXT_LOCAL_ONLY_EXEMPT (exemptions now: none).
 ```
 
+Privacy mode comes in two strengths. `PRONIS_CONTEXT_LOCAL_ONLY=cloud` refuses the cloud only: a friend's box in `remotes.json` still answers, being a person the owner chose (what a new box ships with, pronis D.199). `PRONIS_CONTEXT_LOCAL_ONLY=1`, the meaning it always had, is strict: friends' boxes are refused too, unless named in the exemptions. Any other non-empty word than `0` reads as strict, never as off. `GET /v1/cloud/ledger` says which (`local_only`, `strict`).
+
 Both upstreams are covered: the escalation lane, and `PRONIS_CONTEXT_UPSTREAM` when it points anywhere but loopback (a LAN address is somebody else's machine and counts as egress). `PRONIS_CONTEXT_LOCAL_ONLY_EXEMPT` is a comma-separated list of service hostnames, **empty by default** — a service leaves the box only because it was named.
 
-The exceptions are the owner's own machines (next two sections): an inference box on a point-to-point USB link, and his other boxes on the tailnet. Both count as local and privacy mode lets them through.
+In either strength, the exceptions are the owner's own machines (next two sections): an inference box on a point-to-point USB link, and his other boxes on the tailnet. Both count as local and privacy mode lets them through.
 
 ## The owner's own box (the box lane)
 

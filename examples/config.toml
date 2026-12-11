@@ -51,10 +51,12 @@ host = "http://127.0.0.1:18701"
 
 # ---------------------------------------------------------------------------
 # Privacy mode. With this on, the proxy refuses to *construct* any non-local
-# upstream and fails at boot naming it — the escalation lane above, and
-# PRONIS_CONTEXT_UPSTREAM if it points anywhere but loopback:
+# upstream: a cloud key is left unused (both cloud lanes answer 503
+# privacy_mode, the box keeps answering locally), and an PRONIS_CONTEXT_UPSTREAM
+# pointing anywhere but loopback fails at boot naming it:
 #
-#   PRONIS_CONTEXT_LOCAL_ONLY=1
+#   PRONIS_CONTEXT_LOCAL_ONLY=cloud            # the cloud only; friends' boxes still answer
+#   PRONIS_CONTEXT_LOCAL_ONLY=1                # strict: friends' boxes refused too
 #   PRONIS_CONTEXT_LOCAL_ONLY_EXEMPT=          # empty by default; comma-separated hosts
 #
 # What is about to leave is announced before it leaves: one descriptor row per
