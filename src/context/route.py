@@ -69,8 +69,8 @@ def choose(kind: object, weight: object, candidates: list[Candidate], *,
     has no cloud lane. `cloud_slugs` are the models the pass-through lane serves now, empty when
     the cloud is not configured: a ranked `cloud/<slug>` outside them is skipped. `last` is the
     talk's previous answer, `(model, kind, weight)`: a talk stays on that model while the kind
-    holds and the weight does not rise and the model is still reachable and cleared, so it does not hop between models turn
-    by turn."""
+    holds and the weight does not rise and the model is still reachable and cleared, so it does
+    not hop between models turn by turn."""
     kind, weight = sorted_as(kind, weight)
     # Unset is the default; a value no policy names is the safest one, never a way to the cloud.
     policy = policy or DEFAULT_POLICY
