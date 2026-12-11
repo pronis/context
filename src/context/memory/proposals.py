@@ -1,7 +1,7 @@
 """Record an agent's memoryfield write for the owner's evening review (D.83).
 
 Restates the contract of `machine/proposals.py` in the composition root (record keys,
-id scheme, atomic write, directory) because hai-context must not import hai-os code;
+id scheme, atomic write, directory) because context must not import the composition code;
 `tests/test_memory_proposals.py` loads a record written here with that file.
 """
 

@@ -25,7 +25,6 @@ from context.egress import LOCAL, excluded, provenance_of
 from context.policy import HISTORY, POLICY, Policy, section_of
 from context.refine import Refiner
 from context.window import CONFIGURED
-from context.wire import header
 
 DEFAULT_WINDOW_TOKENS = 8192
 EVICT_AT = POLICY.evict_at
@@ -122,7 +121,7 @@ def session_key(headers, messages: list[dict]) -> str:
     truncates the middle of the history it resends, so it identifies the scroll to append to.
     """
     for name in SESSION_HEADERS:
-        value = header(headers, name).strip()
+        value = headers.get(name, "").strip()
         if value:
             return value
     seed: list[str] = []

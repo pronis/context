@@ -1,4 +1,4 @@
-"""`hai-context` — run the proxy on :18701 and the guest door on 127.0.0.1:18710."""
+"""`pronis-context` — run the proxy on :18701 and the guest door on 127.0.0.1:18710."""
 
 from __future__ import annotations
 
@@ -105,7 +105,7 @@ async def run_both(app, owner: uvicorn.Server, door: uvicorn.Server) -> None:
 
 
 def log_to_journal() -> None:
-    """hai-context's info lines go to stderr, the journal; uvicorn sets up only its own loggers."""
+    """context's info lines go to stderr, the journal; uvicorn sets up only its own loggers."""
     handler = logging.StreamHandler()
     handler.setFormatter(logging.Formatter("%(levelname)s:     %(name)s: %(message)s"))
     ours = logging.getLogger("context")
@@ -118,7 +118,7 @@ def main() -> int:
     try:
         config = Config.from_env()
     except ConfigError as exc:
-        print(f"hai-context: {exc}", file=sys.stderr)
+        print(f"context: {exc}", file=sys.stderr)
         return 1
     asyncio.run(serve(config))
     return 0

@@ -31,7 +31,6 @@ from urllib.parse import urlsplit
 from context import pronis
 from context.policy import IDENTITY, RETRIEVED, TASK
 from context.tokens import estimate
-from context.wire import header
 
 LOCAL = "local"
 # Prefixes, matched against a turn's provenance tag. `texting:whatsapp`, `texting:discord`,
@@ -39,7 +38,7 @@ LOCAL = "local"
 # is the last place that still knows which folder a chunk came from, a missed folder sends
 # the owner's own notes to a cloud provider, and the only cost of excluding one that turns
 # out to be shareable is that the cloud sees less context — an asymmetric bet that always
-# favors the wider prefix. `hai_texting.cloud_fence` made the same call for its own tags.
+# favors the wider prefix. `texting`'s cloud fence made the same call for its own tags.
 CLOUD_EXCLUDED_PROVENANCE = ("texting:", "vault:")
 
 # Ordered: the longest, most specific shapes first, so a key is redacted as a key rather
@@ -262,7 +261,7 @@ def provenance_of(message: dict) -> str:
 # The engine names what a conversation holds of the owner's: notes, messages, mail, or what
 # looks like PII or a secret. Such a conversation never leaves the owner's own computers, to a
 # friend's box or a cloud model, unless the engine asked and the owner said yes.
-# Read through wire.header, so an engine still sending x-hai-taint or x-hai-private-ok counts too.
+# Read from the `x-pronis-*` headers alone.
 TAINT_HEADER = "x-pronis-taint"
 PRIVATE_OK_HEADER = "x-pronis-private-ok"
 PRIVATE_LABELS = frozenset({"user_private", "pii", "secret"})
@@ -271,9 +270,9 @@ PRIVATE_REFUSAL = "private_context"
 
 def private_unapproved(headers: Mapping[str, str]) -> str:
     """The private labels a request carries without the owner's yes, joined; "" when none."""
-    said = {label.strip().lower() for label in header(headers, TAINT_HEADER).split(",")}
+    said = {label.strip().lower() for label in headers.get(TAINT_HEADER, "").split(",")}
     labels = said & PRIVATE_LABELS
-    if not labels or header(headers, PRIVATE_OK_HEADER).strip() == "1":
+    if not labels or headers.get(PRIVATE_OK_HEADER, "").strip() == "1":
         return ""
     return ", ".join(sorted(labels))
 

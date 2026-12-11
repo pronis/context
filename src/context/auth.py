@@ -15,7 +15,9 @@ GATEWAY = "gateway"
 SURFACE = "surface"
 
 # An OpenAI client sends the key as a bearer; the sense adapters send a plain header.
-CREDENTIAL_HEADERS = ("authorization", "x-api-key", "api-key", "x-pronis-token", "x-hai-token")
+CREDENTIAL_HEADERS = ("authorization", "x-api-key", "api-key", "x-pronis-token")
+# What never reaches a transcript or an upstream: a list that only protects keeps the old spelling.
+MASKED_HEADERS = (*CREDENTIAL_HEADERS, "x-hai-token")
 
 
 def presented_token(headers) -> str | None:
@@ -48,5 +50,5 @@ def principal(headers, tokens: Mapping[str, str]) -> str | None:
 def redact(headers) -> dict[str, str]:
     """Headers as recorded: the transcript is verbatim, the credential never is."""
     return {
-        k: ("<redacted>" if k.lower() in CREDENTIAL_HEADERS else v) for k, v in headers.items()
+        k: ("<redacted>" if k.lower() in MASKED_HEADERS else v) for k, v in headers.items()
     }

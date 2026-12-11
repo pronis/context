@@ -7,7 +7,7 @@ Needs a real embedder: this writes real pages, so unlike the test suite it
 calls the deployment's `nomic-embed-text` over Ollama, not a fake. Run it
 whenever the skill set changes; it is safe to re-run.
 
-    PRONIS_MEMORYFIELD_ROOT=~/.hai/memoryfield python3 scripts/seed_skill_memory.py
+    PRONIS_MEMORYFIELD_ROOT=~/.pronis/memoryfield python3 scripts/seed_skill_memory.py
 """
 
 from __future__ import annotations

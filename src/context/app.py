@@ -22,7 +22,7 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response, Strea
 from starlette.routing import Route
 
 from context import pronis, thinking, toolcalls
-from context.auth import CREDENTIAL_HEADERS, GATEWAY, SURFACE, principal, redact
+from context.auth import GATEWAY, MASKED_HEADERS, SURFACE, principal, redact
 from context.boxes import ANY_LOCAL, BoxLane, box_target, read_boxes, read_last
 from context.cloud import (
     PASSTHROUGH_PURPOSE,
@@ -107,7 +107,6 @@ from context.tokenjuice import JuiceStash, parse_range, squeeze
 from context.tokens import TokenCounter, estimate
 from context.toolschemas import compact_tools
 from context.window import WindowProbe
-from context.wire import has_header, header, wire_field
 
 logger = logging.getLogger(__name__)
 
@@ -397,7 +396,7 @@ def assistant_reply(body: bytes, content_type: str) -> str:
 def local_day_bounds() -> tuple[str, str]:
     """Today, in the machine's own local timezone, as the UTC ISO strings
     `TranscriptStore.tokens_spent` compares `started_at` against. A daily token budget
-    (hai-os R9) means the owner's day, not UTC's, so the boundary is drawn here rather
+    (the composition R9) means the owner's day, not UTC's, so the boundary is drawn here rather
     than left implicit in whatever timezone the caller happens to be in. Always "now",
     never an arbitrary named day: a fixed offset taken from the current moment is only
     correct for today — a day picked across a DST change would need the offset that
@@ -424,7 +423,7 @@ async def _with_any_local(answer: StreamingResponse) -> Response:
     if not isinstance(rows, list):
         return Response(raw, status_code=200, media_type=answer.media_type)
     if ANY_LOCAL not in [r.get("id") for r in rows if isinstance(r, dict)]:
-        rows.append({"id": ANY_LOCAL, "object": "model", "owned_by": "hai-context"})
+        rows.append({"id": ANY_LOCAL, "object": "model", "owned_by": "pronis-context"})
     return JSONResponse(listed)
 
 
@@ -463,7 +462,7 @@ def _forwarded_request_headers(request: Request) -> list[tuple[str, str]]:
     return [
         (k, v)
         for k, v in request.headers.items()
-        if k.lower() not in HOP_BY_HOP and k.lower() not in CREDENTIAL_HEADERS
+        if k.lower() not in HOP_BY_HOP and k.lower() not in MASKED_HEADERS
     ]
 
 
@@ -523,7 +522,7 @@ def create_app(
 
         Resolved per call, not at startup. The dial is where he sets them
         (`background/trust.py` presets a set per level and the cockpit edits
-        any of the three), `hai-surface` writes `cloud.CAPS_FILE`, and this
+        any of the three), `surface` writes `cloud.CAPS_FILE`, and this
         reads it — so moving the dial moves the cap without a restart, which
         it could not do until 2026-09-17.
         """
@@ -1014,8 +1013,8 @@ def create_app(
                 f" is the {GATEWAY}'s, and cloud.PRINCIPAL_PURPOSES names what else may use it",
                 "principal_forbidden",
             )
-        reason = header(request.headers, REASON_HEADER, "").strip() or "unstated"
-        task = header(request.headers, TASK_HEADER, "").strip() or key
+        reason = request.headers.get(REASON_HEADER, "").strip() or "unstated"
+        task = request.headers.get(TASK_HEADER, "").strip() or key
         if not config.cloud.configured:
             return _error(
                 503,
@@ -1174,7 +1173,7 @@ def create_app(
         model is one of a named few, the secrets pass runs over what actually goes on the
         wire, the descriptor is written before the send and resolved against the model that
         answered, the caps refuse the call rather than notice it afterwards, and the ledger
-        gets a row whether it left or not (hai-os D.43).
+        gets a row whether it left or not (the composition D.43).
 
         What does not survive is provenance: these messages never went through
         `scroll.retrieve`, so nothing here can say a tool result did not read the private
@@ -1196,8 +1195,8 @@ def create_app(
                 "cloud_unconfigured",
             )
         model = str(payload.get("model") or "")
-        task = header(request.headers, TASK_HEADER, "").strip() or key
-        reason = header(request.headers, REASON_HEADER, "").strip() or "an agent's own request"
+        task = request.headers.get(TASK_HEADER, "").strip() or key
+        reason = request.headers.get(REASON_HEADER, "").strip() or "an agent's own request"
 
         # The exit half of the fence, over the body that actually goes on the wire.
         redactions, prompt_tokens = redact_messages(payload)
@@ -1347,7 +1346,7 @@ def create_app(
             elif (
                 request.method == "POST"
                 and request.url.path.endswith("/chat/completions")
-                and not has_header(request.headers, ESCALATE_HEADER)
+                and ESCALATE_HEADER not in request.headers
                 and model != ANY_LOCAL  # resolved later, to a box or to this card
                 and model != ANY_SHARED  # resolved later, to a friend's door
                 and shared_target(model) is None
@@ -1367,7 +1366,7 @@ def create_app(
             answer.headers[ANSWERED_BY_HEADER] = served
         if isinstance(answer, StreamingResponse) and thinking.lane_of(
             principal(request.headers, config.tokens) or "",
-            header(request.headers, TASK_HEADER, "").strip(),
+            request.headers.get(TASK_HEADER, "").strip(),
         ) == thinking.CHAT:
             answer.body_iterator = cut_off(answer.body_iterator)
         return answer
@@ -1424,7 +1423,7 @@ def create_app(
             # What we are about to forward, by our own count — the header below compares
             # this against the configured window, never against what the upstream actually has.
             tracked_tokens = scroll.live_tokens(key)
-            purpose = header(request.headers, ESCALATE_HEADER, "").strip()
+            purpose = request.headers.get(ESCALATE_HEADER, "").strip()
             if purpose:
                 return await escalate(request, key, purpose, who)
             # Four additive rewrites of the same parsed payload, none touching the scroll
@@ -1457,8 +1456,8 @@ def create_app(
             # loop already carries its persona from the builder, and a caller
             # that names no audience keeps exactly today's behaviour.
             if isinstance(payload, dict) and isinstance(payload.get("messages"), list):
-                audience = resolve_audience(header(request.headers, AUDIENCE_HEADER), who)
-                kind = (header(request.headers, KIND_HEADER) or "").strip().lower() or None
+                audience = resolve_audience(request.headers.get(AUDIENCE_HEADER, ""), who)
+                kind = (request.headers.get(KIND_HEADER, "") or "").strip().lower() or None
                 identified = inject_identity(payload["messages"], audience, kind=kind)
                 if identified is not payload["messages"]:
                     payload["messages"] = identified
@@ -1495,15 +1494,15 @@ def create_app(
                     events,
                     caps_now(),
                     key,
-                    header(request.headers, TASK_HEADER, "").strip() or key,
+                    request.headers.get(TASK_HEADER, "").strip() or key,
                 )
             ):
                 payload_changed = True
             # The owner's chat is told which model answers and where (objective 3, 2026-11-12):
             # the engine cannot know, since the lane is picked here, after it asked.
             # A caller naming an audience is composed a persona here, so it is not the engine.
-            chat_lane = thinking.lane_of(who, header(request.headers, TASK_HEADER, "").strip()) \
-                == thinking.CHAT and not header(request.headers, AUDIENCE_HEADER)
+            chat_lane = thinking.lane_of(who, request.headers.get(TASK_HEADER, "").strip()) \
+                == thinking.CHAT and not request.headers.get(AUDIENCE_HEADER, "")
 
             def where(answering: str, place: str) -> Any:
                 # The engine's chat always opens on its system prompt; a bare body is a script's.
@@ -1516,7 +1515,7 @@ def create_app(
 
             # A request that names its kind of work is served only by a model cleared for it
             # (D.150); a header outside `KINDS` is no kind, so it is not checked.
-            need = (header(request.headers, KIND_HEADER) or "").strip().lower()
+            need = (request.headers.get(KIND_HEADER, "") or "").strip().lower()
             need = need if need in KINDS else None
 
             def not_cleared(name: str | None, named: bool = False) -> JSONResponse | None:
@@ -1572,8 +1571,8 @@ def create_app(
                 if friend_private:
                     # Only the owner's own boxes: a friend's is never picked for it unasked.
                     listing = [e for e in listing
-                               if isinstance(wire_field(e, "hai_shared"), dict)
-                               and wire_field(e, "hai_shared").get("own")]
+                               if isinstance(e.get("pronis_shared"), dict)
+                               and e.get("pronis_shared").get("own")]
                     if lent_first(listing) is None:
                         return kept_home("a friend's model (none of the owner's own boxes is free)")
                 if (found := lent_first(listing)) is None:
@@ -1601,8 +1600,8 @@ def create_app(
                     payload=where(target[1], f"{target[0]}, a computer a friend lends the owner"),
                     path=path,
                     key=key,
-                    task=header(request.headers, TASK_HEADER, "").strip() or key,
-                    reason=header(request.headers, REASON_HEADER, "").strip()
+                    task=request.headers.get(TASK_HEADER, "").strip() or key,
+                    reason=request.headers.get(REASON_HEADER, "").strip()
                     or "an agent's own request on a shared model",
                     who=who,
                 )
@@ -1652,13 +1651,13 @@ def create_app(
                 payload = where(card, "the owner's own computer, this one")
                 payload_changed = True
             if isinstance(payload, dict) and thinking.turn_on(
-                payload, who, header(request.headers, TASK_HEADER, "").strip()
+                payload, who, request.headers.get(TASK_HEADER, "").strip()
             ):
                 thinking_on = payload_changed = True
             # The engine's chat asks for a whole reply. Read as a stream it is the same
             # reply, and the reasoning can be shown while it is written.
             if (messages is not None and isinstance(payload, dict) and not payload.get("stream")
-                    and thinking.lane_of(who, header(request.headers, TASK_HEADER, "").strip())
+                    and thinking.lane_of(who, request.headers.get(TASK_HEADER, "").strip())
                     == thinking.CHAT):
                 payload["stream"] = True
                 payload["stream_options"] = {"include_usage": True}
@@ -2026,7 +2025,7 @@ def create_app(
             if (answer.status_code >= 500 and read_boxes()
                     and principal(request.headers, config.tokens) is not None):
                 return JSONResponse({"object": "list", "data": [
-                    {"id": ANY_LOCAL, "object": "model", "owned_by": "hai-context"}]})
+                    {"id": ANY_LOCAL, "object": "model", "owned_by": "pronis-context"}]})
             if answer.status_code == 200 and isinstance(answer, StreamingResponse) \
                     and principal(request.headers, config.tokens) is not None:  # fmt: skip
                 return await _with_any_local(answer)
@@ -2038,7 +2037,7 @@ def create_app(
             return JSONResponse({"object": "list", "data": boxed})
         listed = await lent_listing()
         if (found := lent_first(listed)) is not None:
-            shown = wire_field(found, "hai_shared").get("label") or shared_target(found["id"])[1]
+            shown = found.get("pronis_shared").get("label") or shared_target(found["id"])[1]
             listed.append({"id": ANY_LENT, "object": "model", "owned_by": found["owned_by"],
                            "pronis_shared": {"remote": found["owned_by"], "available": True,
                                           "any": True, "label": shown}})  # fmt: skip

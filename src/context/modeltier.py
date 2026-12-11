@@ -7,7 +7,7 @@ vocabulary (`_SMALL_TIERS`/`_LARGE_TIERS`). This module mirrors both rather than
 minting a second meaning of "tier": the shape is copied, not imported, because
 sidecars integrate over the wire, not over cross-repo imports (RULES.md).
 
-`verdict.py` (hai-research) is the house precedent for the selector itself: branch
+`verdict.py` (research) is the house precedent for the selector itself: branch
 on observables, never spend a model call deciding how to spend a model call.
 """
 
@@ -108,8 +108,8 @@ def tier_for(model: str | None) -> str:
     return FULL
 
 
-#: The size a model must name before it codes by default (the owner, 2026-11-22: HAI OS needs
-#: about a 27B model to be useful); `PRONIS_CODE_MIN_PARAMS_B` changes it, read per call.
+#: The size a model must name before it codes by default (the owner, 2026-11-22: the composition
+#: needs about a 27B model to be useful); `PRONIS_CODE_MIN_PARAMS_B` changes it, read per call.
 CODE_MIN_PARAMS_B = 24.0
 #: The size an unlisted model must name for each other kind (the owner, 2026-11-23: judge a
 #: model by what its size can carry; a 1.7B Lucy can search, a 0.6B can do nothing).

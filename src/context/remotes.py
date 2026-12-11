@@ -9,7 +9,7 @@ no llama key — the peer identifies the caller by the Tailscale login its own s
 The body is egress, so it is redacted, described and ledgered as an egress row before the
 send and resolved after it, as the cloud pass-through lane does (`egress.announce_egress`).
 There is no money to cap and no provenance to filter: the body is the owner's own agent's
-(hai-os D.43), and the friend's box is a machine the owner chose to send it to.
+(the composition D.43), and the friend's box is a machine the owner chose to send it to.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ from context.egress import (
     settle_egress,
 )
 from context.guests import STRICT_HEADER, ReleasingStream
-from context.wire import both, wire_field
+from context.wire import both
 
 DEFAULT_REMOTES_FILE = "~/.config/pronis/remotes.json"
 PREFIX = "shared/"
@@ -138,16 +138,16 @@ def lent_first(listed: list[dict]) -> dict | None:
     when nothing lends."""
 
     def own(entry: dict) -> bool:
-        return bool(wire_field(entry, "hai_shared").get("own"))
+        return bool(entry.get("pronis_shared").get("own"))
 
     def busy(entry: dict) -> bool:
         rows = [r for r in listed if own(r) and r["owned_by"] == entry["owned_by"]] \
             if own(entry) else [entry]  # fmt: skip
-        return any((load := wire_field(r, "hai_load") or {}).get("waiting") or "busy_until" in load
+        return any((load := r.get("pronis_load") or {}).get("waiting") or "busy_until" in load
                    for r in rows)  # fmt: skip
 
-    lent = [e for e in listed if isinstance(wire_field(e, "hai_shared"), dict)
-            and wire_field(e, "hai_shared").get("available")]  # fmt: skip
+    lent = [e for e in listed if isinstance(e.get("pronis_shared"), dict)
+            and e.get("pronis_shared").get("available")]  # fmt: skip
     mine = [e for e in lent if own(e) and e["id"] == f"{PREFIX}{e['owned_by']}/local"]
     friends = [e for e in lent if not own(e)]
     for group in ([e for e in mine if not busy(e)], [e for e in friends if not busy(e)],
@@ -329,7 +329,7 @@ class RemoteLane:
         """`any-shared`: the first model a remote lends now, as `shared/<name>/<model>`, in
         `remotes.json` order; None when none answers with one."""
         for entry in await self.models():
-            if wire_field(entry, "hai_shared")["available"]:
+            if entry.get("pronis_shared")["available"]:
                 return entry["id"]
         return None
 
@@ -376,7 +376,7 @@ class RemoteLane:
             ids = [m["id"] for m in listed if isinstance(m.get("id"), str)]
             loads = {m["id"]: seen for m in listed
                      if isinstance(m.get("id"), str)
-                     and (seen := valid_load(wire_field(m, "hai_load")))}
+                     and (seen := valid_load(m.get("pronis_load")))}
             for m in listed:
                 if isinstance(size := m.get("context_length"), int) and size > 0 and m["id"] in ids:
                     self._windows[name, m["id"]] = size

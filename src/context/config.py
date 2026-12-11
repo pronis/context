@@ -27,7 +27,7 @@ DEFAULT_TOKEN_FILE = "~/.config/pronis/token"
 # what makes a caller nameable; the single file above is the pre-migration shape and
 # stays readable so a box that has not re-run install.sh keeps working (see read_tokens).
 DEFAULT_TOKEN_DIR = "~/.config/pronis/tokens"
-# The key the local llama-server units ask of every caller (hai-os machine/boot/llama-key.sh
+# The key the local llama-server units ask of every caller (root `machine/boot/llama-key.sh`
 # mints it). Never under tokens/: every file there names a principal of this proxy.
 DEFAULT_BACKEND_KEY_FILE = "~/.config/pronis/credentials/llama"
 DEFAULT_DB = "~/.local/share/pronis/context/transcripts.sqlite3"
@@ -104,7 +104,7 @@ class Config:
     image_box: str = "tiiny"
     image_model: str = "Tongyi-MAI/Z-Image-Turbo"
     transcribe_model: str = "Qwen/Qwen3-ASR-1.7B"
-    # Where a clip is transcribed: `gpu` (the hai-whisper worker on this card, `gpu_speech.py`),
+    # Where a clip is transcribed: `gpu` (the pronis-whisper worker on this card, `gpu_speech.py`),
     # or anything else for `speech_box` alone. `speech_box` is also the fallback when `gpu`
     # fails; a machine without the worker sets PRONIS_TRANSCRIBE_BOX=box.
     transcribe_box: str = "gpu"
@@ -137,7 +137,7 @@ class Config:
     # below it they cross whole, so the prompt prefix llama-server caches stays the same
     # from one step to the next (D.112).
     tool_compact_share: float = 0.5
-    # hai-surface's AG-UI socket, which the door's `/talk` relays the owner's phone to.
+    # surface's AG-UI socket, which the door's `/talk` relays the owner's phone to.
     surface_url: str = "ws://127.0.0.1:18700/"
 
     def __post_init__(self) -> None:
