@@ -62,15 +62,24 @@ def _size(c: Candidate) -> float:
 
 def choose(kind: object, weight: object, candidates: list[Candidate], *,
            prefer: list[str] | None = None, policy: str = DEFAULT_POLICY,
-           local_only: str | None = None, cloud_model: str | None = None) -> Choice:  # fmt: skip
+           local_only: str | None = None, cloud_model: str | None = None,
+           last: object = None) -> Choice:  # fmt: skip
     """The model for one turn. `local_only` names why the cloud is out (privacy mode, notes
     read); `cloud_model` is the pass-through slug the fallback would use, None when the box
-    has no cloud lane."""
+    has no cloud lane. `last` is the talk's previous answer, `(model, kind, weight)`: a talk
+    stays on that model while the kind holds and the weight does not rise and the model is
+    still reachable and cleared, so it does not hop between models turn by turn."""
     kind, weight = sorted_as(kind, weight)
     policy = policy if policy in POLICIES else DEFAULT_POLICY
     cloud_ok = policy != "never" and local_only is None
     fits = [c for c in candidates if cleared(c.model, kind)]
     cell = f"{kind} · {weight}"
+
+    if isinstance(last, (tuple, list)) and len(last) == 3 and last[1] == kind \
+            and WEIGHTS.index(weight) <= (WEIGHTS.index(last[2]) if last[2] in WEIGHTS else -1):
+        if kept := next((c for c in fits if c.model == last[0]), None):
+            return Choice(kept.model, kind, weight, f"{cell}: {kept.model.rsplit('/', 1)[-1]}"
+                          f" on {kept.where}, kept from the last turn")
 
     for wanted in prefer or []:
         if wanted.startswith(CLOUD_PREFIX):

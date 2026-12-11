@@ -2124,9 +2124,11 @@ def create_app(
         return await own_lane.load(request.path_params["name"], model)
 
     async def route(request: Request) -> Response:
-        """`{"kind", "weight", "local_only"?}` -> the model "best" sends this turn to, with the
-        reason line (pronis D.198). With no kind, `{"text", "image"?}` is sorted by the rules
-        (`sorter.sort`). Read only: nothing is loaded, restored or woken."""
+        """`{"kind", "weight", "local_only"?, "last"?}` -> the model "best" sends this turn to,
+        with the reason line (pronis D.198). With no kind, `{"text", "image"?}` is sorted by the
+        rules (`sorter.sort`). `last` is the talk's previous answer (`model`, `kind`, `weight`),
+        which the turn keeps when it can (route.choose). Read only: nothing is loaded, restored
+        or woken."""
         if principal(request.headers, config.tokens) is None:
             return _error(401, "local token missing or wrong", "invalid_api_key")
         try:
@@ -2161,8 +2163,11 @@ def create_app(
             sorted_by = "rules"
         kind, weight = sorted_as(asked.get("kind"), asked.get("weight"))
         cell = f"{kind}/{weight}"
+        last = asked.get("last")
+        last = (last.get("model"), last.get("kind"), last.get("weight")) \
+            if isinstance(last, dict) else None
         picked = choose(kind, weight, candidates, prefer=prefer.get(cell),
-                        policy=policy or "fallback", local_only=local_only,
+                        policy=policy or "fallback", local_only=local_only, last=last,
                         cloud_model=cloud_config.passthrough[0]
                         if cloud is not None and cloud_config.passthrough else None)  # fmt: skip
         return JSONResponse({"model": picked.model, "kind": picked.kind, "weight": picked.weight,

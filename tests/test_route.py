@@ -82,6 +82,30 @@ def test_an_unknown_policy_is_the_default():
     assert choose("code", "heavy", [CARD], policy="yolo", cloud_model=CLOUD).cloud
 
 
+def test_a_talk_keeps_its_last_model_while_the_kind_holds_and_the_weight_does_not_rise():
+    last = (TIINY_35B.model, "human", "heavy")
+    kept = choose("human", "light", FLEET, last=last)
+    assert kept.model == TIINY_35B.model and "kept from the last turn" in kept.reason
+    assert choose("human", "heavy", FLEET, last=last).model == TIINY_35B.model
+
+
+@pytest.mark.parametrize("kind, weight, last", [
+    ("research", "light", (TIINY_35B.model, "human", "light")),  # the kind changed
+    ("human", "heavy", (CARD.model, "human", "light")),  # the weight rose
+    ("human", "light", ("box/tiiny/gone", "human", "light")),  # no longer reachable
+    ("code", "light", (LUCY.model, "code", "light")),  # not cleared for the kind
+    ("human", "light", ("box/tiiny/x", "human")),  # not a (model, kind, weight)
+])
+def test_the_last_model_is_dropped_when_the_turn_needs_another(kind, weight, last):
+    assert "kept from the last turn" not in choose(kind, weight, FLEET, last=last).reason
+
+
+def test_the_owners_ranking_does_not_unseat_a_kept_model_but_the_cloud_never_sticks():
+    last = (TIINY_35B.model, "human", "light")
+    assert choose("human", "light", FLEET, prefer=["own-local"], last=last).model == TIINY_35B.model
+    assert choose("human", "light", [CARD], last=(CLOUD, "human", "light")).model == "own-local"
+
+
 # ---- the endpoint, in process: no box, this card only --------------------------------------
 
 
@@ -124,6 +148,14 @@ async def test_the_endpoint_sorts_the_text_when_the_caller_names_no_kind(route):
     assert (answer["kind"], answer["weight"], answer["sorted_by"]) == ("code", "light", "rules")
     named = (await route({"kind": "human", "weight": "light", "text": "fix my git"})).json()
     assert (named["kind"], named["sorted_by"]) == ("human", "caller")
+
+
+async def test_the_endpoint_keeps_the_last_model_the_caller_names(route):
+    last = {"model": "own-local", "kind": "human", "weight": "heavy"}
+    answer = (await route({"kind": "human", "weight": "light", "last": last})).json()
+    assert answer["model"] == "own-local" and "kept from the last turn" in answer["reason"]
+    garbage = (await route({"kind": "human", "weight": "light", "last": "own-local"})).json()
+    assert "kept" not in garbage["reason"]
 
 
 async def test_the_endpoint_refuses_a_body_that_is_not_an_object(route):
