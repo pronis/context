@@ -138,16 +138,16 @@ def lent_first(listed: list[dict]) -> dict | None:
     when nothing lends."""
 
     def own(entry: dict) -> bool:
-        return bool(entry["hai_shared"].get("own"))
+        return bool(wire_field(entry, "hai_shared").get("own"))
 
     def busy(entry: dict) -> bool:
         rows = [r for r in listed if own(r) and r["owned_by"] == entry["owned_by"]] \
             if own(entry) else [entry]  # fmt: skip
-        return any((load := r.get("hai_load") or {}).get("waiting") or "busy_until" in load
+        return any((load := wire_field(r, "hai_load") or {}).get("waiting") or "busy_until" in load
                    for r in rows)  # fmt: skip
 
-    lent = [e for e in listed if isinstance(e.get("hai_shared"), dict)
-            and e["hai_shared"].get("available")]  # fmt: skip
+    lent = [e for e in listed if isinstance(wire_field(e, "hai_shared"), dict)
+            and wire_field(e, "hai_shared").get("available")]  # fmt: skip
     mine = [e for e in lent if own(e) and e["id"] == f"{PREFIX}{e['owned_by']}/local"]
     friends = [e for e in lent if not own(e)]
     for group in ([e for e in mine if not busy(e)], [e for e in friends if not busy(e)],
@@ -329,7 +329,7 @@ class RemoteLane:
         """`any-shared`: the first model a remote lends now, as `shared/<name>/<model>`, in
         `remotes.json` order; None when none answers with one."""
         for entry in await self.models():
-            if entry["hai_shared"]["available"]:
+            if wire_field(entry, "hai_shared")["available"]:
                 return entry["id"]
         return None
 

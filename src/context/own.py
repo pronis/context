@@ -449,7 +449,7 @@ class OwnLane:
         found: list[tuple[str, str]] = []
         idle: list[tuple[str, str]] = []
         for entry in await self.models():
-            shared = entry["hai_shared"]
+            shared = wire_field(entry, "hai_shared")
             ident = entry["id"].removeprefix(f"{PREFIX}{shared['remote']}/")
             if box_target(ident) is None:
                 continue
@@ -630,7 +630,7 @@ class OwnLane:
         if len(raw) > MAX_IMAGE_BODY:
             return _error(413, f"the request is over {MAX_IMAGE_BODY} bytes", "too_large")
         holder = next((e["owned_by"] for e in await self.models()
-                       if e["hai_shared"].get("available") and e["id"].startswith(
+                       if wire_field(e, "hai_shared").get("available") and e["id"].startswith(
                            f"{PREFIX}{e['owned_by']}/box/{box}/")), None)  # fmt: skip
         url = (await self.nodes()).get(holder) if holder else None
         if url is None:

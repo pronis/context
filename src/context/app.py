@@ -107,7 +107,7 @@ from context.tokenjuice import JuiceStash, parse_range, squeeze
 from context.tokens import TokenCounter, estimate
 from context.toolschemas import compact_tools
 from context.window import WindowProbe
-from context.wire import has_header, header
+from context.wire import has_header, header, wire_field
 
 logger = logging.getLogger(__name__)
 
@@ -1571,8 +1571,9 @@ def create_app(
                 listing = await lent_listing()
                 if friend_private:
                     # Only the owner's own boxes: a friend's is never picked for it unasked.
-                    listing = [e for e in listing if isinstance(e.get("hai_shared"), dict)
-                               and e["hai_shared"].get("own")]
+                    listing = [e for e in listing
+                               if isinstance(wire_field(e, "hai_shared"), dict)
+                               and wire_field(e, "hai_shared").get("own")]
                     if lent_first(listing) is None:
                         return kept_home("a friend's model (none of the owner's own boxes is free)")
                 if (found := lent_first(listing)) is None:
@@ -2037,7 +2038,7 @@ def create_app(
             return JSONResponse({"object": "list", "data": boxed})
         listed = await lent_listing()
         if (found := lent_first(listed)) is not None:
-            shown = found["hai_shared"].get("label") or shared_target(found["id"])[1]
+            shown = wire_field(found, "hai_shared").get("label") or shared_target(found["id"])[1]
             listed.append({"id": ANY_LENT, "object": "model", "owned_by": found["owned_by"],
                            "hai_shared": {"remote": found["owned_by"], "available": True,
                                           "any": True, "label": shown}})  # fmt: skip
