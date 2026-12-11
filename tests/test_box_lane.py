@@ -876,6 +876,30 @@ async def test_the_plain_list_names_any_local_beside_the_card(owner, llama):
     assert len(ids) >= 2 and ids[-1] == "any-local" and ids.count("any-local") == 1
 
 
+@pytest.mark.parametrize("lender", ["own", "remote"])
+async def test_the_plain_list_answers_while_another_box_lends_a_model(
+    owner, llama, monkeypatch, tailnet_status, remotes_file, lender
+):
+    # This box's llama-server off and no box plugged in, but the owner's other box (`shared/hai/
+    # local`) answered: the engine's 503 held every message in its page as "waiting" (2026-12-11).
+    async def down(_request):
+        raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(llama, "handle_async_request", down)
+    if lender == "own":
+        tailnet_status.update({"Self": {"DNSName": "lap.tail1234.ts.net.", "UserID": 1},
+                               "Peer": {"a": {"DNSName": "hai.tail1234.ts.net.", "UserID": 1,
+                                              "Online": True}}})  # fmt: skip
+    else:
+        remotes_file.write_text(json.dumps({"remotes": {"friend": {"url": "https://friend.tail0.ts.net:18710"}}}))
+    async with talk(owner) as c:
+        answer = await within(c.get("/v1/models", headers=OWNER))
+        stranger = await within(c.get("/v1/models"))
+    assert answer.status_code == 200
+    assert [m["id"] for m in answer.json()["data"]] == ["any-local"]
+    assert stranger.status_code == 401
+
+
 async def test_the_plain_list_stays_an_error_with_no_box_to_answer(owner, llama, monkeypatch):
     async def down(_request):
         raise httpx.ConnectError("connection refused")

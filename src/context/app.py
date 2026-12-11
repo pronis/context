@@ -2022,9 +2022,10 @@ def create_app(
         if shared not in ("only", "boxes", "installed"):
             answer = await proxy(request)
             # This box's llama-server off (a box that loads no model of its own) with a box
-            # plugged in: `any-local` still answers there, so the engine's probe must not fail.
-            if (answer.status_code >= 500 and read_boxes()
-                    and principal(request.headers, config.tokens) is not None):
+            # plugged in, or another box lending one: `any-local` or a `shared/` model still
+            # answers, so the engine's probe must not fail and hold every message as offline.
+            if (answer.status_code >= 500 and principal(request.headers, config.tokens) is not None
+                    and (read_boxes() or read_remotes() or await own_lane.nodes())):
                 return JSONResponse({"object": "list", "data": [
                     {"id": ANY_LOCAL, "object": "model", "owned_by": "hai-context"}]})
             if answer.status_code == 200 and isinstance(answer, StreamingResponse) \
