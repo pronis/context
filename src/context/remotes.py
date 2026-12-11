@@ -188,7 +188,10 @@ class RemoteLane:
         return self._windows.get((name, model))
 
     def _barred(self, url: str) -> str | None:
-        """Privacy mode refuses a non-local upstream unless it is named in the exemptions."""
+        """Strict privacy mode refuses a friend's box unless it is named in the exemptions;
+        privacy mode for the cloud only lets it through (a person the owner chose)."""
+        if not self._privacy.strict:
+            return None
         try:
             self._privacy.refuse(service_of(url), "remotes.json")
         except LocalOnlyError as exc:
