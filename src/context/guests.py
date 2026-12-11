@@ -95,8 +95,14 @@ QUEUED_EVERY_S = 5.0
 # Longer than any question a person types; past it a body is being smuggled in a query.
 MAX_QUERY_CHARS = 500
 # A link the owner mails a guest names one of these and outlives the release it was sent in:
-# each resolves to the installer the current manifest names (manifest, platform or None).
+# each resolves to the installer the current manifest names (manifest, platform or None). The
+# Pronis names are the ones to send; the older ones keep answering for links already sent, until
+# the rename's last step (docs/plans/2026-12-04-pronis-rename.md, R7).
 STABLE_UPDATES = {
+    "Pronis_latest_amd64.AppImage": ("latest.json", "linux-x86_64"),
+    "Pronis_latest_amd64.deb": ("latest.json", "linux-x86_64-deb"),
+    "Pronis_latest_x64-setup.exe": ("latest.json", "windows-x86_64"),
+    "Pronis_latest.apk": ("android.json", None),
     "OpenJarvis_latest_amd64.AppImage": ("latest.json", "linux-x86_64"),
     "OpenJarvis_latest_amd64.deb": ("latest.json", "linux-x86_64-deb"),
     "OpenJarvis_latest_x64-setup.exe": ("latest.json", "windows-x86_64"),
