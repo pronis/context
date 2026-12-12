@@ -171,7 +171,7 @@ async def test_speech_and_images_are_refused_on_an_openai_box(owner, bare, box_o
     box = read_boxes()["bare"]
     assert (await lane.load("bare", MODEL)).status_code == 400
     assert (await lane.wake(box, "other-model")).status_code == 503
-    assert (await lane._voice("bare", MODEL, lambda b: None)).status_code == 400
+    assert (await lane._voice("bare", MODEL, True, lambda b: None)).status_code == 400
     assert bare.seen[-1].url.path == "/v1/models"  # wake listed; nothing started anything
 
 

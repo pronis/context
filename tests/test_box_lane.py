@@ -459,6 +459,19 @@ async def test_loading_stops_the_other_chat_model_and_proves_the_new_one(
     assert any(r.url.raw_path.endswith(b"/Qwen%2FQwen3-8B/" + verb.encode()) for r in tiiny.seen)
 
 
+async def test_a_load_of_a_model_the_box_does_not_have_stops_nothing(owner, tiiny, box_on, quick):
+    # 2026-12-12: a model deleted from the box was still asked for; the running one was stopped
+    # first and the box was left with no chat model.
+    before = list(tiiny.running)
+    async with talk(owner) as c:
+        response = await within(c.post("/v1/boxes/tiiny/load", json={"model": "Qwen/Gone-35B"},
+                                       headers=COCKPIT))  # fmt: skip
+    assert response.status_code == 404, response.text
+    assert response.json()["error"]["code"] == "model_not_installed"
+    assert tiiny.running == before
+    assert not [r for r in tiiny.seen if r.url.path.endswith(("/stop", "/launch", "/start"))]
+
+
 async def test_a_load_that_never_runs_says_it_may_not_fit(
     owner, tiiny, box_on, quick, monkeypatch
 ):

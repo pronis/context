@@ -57,16 +57,26 @@ WAIT_ABSOLUTE = "absolute"
 # A sequential owner job (a meeting worker transcribing locally between pieces) leaves gaps of
 # seconds to a minute between its requests; two minutes spans them.
 OWNER_HOLD_S = 120.0
-BACKGROUND_PRINCIPALS = frozenset({"evals", "scheduler"})  # benches and jobs, never the owner
+# The principals a person drives: the cockpit, the phone, Jarvis's turns, a research run (one
+# runs only when a person asks, from the cockpit or Jarvis). The owner's door
+# (`tailnet:<login>`) is his too. Any other principal counts as him only when it sends
+# `x-pronis-priority: owner`: the lane's omp lost its background mark once and, counted as
+# him by default, skipped every rest until the Tiiny owed four hours (2026-12-12).
+PERSON_PRINCIPALS = frozenset({"surface", "cockpit", "phone", "gateway", "jarvis", "research"})
+DOOR_PREFIX = "tailnet:"
 
 
-def is_background(headers, who: str | None = None) -> bool:
-    """Whether a request waits as a background job: its headers ask, it is coding work (only
-    the coding lane and scheduled jobs send `x-pronis-kind: code`, and a run on code older than
-    its priority mark sends that alone), or `who` is a principal that only ever runs jobs."""
-    return who in BACKGROUND_PRINCIPALS or \
-        headers.get(PRIORITY_HEADER, "").strip().lower() == BACKGROUND or \
-        headers.get(KIND_HEADER, "").strip().lower() == CODE_KIND
+def is_background(headers, who: str | None) -> bool:
+    """Whether a request waits as a background job. It does when its headers ask, when it is
+    coding work (only the coding lane and scheduled jobs send `x-pronis-kind: code`), and
+    unless a person sent it on purpose: a principal in `PERSON_PRINCIPALS`, the owner's door,
+    or `x-pronis-priority: owner`."""
+    priority = headers.get(PRIORITY_HEADER, "").strip().lower()
+    if priority == BACKGROUND or headers.get(KIND_HEADER, "").strip().lower() == CODE_KIND:
+        return True
+    if priority == OWNER:
+        return False
+    return not (who in PERSON_PRINCIPALS or (who or "").startswith(DOOR_PREFIX))
 
 
 def _guests():
@@ -85,10 +95,14 @@ class Pace:
     another's. Release never awaits, as the gate's do.
 
     A person waiting (the owner or a guest, `person`) waits only part of the rest: `ratio`
-    of it, at most `most` seconds, never less than the pause; they go ahead of background
+    of it, at most `most` seconds, never less than the pause, and nothing at all right after
+    another person's request while the box has worked under `run` seconds since it last rested,
+    so one turn's calls run back to back and its rest comes after them; they go ahead of background
     requests still resting, and what they skipped is added to the rest after their request.
     That added part is owed before background work only: the next person waits a share of the
-    last request's own rest, never of rest an earlier person already skipped.
+    last request's own rest, never of rest an earlier person already skipped. What is owed is at
+    most the longest single rest among those skipped, so a run of person requests never piles up
+    more than one rest.
     """
 
     def __init__(self, clock: Callable[[], float] = time.monotonic, rest_until: float = 0.0,
@@ -102,11 +116,19 @@ class Pace:
         self._own = self._free_at - self._rest_from  # the last request's rest, nothing carried
         self._pause = 0.0  # the shortest rest the last release asked for
         self._carried = 0.0  # rest a person skipped, owed after their request
+        self._holder_person = False  # the request holding the box is a person's
+        self._person_last = False  # the last request that worked was a person's
+        self._run_from = clock()  # when the box last began working after a rest
+        self._longest = self._own  # the longest single rest since the box last rested in full
         self._on_rest = on_rest
-        self._waiting: deque[tuple[asyncio.Future[float], tuple[float, float] | None]] = deque()
+        self._waiting: deque[tuple[asyncio.Future[float], tuple[float, ...] | None]] = deque()
         self._timer: asyncio.TimerHandle | None = None
 
-    def _person_at(self, ratio: float, most: float) -> float:
+    def _person_at(self, ratio: float, most: float, run: float = float("inf")) -> float:
+        # The rest belongs after a person's run of calls, not inside it; a run past `run`
+        # seconds rests once (the Tiiny dropped off USB after 15 minutes without a gap).
+        if self._person_last and self._rest_from - self._run_from < run:
+            return self._rest_from
         return min(self._free_at, self._rest_from + max(self._pause, min(self._own * ratio, most)))
 
     def _next(self) -> None:
@@ -133,7 +155,12 @@ class Pace:
             return
         self._waiting.remove(pick)
         self._busy = True
-        self._carried = max(0.0, self._free_at - now)
+        # Owed rest never compounds past one rest: back-to-back person requests each skipping
+        # the last one's rest grew it past four hours, and the box then took no call (2026-12-12).
+        self._carried = min(max(0.0, self._free_at - now), self._longest)
+        if now >= self._free_at:  # the box rested in full: a new run of work starts
+            self._run_from = now
+        self._holder_person = pick[1] is not None
         pick[0].set_result(now)
 
     def _wake(self) -> None:
@@ -142,13 +169,14 @@ class Pace:
 
     async def take(
         self, pause_s: float = 0.0, rest_ratio: float = 0.0, front: bool = False,
-        person: tuple[float, float] | None = None,
+        person: tuple[float, ...] | None = None, rest_max: float = float("inf"),
     ) -> Callable[..., None]:
         """Wait for the box, then hold it; the returned release is idempotent and starts the
         rest. Settings come from the caller per request, so an edit applies to the next one.
         `front` goes ahead of those already waiting: a guest the gate let in, whose turn the
         owner requests queued here would otherwise take back. `person` is (ratio, most): see
-        the class."""
+        the class. No rest runs past `rest_max` seconds, a saved one included."""
+        self._free_at = min(self._free_at, self._clock() + rest_max)
         waiter: asyncio.Future[float] = asyncio.get_running_loop().create_future()
         if front:
             self._waiting.appendleft((waiter, person))
@@ -160,7 +188,7 @@ class Pace:
         except BaseException:
             if waiter.done() and not waiter.cancelled():
                 started = waiter.result()  # let in just as it left: give the box back
-                self._release(started, pause_s, rest_ratio)
+                self._release(started, pause_s, rest_ratio, rest_max)
             else:
                 waiter.cancel()
                 self._next()
@@ -172,7 +200,7 @@ class Pace:
             if not released:
                 released = True
                 if worked:
-                    self._release(started, pause_s, rest_ratio)
+                    self._release(started, pause_s, rest_ratio, rest_max)
                 else:  # nothing was sent: the rest it waited out still stands
                     self._busy = False
                     self._carried = 0.0
@@ -180,11 +208,14 @@ class Pace:
 
         return release
 
-    def _release(self, started: float, pause_s: float, rest_ratio: float) -> None:
+    def _release(self, started: float, pause_s: float, rest_ratio: float,
+                 rest_max: float = float("inf")) -> None:  # fmt: skip
         now = self._clock()
-        self._own = max(pause_s, (now - started) * rest_ratio)
-        self._free_at = now + self._own + self._carried
+        self._own = min(max(pause_s, (now - started) * rest_ratio), rest_max)
+        self._longest = max(self._longest, self._own) if self._carried else self._own
+        self._free_at = now + min(self._own + self._carried, rest_max)
         self._rest_from, self._pause, self._carried = now, pause_s, 0.0
+        self._person_last = self._holder_person
         self._busy = False
         if self._on_rest is not None:
             self._on_rest(time.time() + self._free_at - now)

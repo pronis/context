@@ -27,6 +27,7 @@ SYNTHESIZE = "/v1/synthesize"  # the box's native route; its OpenAI one fails fo
 TRANSCRIBE = "/v1/audio/transcriptions"
 TTS = "hexgrad/Kokoro-82M"
 ASR = "Qwen/Qwen3-ASR-1.7B"
+BACKGROUND = {"x-pronis-priority": "background"}
 
 
 def pcm(rate: int = 16000, channels: int = 1, frames: int = 160) -> bytes:
@@ -343,3 +344,32 @@ async def test_the_owner_from_another_box_is_transcribed_with_sharing_off(
 
 def test_the_fake_box_is_on_the_usb_range():
     assert BOX_IP.startswith("172.")
+
+
+@pytest.mark.parametrize(("marks", "person"), [({}, True), (BACKGROUND, False)])
+async def test_speech_skips_the_box_rest_only_for_a_person(owner, tiiny, box_on, marks, person,
+                                                           monkeypatch):  # fmt: skip
+    """A clip counts as the owner's only when a person sent it, as a chat does: a job marked
+    background takes the box's full rest (2026-12-12, nothing counts as him by default)."""
+    tiiny.run(TTS)
+    asked = spy_slot(owner, monkeypatch)
+    async with talk(owner) as c:
+        response = await within(c.post(SPEECH, headers={**OWNER, **marks},
+                                       json={"input": "Bonjour"}))  # fmt: skip
+    assert response.status_code == 200
+    assert asked == [person]
+
+
+def spy_slot(app, monkeypatch) -> list[bool]:
+    """Each `person` the box lane's slot was taken with."""
+    lane_ = app.state.boxes
+    asked: list[bool] = []
+    real = lane_.slot
+
+    async def slot(box, front=False, person=False):
+        asked.append(person)
+        return await real(box, front, person)
+
+    monkeypatch.setattr(lane_, "slot", slot)
+    return asked
+

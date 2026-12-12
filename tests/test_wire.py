@@ -16,7 +16,7 @@ from context.scroll import session_key
 def test_a_session_credential_and_priority_in_the_new_spelling_are_read():
     assert session_key({"x-pronis-session": "abc"}, []) == "abc"
     assert presented_token({"x-pronis-token": "t"}) == "t"
-    assert is_background({"x-pronis-priority": "background"})
+    assert is_background({"x-pronis-priority": "background"}, "surface")
     assert redact({"x-pronis-token": "t", "x-pronis-kind": "k"}) == {
         "x-pronis-token": "<redacted>", "x-pronis-kind": "k"}
 
