@@ -170,6 +170,26 @@ def _push_login(repo: Path) -> tuple[str, str]:
     return login, f"{login}@users.noreply.github.com" if login else ""
 
 
+def trusted_path() -> Path:
+    """The shared pages this box's agents may use, one content hash per line: the pages it
+    wrote, the ones its owner approved in the evening review (``machine/proposals.py``
+    ``offer-pages``), and every page present when the list began."""
+    return Path(pronis.env("PRONIS_MEMORYFIELD_TRUSTED")
+                or Path.home() / ".local" / "state" / "pronis" / "memoryfield-trusted.txt")
+
+
+def page_hash(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def trust(path: Path) -> None:
+    """Add one page to the list; an append of one short line, so no reader sees half of it."""
+    listed = trusted_path()
+    listed.parent.mkdir(parents=True, exist_ok=True)
+    with listed.open("a", encoding="utf-8") as out:
+        out.write(page_hash(path) + "\n")
+
+
 def personal_mark(text: str) -> str | None:
     """What in `text` names this box or its owner, or None. Mirrors hai-os
     `machine/proposals.py` `_personal`, which guards a shared skill the same way."""
@@ -506,9 +526,24 @@ class MemoryField:
                 return found
         return self.pages_dir / name
 
+    def usable(self, path: Path) -> bool:
+        """A page another box wrote is used here only once this box trusts it. The first
+        call on a box trusts every shared page already present, so nothing it had goes away."""
+        if self.shared_dir is None or not path.is_relative_to(self.shared_dir):
+            return True
+        listed = trusted_path()
+        if not listed.exists():
+            listed.parent.mkdir(parents=True, exist_ok=True)
+            tmp = listed.with_name(f".{listed.name}.tmp")
+            pages = sorted(self.shared_dir.rglob("*.md"))
+            tmp.write_text("".join(page_hash(p) + "\n" for p in pages))
+            os.replace(tmp, listed)
+        return page_hash(path) in set(listed.read_text(encoding="utf-8").split())
+
     def read(self, page_id: str) -> Page | None:
+        """The page, or None when it is absent or not yet trusted here (``usable``)."""
         path = self.page_path(page_id)
-        if not path.exists():
+        if not path.exists() or not self.usable(path):
             return None
         frontmatter, body = _parse_frontmatter(path.read_text())
         return Page(page_id=page_id, frontmatter=frontmatter, body=body, path=path)
@@ -587,6 +622,9 @@ class MemoryField:
             tmp = page.path.with_name(f".{page.path.name}.tmp")
             tmp.write_text(rendered)
             os.replace(tmp, page.path)
+            if shared:
+                self.usable(page.path)  # seeds the list first on a box that has none yet
+                trust(page.path)
             if shared and not self._commit(page.path, f"memoryfield: add {page_id}"):
                 page = replace(page, published=False)
         self.index.add(page_id, page.path, f"{title}\n\n{content}")
