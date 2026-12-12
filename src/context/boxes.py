@@ -124,6 +124,9 @@ IMAGE_NOTE_TOKENS = 400
 DESCRIBED_MAX = 64
 
 
+REST_MAX_S = 300.0  # the default `rest_max_s`
+
+
 @dataclass(frozen=True)
 class Box:
     name: str
@@ -137,6 +140,9 @@ class Box:
     # `person_rest_max_s`; the rest of it comes after their request. By default they wait it all.
     person_rest_ratio: float = 1.0
     person_rest_max_s: float = float("inf")
+    # No rest, carried part included, runs past `rest_max_s` seconds (the owner, 2026-12-12:
+    # the box needs no more than five minutes).
+    rest_max_s: float = REST_MAX_S
     # "tiiny": the Tiiny's USB link and its own routes. "openai": a computer on the tailnet
     # running only an OpenAI-compatible server, spoken to with `/v1/models` and chat alone.
     kind: str = "tiiny"
@@ -302,10 +308,11 @@ def read_boxes(path: Path | None = None) -> dict[str, Box]:
         ratio = _rest(entry, "rest_ratio", MAX_REST_RATIO)
         share = _rest(entry, "person_rest_ratio", 1.0, 1.0)
         most = _rest(entry, "person_rest_max_s", MAX_PERSON_REST_S, float("inf"))
-        if url and (not host or _HOST.match(host)) and None not in (pause, ratio, share, most):
+        cap = _rest(entry, "rest_max_s", MAX_PERSON_REST_S, REST_MAX_S)
+        if url and (not host or _HOST.match(host)) and None not in (pause, ratio, share, most, cap):
             found[name] = Box(name, url, host, pause, ratio,  # type: ignore[arg-type]
                               person_rest_ratio=share, person_rest_max_s=most,  # type: ignore[arg-type]
-                              kind=kind)
+                              rest_max_s=cap, kind=kind)  # type: ignore[arg-type]
     return found
 
 
@@ -541,7 +548,8 @@ class BoxLane:
         makes the box work takes this, whoever sent it; status reads do not. A guest the gate
         admitted takes it `front`, so the gate's order holds on the box too."""
         person_rest = (box.person_rest_ratio, box.person_rest_max_s) if person else None
-        return await self.gate(box.name).pace.take(box.pause_s, box.rest_ratio, front, person_rest)
+        return await self.gate(box.name).pace.take(box.pause_s, box.rest_ratio, front, person_rest,
+                                                   box.rest_max_s)  # fmt: skip
 
     @staticmethod
     def headers(box: Box) -> dict[str, str]:

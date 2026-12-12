@@ -312,6 +312,31 @@ async def test_the_next_person_does_not_wait_for_rest_an_earlier_one_already_ski
     assert time.monotonic() - began >= 0.35
 
 
+async def test_rest_people_skip_is_owed_up_to_the_longest_single_rest():
+    """2026-12-12: lane calls counted as the owner each skipped the last one's rest, and the
+    rest owed before background work grew past four hours; the box then took no call at all."""
+    pace = Pace()
+    for _ in range(4):
+        release = await within(pace.take(rest_ratio=1.0, person=(0.0, 0.0)))
+        await asyncio.sleep(0.2)  # each works 0.2 s and skips all the rest before it
+        release()
+    began = time.monotonic()
+    (await within(pace.take()))()
+    waited = time.monotonic() - began
+    assert 0.3 <= waited < 0.5, waited  # its own 0.2 s and one 0.2 s rest owed, not 0.8 s
+
+
+async def test_no_rest_runs_past_its_most_and_a_saved_one_is_cut_to_it():
+    """The owner, 2026-12-12: the box needs no rest over 5 minutes (`rest_max_s`)."""
+    pace = Pace(rest_until=time.time() + 60)  # a rest a run before this one saved
+    began = time.monotonic()
+    release = await within(pace.take(rest_ratio=10.0, rest_max=0.2))
+    assert time.monotonic() - began < 0.3
+    await asyncio.sleep(0.1)  # earns 1 s of rest at ratio 10
+    release()
+    assert pace.snapshot()["rest_s"] <= 0.2
+
+
 async def test_a_person_goes_ahead_of_a_background_request_still_resting():
     pace = Pace()
     await _worked(pace, 0.4)
@@ -336,11 +361,11 @@ def test_the_person_rest_settings_default_to_the_whole_rest_and_are_checked(boxe
 
     write()
     box = read_boxes()["tiiny"]
-    assert (box.person_rest_ratio, box.person_rest_max_s) == (1.0, float("inf"))
-    write(person_rest_ratio=0.2, person_rest_max_s=120)
+    assert (box.person_rest_ratio, box.person_rest_max_s, box.rest_max_s) == (1.0, float("inf"), 300.0)
+    write(person_rest_ratio=0.2, person_rest_max_s=120, rest_max_s=300)
     box = read_boxes()["tiiny"]
-    assert (box.person_rest_ratio, box.person_rest_max_s) == (0.2, 120.0)
-    for wrong in ({"person_rest_ratio": 1.5}, {"person_rest_max_s": -1},
+    assert (box.person_rest_ratio, box.person_rest_max_s, box.rest_max_s) == (0.2, 120.0, 300.0)
+    for wrong in ({"person_rest_ratio": 1.5}, {"person_rest_max_s": -1}, {"rest_max_s": -1},
                   {"person_rest_ratio": "0.2"}, {"person_rest_max_s": True}):
         write(**wrong)
         assert "tiiny" not in read_boxes(), wrong
