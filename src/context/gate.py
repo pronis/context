@@ -59,16 +59,26 @@ WAIT_ABSOLUTE = "absolute"
 # A sequential owner job (a meeting worker transcribing locally between pieces) leaves gaps of
 # seconds to a minute between its requests; two minutes spans them.
 OWNER_HOLD_S = 120.0
-BACKGROUND_PRINCIPALS = frozenset({"evals", "scheduler"})  # benches and jobs, never the owner
+# The principals a person drives: the cockpit, the phone, Jarvis's turns, a research run (one
+# runs only when a person asks, from the cockpit or Jarvis). The owner's door
+# (`tailnet:<login>`) is his too. Any other principal counts as him only when it sends
+# `x-pronis-priority: owner`: the lane's omp lost its background mark once and, counted as
+# him by default, skipped every rest until the Tiiny owed four hours (2026-12-12).
+PERSON_PRINCIPALS = frozenset({"surface", "cockpit", "phone", "gateway", "jarvis", "research"})
+DOOR_PREFIX = "tailnet:"
 
 
-def is_background(headers, who: str | None = None) -> bool:
-    """Whether a request waits as a background job: its headers ask, it is coding work (only
-    the coding lane and scheduled jobs send `x-pronis-kind: code`, and a run on code older than
-    its priority mark sends that alone), or `who` is a principal that only ever runs jobs."""
-    return who in BACKGROUND_PRINCIPALS or \
-        header(headers, PRIORITY_HEADER).strip().lower() == BACKGROUND or \
-        header(headers, KIND_HEADER).strip().lower() == CODE_KIND
+def is_background(headers, who: str | None) -> bool:
+    """Whether a request waits as a background job. It does when its headers ask, when it is
+    coding work (only the coding lane and scheduled jobs send `x-pronis-kind: code`), and
+    unless a person sent it on purpose: a principal in `PERSON_PRINCIPALS`, the owner's door,
+    or `x-pronis-priority: owner`."""
+    priority = header(headers, PRIORITY_HEADER).strip().lower()
+    if priority == BACKGROUND or header(headers, KIND_HEADER).strip().lower() == CODE_KIND:
+        return True
+    if priority == OWNER:
+        return False
+    return not (who in PERSON_PRINCIPALS or (who or "").startswith(DOOR_PREFIX))
 
 
 def _guests():

@@ -45,7 +45,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from context import pronis
-from context.gate import BACKGROUND_PRINCIPALS, Pace
+from context.gate import Pace
 from context.guests import (
     Gate,
     ReleasingStream,
@@ -681,7 +681,7 @@ class BoxLane:
                           "computer goes in remotes.json, which fences it", "box_not_owned")
         gate = self.gate(name)
         cut = None
-        person = not (background or who in BACKGROUND_PRINCIPALS)  # benches send no header
+        person = not background
         if person:  # a bench's calls are not him using the box (2026-11-30)
             self._owner_at[name] = time.monotonic()
         if not person:
@@ -1316,7 +1316,8 @@ class BoxLane:
         return JSONResponse({"removed": model, "box": name,
                              "freed_bytes": size if isinstance(size, int) else 0})
 
-    async def speak(self, request: Request, *, name: str, model: str, voice: str) -> Response:
+    async def speak(self, request: Request, *, name: str, model: str, voice: str,
+                    person: bool) -> Response:  # fmt: skip
         """`POST /v1/audio/speech` from the box: the caller's text, the owner's model and voice
         (a client's own voice names a voice of another engine), always wav, the one format the
         box makes."""
@@ -1334,7 +1335,7 @@ class BoxLane:
             kinds = ", ".join(sorted(SPEECH_FORMATS))
             return _error(400, f"response_format must be one of {kinds}", "invalid_request")
         body = {"model": model, "text": text, "config": {"speaker": voice}}
-        answer = await self._voice(name, model, lambda box: self._client.post(
+        answer = await self._voice(name, model, person, lambda box: self._client.post(
             box.url + SYNTHESIZE_PATH, json=body, headers=self.headers(box),
             timeout=SPEECH_TIMEOUT, auth=None))  # fmt: skip
         if answer.status_code != 200:
@@ -1350,7 +1351,7 @@ class BoxLane:
         return Response(audio, status_code=200, media_type="audio/wav")
 
     async def image(self, request: Request, *, name: str, model: str, guest: str | None = None,
-                    wait_s: float | None = None) -> Response:
+                    wait_s: float | None = None, person: bool) -> Response:
         """`POST /v1/images/generations` from the box, OpenAI-shaped: one PNG, base64 in
         `data[0].b64_json`. The owner's model, never a cloud one. The box runs one request at a
         time and an image blocks every chat for seconds, so unlike speech this holds the box's
@@ -1387,8 +1388,10 @@ class BoxLane:
                 "height": h, "steps": 9, "cfg_scale": 0.7,
                 "seed": str(int.from_bytes(os.urandom(2), "big"))}  # fmt: skip
         gate = self.gate(name)
-        if guest is None:
+        if guest is None and person:
             release = gate.owner_start()
+        elif guest is None:
+            release, _ = await gate.background_start()
         else:
             try:
                 held = await gate.admit_guest(guest, wait_s)
@@ -1396,7 +1399,7 @@ class BoxLane:
                 return _error(503, "the box is busy; retry shortly", "queue_timeout")
             release = functools.partial(gate.release_guest, held)
         try:
-            answer = await self._voice(name, model, lambda box: self._client.post(
+            answer = await self._voice(name, model, person, lambda box: self._client.post(
                 box.url + IMAGE_PATH, json=body, headers=self.headers(box),
                 timeout=IMAGE_TIMEOUT, auth=None), front=guest is not None)  # fmt: skip
         finally:
@@ -1409,7 +1412,7 @@ class BoxLane:
                              "data": [{"b64_json": base64.b64encode(answer.body).decode()}]})
 
     async def transcribe(self, request: Request, *, name: str | None, model: str,
-                         gpu: bool = False) -> Response:
+                         person: bool, gpu: bool = False) -> Response:
         """`POST /v1/audio/transcriptions`: the caller's clip heard by this machine's GPU when
         `gpu`, else (or when it fails with a server error or no answer) by box `name`, the owner's
         model; plain JSON back with the box's glued partials taken out (`unglued`). `name` is None
@@ -1452,7 +1455,7 @@ class BoxLane:
         if answer is None:
             if name is None:
                 return _error(404, "no box is plugged in here", "box_unknown")
-            answer, target = await self._voice(name, model, send), name
+            answer, target = await self._voice(name, model, person, send), name
         if answer.status_code != 200:
             return answer
         logger.info("transcription answered by %s", target)
@@ -1478,7 +1481,8 @@ class BoxLane:
         return Response(response.content, status_code=response.status_code,
                         media_type=response.headers.get("content-type"))  # fmt: skip
 
-    async def _voice(self, name: str, model: str, send: Callable, front: bool = False) -> Response:
+    async def _voice(self, name: str, model: str, person: bool, send: Callable,
+                     front: bool = False) -> Response:  # fmt: skip
         """One speech call to the box, starting its model first when the box says it is not
         running. Not behind the box's gate: a clip takes a second or two, and the box queues
         a request beside a running chat instead of refusing it (seen 2026-11-08); `image`, which
@@ -1492,7 +1496,7 @@ class BoxLane:
                           "transcript or image", "box_kind")  # fmt: skip
         if not box_key(name):
             return _error(503, f"{name} has no key yet; paste it in Setup", "box_key")
-        free = await self.slot(box, front, person=True)
+        free = await self.slot(box, front, person=person)
         try:
             return await self._voice_once(box, model, send)
         finally:

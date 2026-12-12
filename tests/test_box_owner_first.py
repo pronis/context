@@ -34,6 +34,8 @@ BACKGROUND = {**OWNER, "x-pronis-priority": "background"}
 EVALS_TOKEN = "evals-only-secret"
 SCHEDULER_TOKEN = "scheduler-only-secret"
 SURFACE_TOKEN = "surface-only-secret"
+OMP_TOKEN = "omp-only-secret"
+RESEARCH_TOKEN = "research-only-secret"
 
 
 class SlowTiiny(Tiiny):
@@ -91,7 +93,8 @@ def owner(config, llama, tiiny, backend_key_file):
     backend_key_file.parent.mkdir(parents=True, exist_ok=True)
     backend_key_file.write_text(LLAMA_KEY)
     tokens = {GATEWAY: TOKEN, SURFACE: SURFACE_TOKEN, "evals": EVALS_TOKEN,
-              "scheduler": SCHEDULER_TOKEN}  # fmt: skip
+              "scheduler": SCHEDULER_TOKEN, "omp": OMP_TOKEN,
+              "research": RESEARCH_TOKEN}  # fmt: skip
     client = httpx.AsyncClient(transport=Net(llama, tiiny))
     return create_app(replace(config, tokens=tokens), client)
 
@@ -202,17 +205,22 @@ async def test_a_bench_request_without_the_header_waits_behind_an_owner_one(
 
 
 @pytest.mark.parametrize(
-    ("token", "background"),
-    [(TOKEN, False), (SURFACE_TOKEN, False), (EVALS_TOKEN, True), (SCHEDULER_TOKEN, True)],
+    ("token", "marks", "background"),
+    [(TOKEN, {}, False), (SURFACE_TOKEN, {}, False), (RESEARCH_TOKEN, {}, False),
+     (EVALS_TOKEN, {}, True), (SCHEDULER_TOKEN, {}, True),
+     # omp is the coding lane's and the owner's own terminal's: unmarked, it waits.
+     (OMP_TOKEN, {}, True), (OMP_TOKEN, {"x-pronis-priority": "owner"}, False),
+     (SURFACE_TOKEN, {"x-pronis-priority": "background"}, True)],
 )
-async def test_only_the_evals_and_scheduler_principals_are_background(
-    owner, tiiny, box_on, token, background
+async def test_only_a_person_principal_or_the_owner_mark_counts_as_the_owner_on_the_box(
+    owner, tiiny, box_on, token, marks, background
 ):
     tiiny.run(QWEN)
     gate = owner.state.boxes.gate("tiiny")
     async with talk(owner) as c:
         first = asyncio.ensure_future(
-            c.post(CHAT, json=box_chat("slow", stream=False), headers=bearer(token)))
+            c.post(CHAT, json=box_chat("slow", stream=False),
+                   headers={**bearer(token), **marks}))
         await asyncio.sleep(0.1)
         held = gate.snapshot()
         tiiny.go.set()

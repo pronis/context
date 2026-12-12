@@ -1354,14 +1354,11 @@ def create_app(
         and a background request sent meanwhile went first (2026-11-11)."""
         release = None
         # A background request waits its own turn in the lane; a mark here would hold it.
-        if principal(request.headers, config.tokens) is not None and not is_background(
-            request.headers
-        ):
+        who = principal(request.headers, config.tokens)
+        if who is not None and not is_background(request.headers, who):
             model = request_model(await request.body())
             if (target := box_target(model)) is not None:
-                # A bench's request waits its own turn in the lane too (`BACKGROUND_PRINCIPALS`).
-                if not is_background(request.headers, principal(request.headers, config.tokens)):
-                    release = box_lane.gate(target[0]).owner_start(counted=False)
+                release = box_lane.gate(target[0]).owner_start(counted=False)
             elif (
                 request.method == "POST"
                 and request.url.path.endswith("/chat/completions")
@@ -1423,7 +1420,7 @@ def create_app(
             return _error(401, "local token missing or wrong", "invalid_api_key")
 
         messages = chat_messages(request, body)
-        background = is_background(request.headers)
+        background = is_background(request.headers, who)
         key = None
         tracked_tokens = None
         model = None
@@ -2101,23 +2098,27 @@ def create_app(
 
     async def speech(request: Request) -> Response:
         """The owner's box speaks or transcribes for a local service (`speech_box`)."""
-        if principal(request.headers, config.tokens) is None:
+        who = principal(request.headers, config.tokens)
+        if who is None:
             return _error(401, "local token missing or wrong", "invalid_api_key")
+        person = not is_background(request.headers, who)
         if request.url.path.endswith("/speech"):
-            return await box_lane.speak(request, name=config.speech_box,
-                                        model=config.speech_model, voice=config.speech_voice)
+            return await box_lane.speak(request, name=config.speech_box, model=config.speech_model,
+                                        voice=config.speech_voice, person=person)  # fmt: skip
         return await box_lane.transcribe(request, name=config.speech_box,
-                                         model=config.transcribe_model,
+                                         model=config.transcribe_model, person=person,
                                          gpu=config.transcribe_box == "gpu")  # fmt: skip
 
     async def image(request: Request) -> Response:
         """A picture for a local service (the owner's engine): the box plugged in here
         (`image_box`), else one another of his nodes holds, as `any-local` finds a chat model."""
-        if principal(request.headers, config.tokens) is None:
+        who = principal(request.headers, config.tokens)
+        if who is None:
             return _error(401, "local token missing or wrong", "invalid_api_key")
         if config.image_box in read_boxes():
-            answer = await box_lane.image(request, name=config.image_box,
-                                          model=config.image_model)  # fmt: skip
+            person = not is_background(request.headers, who)
+            answer = await box_lane.image(request, name=config.image_box, model=config.image_model,
+                                          person=person)  # fmt: skip
             if answer.status_code not in FALL_THROUGH:
                 return answer
         return await own_lane.image(request, config.image_box)
