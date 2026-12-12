@@ -45,7 +45,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from context import pronis
-from context.gate import BACKGROUND_PRINCIPALS, Pace
+from context.gate import Pace
 from context.guests import (
     Gate,
     ReleasingStream,
@@ -681,7 +681,7 @@ class BoxLane:
                           "computer goes in remotes.json, which fences it", "box_not_owned")
         gate = self.gate(name)
         cut = None
-        person = not (background or who in BACKGROUND_PRINCIPALS)  # benches send no header
+        person = not background
         if person:  # a bench's calls are not him using the box (2026-11-30)
             self._owner_at[name] = time.monotonic()
         if not person:

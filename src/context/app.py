@@ -1354,14 +1354,11 @@ def create_app(
         and a background request sent meanwhile went first (2026-11-11)."""
         release = None
         # A background request waits its own turn in the lane; a mark here would hold it.
-        if principal(request.headers, config.tokens) is not None and not is_background(
-            request.headers
-        ):
+        who = principal(request.headers, config.tokens)
+        if who is not None and not is_background(request.headers, who):
             model = request_model(await request.body())
             if (target := box_target(model)) is not None:
-                # A bench's request waits its own turn in the lane too (`BACKGROUND_PRINCIPALS`).
-                if not is_background(request.headers, principal(request.headers, config.tokens)):
-                    release = box_lane.gate(target[0]).owner_start(counted=False)
+                release = box_lane.gate(target[0]).owner_start(counted=False)
             elif (
                 request.method == "POST"
                 and request.url.path.endswith("/chat/completions")
@@ -1423,7 +1420,7 @@ def create_app(
             return _error(401, "local token missing or wrong", "invalid_api_key")
 
         messages = chat_messages(request, body)
-        background = is_background(request.headers)
+        background = is_background(request.headers, who)
         key = None
         tracked_tokens = None
         model = None

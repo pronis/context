@@ -281,7 +281,23 @@ def test_a_coding_request_is_background_even_unmarked():
     which only the lane and scheduled jobs send: it waits behind the owner all the same."""
     from context.gate import is_background
 
-    assert is_background({"x-hai-kind": "code"})
-    assert is_background({"x-pronis-kind": "Code "})
-    assert not is_background({"x-hai-kind": "research"})  # the owner's own research asks
-    assert not is_background({})
+    assert is_background({"x-hai-kind": "code"}, "surface")
+    assert is_background({"x-pronis-kind": "Code "}, "surface")
+    assert not is_background({"x-hai-kind": "research"}, "surface")  # the owner's own research asks
+    assert not is_background({}, "surface")
+
+
+def test_only_a_person_principal_or_the_owner_mark_counts_as_a_person():
+    """A request counts as the owner only by intent: a principal a person drives (the cockpit,
+    the phone, Jarvis, the owner's door) or `x-pronis-priority: owner`. Anything else waits as
+    background, so a caller whose mark is lost (the lane's omp, 2026-12-12) never passes as him."""
+    from context.gate import is_background
+
+    for who in ("surface", "cockpit", "phone", "gateway", "jarvis", "tailnet:someone@github"):
+        assert not is_background({}, who), who
+        assert is_background({"x-pronis-priority": "background"}, who), who
+    for who in ("omp", "claude-code", "research", "evals", "scheduler", "a-new-caller", None):
+        assert is_background({}, who), who
+    assert not is_background({"x-pronis-priority": "owner"}, "omp")  # his own omp terminal
+    assert not is_background({"x-hai-priority": "Owner "}, "claude-code")
+    assert is_background({"x-pronis-priority": "owner", "x-pronis-kind": "code"}, "omp")

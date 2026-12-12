@@ -292,7 +292,7 @@ class OwnerDoor:
         if isinstance(body, Response):
             return body
         who = f"tailnet:{login}"
-        background = is_background(request.headers)  # the owner's own jobs, from his other box
+        background = is_background(request.headers, who)  # his jobs, from his other box
         if (target := box_target(body.get("model"))) is not None:
             if self._boxes is None:
                 return _error(404, "no box is plugged in here", "box_unknown")
