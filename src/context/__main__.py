@@ -57,7 +57,8 @@ def calls_in_flight(app) -> bool:
 
     lanes = [app.state.gate, *(app.state.boxes.gate(name) for name in read_boxes())]
     return app.state.ledger.in_flight() > 0 or any(
-        (s := lane.snapshot())["owner_requests"] or s["background"] or s["running"] for lane in lanes)
+        (s := lane.snapshot())["owner_requests"] or s["background"] or s["running"]
+        for lane in lanes)
 
 
 def owner_config(app, host: str, port: int) -> uvicorn.Config:
@@ -94,7 +95,8 @@ async def serve(config: Config) -> None:
 
 
 async def run_both(app, owner: uvicorn.Server, door: uvicorn.Server, *,
-                   busy: Callable[[], bool] = lambda: False, drain_s: float = OWNER_DRAIN_S) -> None:
+                   busy: Callable[[], bool] = lambda: False,
+                   drain_s: float = OWNER_DRAIN_S) -> None:
     """Serve both until SIGTERM or SIGINT, which stops them together: the owner's server waits
     GRACE_S, the door lets guest chats finish for its drain, and a second signal cuts both. The
     app's lifespan closes the model client the door's chats stream through, so it ends only
