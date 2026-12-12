@@ -176,3 +176,52 @@ def test_sigterm_lets_a_door_chat_finish_before_the_model_client_closes(monkeypa
     body, closed_after = asyncio.run(run())
     assert body.count(b"open") == 4 and b"closed" not in body, body
     assert closed_after > 1.5, f"the model client closed {closed_after:.1f}s into the drain"
+
+
+def _stop_with_calls_in_flight(busy_for_s: float, drain_s: float) -> tuple[int, float]:
+    """SIGTERM while a model call (a 1.5 s reply) is in flight and `busy` says so for `busy_for_s`;
+    returns the call's status and how long the stop took."""
+    import os
+    import signal
+
+    from context.__main__ import _QuietServer, run_both
+
+    async def reply(_request):
+        await asyncio.sleep(1.5)
+        return StreamingResponse(iter([b"ok"]))
+
+    async def run() -> tuple[int, float]:
+        app = Starlette(routes=[Route("/forever", _forever), Route("/call", reply)])
+        owner = _QuietServer(owner_config(app, "127.0.0.1", _free_port()))
+        door = _QuietServer(door_config(Starlette(), _free_port(), 1))
+        began = time.monotonic()
+        task = asyncio.ensure_future(run_both(
+            app, owner, door, busy=lambda: time.monotonic() - began < busy_for_s, drain_s=drain_s))
+        while not (owner.started and door.started):
+            await asyncio.sleep(0.02)
+        async with httpx.AsyncClient(timeout=None) as client:
+            async with client.stream("GET", f"http://127.0.0.1:{owner.config.port}/forever"):
+                call = asyncio.ensure_future(client.get(f"http://127.0.0.1:{owner.config.port}/call"))
+                await asyncio.sleep(0.2)
+                started = time.monotonic()
+                os.kill(os.getpid(), signal.SIGTERM)
+                status = (await call).status_code
+                await asyncio.wait_for(task, 20)
+        return status, time.monotonic() - started
+
+    return asyncio.run(run())
+
+
+def test_sigterm_lets_a_model_call_in_flight_finish_even_past_the_grace(monkeypatch):
+    """A restart cut every call in flight after GRACE_S (5 s): morning-brief got a 500 and a
+    ConnectError mid-call (2026-12-12). A forever stream must still not hold the stop."""
+    monkeypatch.setattr("context.__main__.GRACE_S", 1)
+    status, took = _stop_with_calls_in_flight(busy_for_s=1.7, drain_s=10)
+    assert status == 200
+    assert 1.2 < took < 4, f"stopped after {took:.1f}s"
+
+
+def test_sigterm_stops_after_the_drain_when_a_call_never_ends(monkeypatch):
+    monkeypatch.setattr("context.__main__.GRACE_S", 1)
+    status, took = _stop_with_calls_in_flight(busy_for_s=999, drain_s=1)
+    assert took < 5, f"stopped after {took:.1f}s with a drain of 1 s"

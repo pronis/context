@@ -6,7 +6,7 @@ import asyncio
 import logging
 import signal
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
 import uvicorn
@@ -44,6 +44,22 @@ class _UnloggedProtocol(AutoHTTPProtocol):  # type: ignore[misc, valid-type]
 GRACE_S = 5
 
 
+#: Seconds a stop waits for model calls in flight (`calls_in_flight`) before it closes the owner's
+#: server. Under the unit's TimeoutStopSec, with room for the door's own drain beside it.
+OWNER_DRAIN_S = 60.0
+DRAIN_POLL_S = 0.25
+
+
+def calls_in_flight(app) -> bool:
+    """Whether a model call is running or held on any lane (the card's, a box's) or in the cloud:
+    what a stop would cut. Reads only the gates' counts, never what was asked."""
+    from context.boxes import read_boxes
+
+    lanes = [app.state.gate, *(app.state.boxes.gate(name) for name in read_boxes())]
+    return app.state.ledger.in_flight() > 0 or any(
+        (s := lane.snapshot())["owner_requests"] or s["background"] or s["running"] for lane in lanes)
+
+
 def owner_config(app, host: str, port: int) -> uvicorn.Config:
     # lifespan off: `run_both` runs the app's lifespan around both servers.
     return uvicorn.Config(app, host=host, port=port, log_level="info", lifespan="off",
@@ -73,17 +89,39 @@ async def serve(config: Config) -> None:
             config.door_drain_s,
         )
     )
-    await run_both(app, _QuietServer(owner_config(app, config.host, config.port)), door)
+    await run_both(app, _QuietServer(owner_config(app, config.host, config.port)), door,
+                   busy=lambda: calls_in_flight(app))
 
 
-async def run_both(app, owner: uvicorn.Server, door: uvicorn.Server) -> None:
+async def run_both(app, owner: uvicorn.Server, door: uvicorn.Server, *,
+                   busy: Callable[[], bool] = lambda: False, drain_s: float = OWNER_DRAIN_S) -> None:
     """Serve both until SIGTERM or SIGINT, which stops them together: the owner's server waits
     GRACE_S, the door lets guest chats finish for its drain, and a second signal cuts both. The
     app's lifespan closes the model client the door's chats stream through, so it ends only
-    after both servers, never at the owner's GRACE_S."""
+    after both servers, never at the owner's GRACE_S.
+
+    A first signal while `busy()` keeps the owner's server answering until the calls in flight
+    end, at most `drain_s`: GRACE_S alone cut each of them (a restart under a scheduled job's
+    model call, 2026-12-12). The open streams that never end are not calls, so they hold nothing."""
     loop = asyncio.get_running_loop()
+    draining: list[asyncio.Future] = []
+
+    async def drain() -> None:
+        deadline = loop.time() + drain_s
+        while busy() and loop.time() < deadline:
+            await asyncio.sleep(DRAIN_POLL_S)
+        owner.should_exit = True
 
     def stop() -> None:
+        if draining:  # a second signal while draining cuts both
+            draining.pop().cancel()
+            for server in (owner, door):
+                server.force_exit = server.should_exit = True
+            return
+        if not owner.should_exit and busy():
+            door.should_exit = True
+            draining.append(asyncio.ensure_future(drain()))
+            return
         for server in (owner, door):
             server.force_exit = server.should_exit
             server.should_exit = True
