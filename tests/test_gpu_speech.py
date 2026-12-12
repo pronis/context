@@ -425,9 +425,13 @@ def test_speech_is_lent_by_default_and_the_owner_can_switch_it_off(sharing_file)
 
 
 def test_the_whisper_worker_is_not_another_program_on_the_card(tmp_path):
-    for pid, comm in (("10", "game"), ("11", "pronis-whisper"), ("12", "llama-server")):
+    # `hai-whisper` is the worker of a voice addon still pinned before the rename.
+    users = (
+        ("10", "game"), ("11", "pronis-whisper"), ("12", "llama-server"), ("13", "hai-whisper"),
+    )
+    for pid, comm in users:
         (tmp_path / pid / "fd").mkdir(parents=True)
         (tmp_path / pid / "comm").write_text(comm + "\n")
         (tmp_path / pid / "fd" / "0").symlink_to("/dev/nvidia0")
-    assert len(list(tmp_path.iterdir())) == 3
+    assert len(list(tmp_path.iterdir())) == 4
     assert gpu_users(tmp_path) == ["game"]

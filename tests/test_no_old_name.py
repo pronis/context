@@ -47,6 +47,10 @@ ALLOWED: list[tuple[str, str, str]] = [
      "the same strip, tested with the old name"),
     ("tests/test_pronis_env.py", r"HAI_X",
      "proves the old spelling no longer answers"),
+    ("src/context/guests.py", r"hai-whisper",
+     "the Whisper worker of a voice addon pinned before the rename; an exemption from the GPU"
+     " check only lets a known worker share the card"),
+    ("tests/test_gpu_speech.py", r"hai-whisper", "the same pinned worker, tested"),
     ("src/context/guests.py", r"HAI-OS_latest\.apk",
      "a link already mailed to a guest names this installer and must keep resolving"),
     ("tests/test_guest_updates.py", r"HAI-OS",

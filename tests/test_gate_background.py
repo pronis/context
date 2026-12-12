@@ -283,7 +283,8 @@ def test_a_coding_request_is_background_even_unmarked():
 
     assert is_background({"x-pronis-kind": "code"}, "surface")
     assert is_background({"x-pronis-kind": "Code "}, "surface")
-    assert not is_background({"x-pronis-kind": "research"}, "surface")  # the owner's own research asks
+    # the owner's own research asks
+    assert not is_background({"x-pronis-kind": "research"}, "surface")
     assert not is_background({}, "surface")
 
 

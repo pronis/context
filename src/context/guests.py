@@ -253,8 +253,9 @@ def gpu_users(proc: str | Path = "/proc", ignore: tuple[str, ...] = ()) -> list[
             continue
         # The model itself and the embedder (also a llama-server) are the owner's own composition.
         # `comm` is cut at 15 characters, so a name the owner gives matches as a prefix.
-        # The Whisper worker shares the card by design (`gpu_speech.py`).
-        if not comm.startswith(("llama-server", "pronis-whisper", *ignore)):
+        # The Whisper worker shares the card by design (`gpu_speech.py`); a voice addon pinned
+        # before the rename still names it `hai-whisper`.
+        if not comm.startswith(("llama-server", "hai-whisper", "pronis-whisper", *ignore)):
             found.append(comm)
     return sorted(set(found))
 
