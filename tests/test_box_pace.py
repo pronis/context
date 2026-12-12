@@ -361,7 +361,8 @@ def test_the_person_rest_settings_default_to_the_whole_rest_and_are_checked(boxe
 
     write()
     box = read_boxes()["tiiny"]
-    assert (box.person_rest_ratio, box.person_rest_max_s, box.rest_max_s) == (1.0, float("inf"), 300.0)
+    settings = (box.person_rest_ratio, box.person_rest_max_s, box.rest_max_s)
+    assert settings == (1.0, float("inf"), 300.0)
     write(person_rest_ratio=0.2, person_rest_max_s=120, rest_max_s=300)
     box = read_boxes()["tiiny"]
     assert (box.person_rest_ratio, box.person_rest_max_s, box.rest_max_s) == (0.2, 120.0, 300.0)
