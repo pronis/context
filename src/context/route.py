@@ -3,9 +3,10 @@
 
 A sorter names the turn's kind (identity.KINDS) and weight (light or heavy); this module
 picks among the models cleared for that kind (D.150) and reachable now. Code decides, never a
-model: the owner's ranking for the cell when `capabilities.json` names one, else light takes
-the smallest cleared model already loaded (it answers soonest) and heavy the largest cleared
-one. The cloud is reached only under the owner's policy and never while the turn must stay
+model: the owner's ranking for the cell when `capabilities.json` names one, else quality before
+speed until a model is too slow to use (owner, 2026-12-12), size standing in for quality: light
+takes the largest cleared model already loaded (a load would make it wait) and heavy the largest
+cleared one. The cloud is reached only under the owner's policy and never while the turn must stay
 local (privacy mode, a talk that read his notes, a secret talk).
 """
 
@@ -99,9 +100,10 @@ def choose(kind: object, weight: object, candidates: list[Candidate], *,
 
     if fits:
         if weight == "light":
-            # Loaded first, then the smallest: a light turn should not wait for a load.
-            pick = min(fits, key=lambda c: (not c.loaded, _size(c) or float("inf")))
-            why = "smallest cleared, loaded" if pick.loaded else "smallest cleared, loads first"
+            # Quality before speed (owner, 2026-12-12), size standing in for quality; a load is the
+            # wait that makes a light turn too slow, so a loaded model comes first.
+            pick = max(fits, key=lambda c: (c.loaded, _size(c)))
+            why = "largest cleared, loaded" if pick.loaded else "largest cleared, loads first"
         else:
             pick = max(fits, key=lambda c: (_size(c), c.loaded))
             why = "largest cleared" + ("" if pick.loaded else ", loads first")
