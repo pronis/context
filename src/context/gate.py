@@ -97,7 +97,9 @@ class Pace:
     another's. Release never awaits, as the gate's do.
 
     A person waiting (the owner or a guest, `person`) waits only part of the rest: `ratio`
-    of it, at most `most` seconds, never less than the pause; they go ahead of background
+    of it, at most `most` seconds, never less than the pause, and nothing at all right after
+    another person's request while the box has worked under `run` seconds since it last rested,
+    so one turn's calls run back to back and its rest comes after them; they go ahead of background
     requests still resting, and what they skipped is added to the rest after their request.
     That added part is owed before background work only: the next person waits a share of the
     last request's own rest, never of rest an earlier person already skipped. What is owed is at
@@ -116,12 +118,19 @@ class Pace:
         self._own = self._free_at - self._rest_from  # the last request's rest, nothing carried
         self._pause = 0.0  # the shortest rest the last release asked for
         self._carried = 0.0  # rest a person skipped, owed after their request
+        self._holder_person = False  # the request holding the box is a person's
+        self._person_last = False  # the last request that worked was a person's
+        self._run_from = clock()  # when the box last began working after a rest
         self._longest = self._own  # the longest single rest since the box last rested in full
         self._on_rest = on_rest
-        self._waiting: deque[tuple[asyncio.Future[float], tuple[float, float] | None]] = deque()
+        self._waiting: deque[tuple[asyncio.Future[float], tuple[float, ...] | None]] = deque()
         self._timer: asyncio.TimerHandle | None = None
 
-    def _person_at(self, ratio: float, most: float) -> float:
+    def _person_at(self, ratio: float, most: float, run: float = float("inf")) -> float:
+        # The rest belongs after a person's run of calls, not inside it; a run past `run`
+        # seconds rests once (the Tiiny dropped off USB after 15 minutes without a gap).
+        if self._person_last and self._rest_from - self._run_from < run:
+            return self._rest_from
         return min(self._free_at, self._rest_from + max(self._pause, min(self._own * ratio, most)))
 
     def _next(self) -> None:
@@ -151,6 +160,9 @@ class Pace:
         # Owed rest never compounds past one rest: back-to-back person requests each skipping
         # the last one's rest grew it past four hours, and the box then took no call (2026-12-12).
         self._carried = min(max(0.0, self._free_at - now), self._longest)
+        if now >= self._free_at:  # the box rested in full: a new run of work starts
+            self._run_from = now
+        self._holder_person = pick[1] is not None
         pick[0].set_result(now)
 
     def _wake(self) -> None:
@@ -159,7 +171,7 @@ class Pace:
 
     async def take(
         self, pause_s: float = 0.0, rest_ratio: float = 0.0, front: bool = False,
-        person: tuple[float, float] | None = None, rest_max: float = float("inf"),
+        person: tuple[float, ...] | None = None, rest_max: float = float("inf"),
     ) -> Callable[..., None]:
         """Wait for the box, then hold it; the returned release is idempotent and starts the
         rest. Settings come from the caller per request, so an edit applies to the next one.
@@ -205,6 +217,7 @@ class Pace:
         self._longest = max(self._longest, self._own) if self._carried else self._own
         self._free_at = now + min(self._own + self._carried, rest_max)
         self._rest_from, self._pause, self._carried = now, pause_s, 0.0
+        self._person_last = self._holder_person
         self._busy = False
         if self._on_rest is not None:
             self._on_rest(time.time() + self._free_at - now)

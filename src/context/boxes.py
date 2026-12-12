@@ -125,6 +125,7 @@ DESCRIBED_MAX = 64
 
 
 REST_MAX_S = 300.0  # the default `rest_max_s`
+PERSON_RUN_S = 180.0  # the default `person_run_s`: an agent turn's calls, about 3 minutes
 
 
 @dataclass(frozen=True)
@@ -140,6 +141,9 @@ class Box:
     # `person_rest_max_s`; the rest of it comes after their request. By default they wait it all.
     person_rest_ratio: float = 1.0
     person_rest_max_s: float = float("inf")
+    # A person's calls in a row skip the rest between them, the rest coming after the run,
+    # while the box has worked under `person_run_s` seconds since it last rested in full.
+    person_run_s: float = PERSON_RUN_S
     # No rest, carried part included, runs past `rest_max_s` seconds (the owner, 2026-12-12:
     # the box needs no more than five minutes).
     rest_max_s: float = REST_MAX_S
@@ -309,10 +313,12 @@ def read_boxes(path: Path | None = None) -> dict[str, Box]:
         share = _rest(entry, "person_rest_ratio", 1.0, 1.0)
         most = _rest(entry, "person_rest_max_s", MAX_PERSON_REST_S, float("inf"))
         cap = _rest(entry, "rest_max_s", MAX_PERSON_REST_S, REST_MAX_S)
-        if url and (not host or _HOST.match(host)) and None not in (pause, ratio, share, most, cap):
+        run = _rest(entry, "person_run_s", MAX_PERSON_REST_S, PERSON_RUN_S)
+        rests = (pause, ratio, share, most, cap, run)
+        if url and (not host or _HOST.match(host)) and None not in rests:
             found[name] = Box(name, url, host, pause, ratio,  # type: ignore[arg-type]
                               person_rest_ratio=share, person_rest_max_s=most,  # type: ignore[arg-type]
-                              rest_max_s=cap, kind=kind)  # type: ignore[arg-type]
+                              rest_max_s=cap, person_run_s=run, kind=kind)  # type: ignore[arg-type]
     return found
 
 
@@ -547,7 +553,9 @@ class BoxLane:
         """Wait for the box to be free and rested, then hold it (`Pace`): every request that
         makes the box work takes this, whoever sent it; status reads do not. A guest the gate
         admitted takes it `front`, so the gate's order holds on the box too."""
-        person_rest = (box.person_rest_ratio, box.person_rest_max_s) if person else None
+        person_rest = (
+            (box.person_rest_ratio, box.person_rest_max_s, box.person_run_s) if person else None
+        )
         return await self.gate(box.name).pace.take(box.pause_s, box.rest_ratio, front, person_rest,
                                                    box.rest_max_s)  # fmt: skip
 

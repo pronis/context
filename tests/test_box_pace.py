@@ -157,7 +157,7 @@ async def test_the_next_request_waits_out_the_rest_the_box_names(config, llama, 
     from tests.conftest import TOKEN
     from tests.test_box_lane import SURFACE_TOKEN, Net
 
-    box_on(pause_s=0.3)
+    box_on(pause_s=0.3, person_run_s=0)  # a run of no length: every owner call rests
     box = CountingTiiny()
     box.run(QWEN)
     box.go.set()
@@ -310,6 +310,57 @@ async def test_the_next_person_does_not_wait_for_rest_an_earlier_one_already_ski
     assert time.monotonic() - began < 0.1  # their own rest is next to nothing
     (await within(pace.take()))()  # the skipped rest is still owed before background work
     assert time.monotonic() - began >= 0.35
+
+
+async def test_a_persons_calls_in_a_row_wait_no_pause_and_the_rest_comes_after_them():
+    """The owner, 2026-12-12: an @axela turn of 16 model calls waited the Tiiny's 5 s pause
+    between every one; the rest belongs after his requests, not between them."""
+    pace = Pace()
+    await _worked(pace, 0.3)
+    # the first waits its share
+    (await within(pace.take(pause_s=0.2, rest_ratio=1.0, person=(0.2, 10.0))))()
+    began = time.monotonic()
+    for _ in range(4):
+        (await within(pace.take(pause_s=0.2, rest_ratio=1.0, person=(0.2, 10.0))))()
+    assert time.monotonic() - began < 0.1  # no pause between one person's calls
+    began = time.monotonic()
+    (await within(pace.take()))()  # background work still waits out the rest owed
+    assert time.monotonic() - began >= 0.19
+
+
+async def test_a_persons_run_past_its_length_rests_once_and_runs_again():
+    """No gap for 15 minutes dropped the Tiiny off USB (2026-11-12): a run rests once past `run`."""
+    pace = Pace()
+    gaps = []
+    for _ in range(4):
+        asked = time.monotonic()
+        release = await within(pace.take(pause_s=0.15, rest_ratio=0.0, person=(0.0, 10.0, 0.25)))
+        gaps.append(time.monotonic() - asked)
+        await asyncio.sleep(0.1)
+        release()
+    # the first waits nothing (fresh box), the second and third run on, the fourth comes after
+    # 0.3 s of work and so waits the pause
+    assert gaps[1] < 0.05 and gaps[2] < 0.05 and gaps[3] >= 0.14, gaps
+
+
+async def test_a_persons_calls_through_the_door_run_back_to_back(config, llama, box_on):
+    from dataclasses import replace
+
+    from context.app import create_app
+    from context.auth import GATEWAY, SURFACE
+    from tests.conftest import TOKEN
+    from tests.test_box_lane import SURFACE_TOKEN, Net
+
+    box_on(pause_s=0.3)
+    box = CountingTiiny()
+    box.run(QWEN)
+    box.go.set()
+    app = create_app(replace(config, tokens={GATEWAY: TOKEN, SURFACE: SURFACE_TOKEN}),
+                     httpx.AsyncClient(transport=Net(llama, box)))  # fmt: skip
+    async with talk(app) as c:
+        for _ in range(3):
+            assert (await within(c.post(CHAT, json=box_chat(), headers=OWNER))).status_code == 200
+    assert box.arrived[2] - box.ended[1] < 0.2  # the run's second and third call skip the pause
 
 
 async def test_rest_people_skip_is_owed_up_to_the_longest_single_rest():
