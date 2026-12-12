@@ -1224,6 +1224,10 @@ class BoxLane:
     async def _load(self, box: Box, model: str, sleep: Callable) -> Response:
         name = box.name
         try:
+            # Before the running model is stopped: stopping it for a model the box no longer
+            # has leaves the box with no chat model (2026-12-12).
+            if model not in await self.installed(box):
+                return _error(404, f"{model} is not installed on {name}", "model_not_installed")
             running = await self._get(box, "/api/v1/models/running")
             running.raise_for_status()
             instances = (running.json().get("instances") or {}).get("running") or []
