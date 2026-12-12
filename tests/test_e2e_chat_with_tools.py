@@ -18,7 +18,7 @@ from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"
 SESSION = "chat-with-tools-1"
-AUTH = {"x-hai-token": TOKEN, "x-pronis-session": SESSION}
+AUTH = {"x-pronis-token": TOKEN, "x-pronis-session": SESSION}
 TURNS = 14  # not a multiple of TOOL_EVERY: the session ends on an ordinary turn,
 TOOL_EVERY = 3  # so the newest-two-turns guard is not still shielding a tool call
 BIG_TOOL_OUTPUT = "line of tool output, over and over\n" * 200  # well over FLOOR_BYTES
@@ -35,7 +35,7 @@ async def test_a_realistic_tool_using_session_engages_every_layer(narrow_app):
     assert len(BIG_TOOL_OUTPUT.encode("utf-8")) > FLOOR_BYTES
     transport = httpx.ASGITransport(app=narrow_app)
     messages = [
-        {"role": "system", "content": "you are hai"},
+        {"role": "system", "content": "you are an assistant"},
         {"role": "system", "name": "task", "content": "today: help with the incident"},
     ]
 
@@ -93,6 +93,6 @@ async def test_a_realistic_tool_using_session_engages_every_layer(narrow_app):
 async def _fetch_juice(app, digest: str) -> bytes:
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://ctx") as talk:
-        response = await talk.get(f"/v1/context/juice/{digest}", headers={"x-hai-token": TOKEN})
+        response = await talk.get(f"/v1/context/juice/{digest}", headers={"x-pronis-token": TOKEN})
     assert response.status_code == 200
     return response.content

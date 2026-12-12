@@ -1,4 +1,4 @@
-"""Transcription on this machine's GPU: the hai-whisper worker, socket-activated on 18714.
+"""Transcription on this machine's GPU: the pronis-whisper worker, socket-activated on 18714.
 
 The worker keeps one Whisper model on the card. A small model fits beside the chat model; one
 that does not makes the door take a lease on the card gate (`Gate.lease`): requests in flight

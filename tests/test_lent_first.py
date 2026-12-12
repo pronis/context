@@ -10,14 +10,14 @@ AHEAD = "2999-01-01T00:00:00Z"
 
 def own(ident: str, waiting: int = 0, until: str = "", available: bool = True) -> dict:
     load = {"loaded": True, "waiting": waiting, **({"busy_until": until} if until else {})}
-    return {"id": f"shared/hai/{ident}", "owned_by": "hai", "hai_load": load,
-            "hai_shared": {"remote": "hai", "own": True, "available": available}}
+    return {"id": f"shared/hai/{ident}", "owned_by": "hai", "pronis_load": load,
+            "pronis_shared": {"remote": "hai", "own": True, "available": available}}
 
 
 def friend(name: str, model: str, waiting: int = 0, until: str = "") -> dict:
     load = {"loaded": True, "waiting": waiting, **({"busy_until": until} if until else {})}
-    return {"id": f"shared/{name}/{model}", "owned_by": name, "hai_load": load,
-            "hai_shared": {"remote": name, "available": True}}
+    return {"id": f"shared/{name}/{model}", "owned_by": name, "pronis_load": load,
+            "pronis_shared": {"remote": name, "available": True}}
 
 
 def picked(*listed: dict) -> str | None:

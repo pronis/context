@@ -5,7 +5,7 @@ a cloud model under the same meter, fence and ledger as an escalation.
 retrieval, and an agent's body is its own. What this lane must keep is everything after that
 assembly, and each property below is one of those: only a named model leaves, secrets are
 taken out of what goes on the wire, the caps refuse rather than notice, and the ledger and
-the egress descriptor are written whether the call left or not (hai-os D.43).
+the egress descriptor are written whether the call left or not (the composition D.43).
 
 Fake key, fake upstream, this process (`conftest.FakeUpstream`) — no network, no credential.
 """

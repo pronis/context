@@ -1,7 +1,7 @@
 """The owner's chat is told which model answers it and where (objective 3, 2026-11-12).
 
 Asked "What are you running on?", the assistant said OpenRouter and "not running locally":
-the engine's prompt cannot know, since hai-context picks the lane after the engine asks. So
+the engine's prompt cannot know, since context picks the lane after the engine asks. So
 the lane stamps one line at the end of the first system message, on the engine's chat only.
 Fake upstream, this process (`conftest.FakeUpstream`): no network, no credential.
 """

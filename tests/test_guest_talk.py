@@ -1,6 +1,6 @@
-"""The door's `/talk`: the owner's phone relayed to hai-surface's socket, and nobody else.
+"""The door's `/talk`: the owner's phone relayed to surface's socket, and nobody else.
 
-A fake hai-surface is a real `websockets` server on a free port, in a thread of this process.
+A fake surface is a real `websockets` server on a free port, in a thread of this process.
 The owner's login is the test harness's forged one, never a real login.
 """
 
@@ -124,7 +124,7 @@ def test_refused_before_accept(door, surface, login, origin):
     with pytest.raises(WebSocketDisconnect) as refused, open_talk(door, login, origin):
         pass
     assert refused.value.code == 1008
-    assert surface.got == []  # the door never reached hai-surface
+    assert surface.got == []  # the door never reached surface
 
 
 def test_owner_from_the_app_is_relayed_and_the_token_stays_in_the_door(door, surface):

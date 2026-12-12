@@ -1,4 +1,4 @@
-"""Transcription on this card: the hai-whisper worker, the room check, the card lease and the
+"""Transcription on this card: the pronis-whisper worker, the room check, the card lease and the
 fallback to a lent box (`gpu_speech.py`, `Gate.lease`, `BoxLane.transcribe`)."""
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ CLIP = {"file": ("clip.wav", WAV, "audio/wav")}
 
 
 class Whisper(httpx.AsyncBaseTransport):
-    """The hai-whisper worker: the OpenAI form in, `{"text": ...}` out."""
+    """The pronis-whisper worker: the OpenAI form in, `{"text": ...}` out."""
 
     def __init__(self) -> None:
         self.mode = "ok"  # or "refused", "500", "timeout", "400"
@@ -334,7 +334,7 @@ async def test_without_a_box_the_gpu_error_is_the_answer(make, whisper, card):
         response = await hear(c, headers=OWNER)
     assert response.status_code == 502
     assert response.json()["error"]["code"] == "gpu_unreachable"
-    assert "hai-whisper" in response.json()["error"]["message"]
+    assert "pronis-whisper" in response.json()["error"]["message"]
 
 
 async def test_a_worker_that_fails_inside_says_why(make, whisper, card):
@@ -425,7 +425,7 @@ def test_speech_is_lent_by_default_and_the_owner_can_switch_it_off(sharing_file)
 
 
 def test_the_whisper_worker_is_not_another_program_on_the_card(tmp_path):
-    for pid, comm in (("10", "game"), ("11", "hai-whisper"), ("12", "llama-server")):
+    for pid, comm in (("10", "game"), ("11", "pronis-whisper"), ("12", "llama-server")):
         (tmp_path / pid / "fd").mkdir(parents=True)
         (tmp_path / pid / "comm").write_text(comm + "\n")
         (tmp_path / pid / "fd" / "0").symlink_to("/dev/nvidia0")

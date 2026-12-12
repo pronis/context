@@ -130,7 +130,7 @@ class Box:
     url: str
     host: str = ""  # a Host header the box routes on, when its gateway needs one
     # The rest after each request (`Pace.take`): at least `pause_s` seconds, and `rest_ratio`
-    # times as long as the box worked. hai-surface writes both into a box it finds.
+    # times as long as the box worked. surface writes both into a box it finds.
     pause_s: float = 0.0
     rest_ratio: float = 0.0
     # A person (the owner, a guest) waits only `person_rest_ratio` of that rest, at most
@@ -435,7 +435,7 @@ async def as_wav(data: bytes) -> bytes:
     if _heard_as_is(data):
         return data
     # A file, not stdin: an mp4 or m4a recording keeps its index at the end, past a pipe's reach.
-    with tempfile.NamedTemporaryFile(prefix="hai-clip-") as clip:
+    with tempfile.NamedTemporaryFile(prefix="pronis-clip-") as clip:
         clip.write(data)
         clip.flush()
         try:
@@ -1463,7 +1463,7 @@ class BoxLane:
         except httpx.TimeoutException:
             return _error(504, "the GPU transcriber did not answer in time", "gpu_timeout")
         except httpx.HTTPError:
-            return _error(502, "the GPU transcriber is not running (hai-whisper)",
+            return _error(502, "the GPU transcriber is not running (pronis-whisper)",
                           "gpu_unreachable")  # fmt: skip
         if response.status_code >= 500:
             return _error(502, f"the GPU transcriber failed: {response.text[:200]}", "gpu_error")

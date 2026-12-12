@@ -24,7 +24,7 @@ def _git(repo, *args):
 
 @pytest.fixture
 def shared(tmp_path):
-    repo = tmp_path / "hai-memoryfield"
+    repo = tmp_path / "memoryfield"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")
     _git(repo, "config", "user.name", "tester")
@@ -81,7 +81,7 @@ def test_a_generated_page_stays_local_and_touches_no_repository(field, shared, t
 
 def test_both_directories_are_read_searched_and_deleted_as_one_field(field, shared):
     learned = field.write("Syncthing meets over the LAN.", provenance="tool_observed")
-    generated = field.write("repo: hai-os", provenance="tool_observed",
+    generated = field.write("repo: pronis", provenance="tool_observed",
                             metadata={"generated_by": "code_seed"})
 
     assert set(field.page_ids()) == {learned.page_id, generated.page_id}
@@ -117,7 +117,7 @@ def test_a_page_pulled_while_the_field_is_open_is_found_by_the_next_search(field
 
 
 def test_a_shared_root_not_yet_cloned_keeps_pages_local_and_leaves_it_alone(tmp_path):
-    not_cloned = tmp_path / "hai-memoryfield"
+    not_cloned = tmp_path / "memoryfield"
     mf = memoryfield.MemoryField(tmp_path / "local", embed, shared_root=not_cloned)
     try:
         page = mf.write("A learned fact before the clone.", provenance="tool_observed")
@@ -228,7 +228,7 @@ def test_concurrent_writers_on_one_checkout_all_reach_a_commit(tmp_path):
 def test_field_from_env_defaults_the_shared_root_to_the_checkout(monkeypatch, tmp_path):
     monkeypatch.setenv("PRONIS_MEMORYFIELD_ROOT", str(tmp_path / "local"))
     monkeypatch.delenv("PRONIS_MEMORYFIELD_SHARED_ROOT")
-    monkeypatch.delenv("HAI_MEMORYFIELD_SHARED_ROOT", raising=False)
+    monkeypatch.delenv("PRONIS_MEMORYFIELD_SHARED_ROOT", raising=False)
     monkeypatch.setattr(memoryfield, "DEFAULT_SHARED_ROOT", tmp_path / "default-checkout")
     mf = memoryfield.field_from_env(heal=False)
     try:
@@ -242,12 +242,12 @@ def test_a_categorised_page_is_filed_in_its_folder_found_and_filtered(field, sha
                           provenance="tool_observed",
                           metadata={"title": "omp gate", "category": "Seams/omp"})
     generated = field.write("skill: grilling", provenance="tool_observed",
-                            metadata={"title": "skill: grilling", "category": "skills/hai-think",
+                            metadata={"title": "skill: grilling", "category": "skills/think",
                                       "generated_by": "skill_seed"})
     loose = field.write("An omp page with no category.", provenance="tool_observed")
 
     assert learned.path == shared / "pages" / "seams" / "omp" / f"{learned.page_id}.md"
-    assert generated.path.parent == tmp_path / "local" / "pages" / "skills" / "hai-think"
+    assert generated.path.parent == tmp_path / "local" / "pages" / "skills" / "think"
     assert f"pages/seams/omp/{learned.page_id}.md" in _git(shared, "log", "--name-only")
     assert set(field.page_ids()) == {learned.page_id, generated.page_id, loose.page_id}
     assert field.read(learned.page_id).frontmatter["category"] == "seams/omp"
@@ -367,14 +367,13 @@ def test_a_distro_default_hostname_does_not_block_every_page_about_it(field, sha
     assert page.path.parent == shared / "pages"
 
 
-@pytest.mark.parametrize("filed", ["skills/hai-think", "skills/think"])
-@pytest.mark.parametrize("asked", ["skills/hai-think", "skills/think", "skills"])
-def test_a_kit_page_is_found_under_the_old_and_the_plain_package_name(field, filed, asked):
+@pytest.mark.parametrize("asked", ["skills/think", "skills"])
+def test_a_kit_page_is_found_under_its_package_and_the_category_above(field, asked):
     page = field.write("Think it through.", provenance="tool_observed",
-                       metadata={"title": "skill: grilling", "category": filed,
+                       metadata={"title": "skill: grilling", "category": "skills/think",
                                  "generated_by": "skill_seed"})
     other = field.write("Think elsewhere.", provenance="tool_observed",
-                        metadata={"title": "skill: other", "category": "skills/hai-thinker",
+                        metadata={"title": "skill: other", "category": "skills/thinker",
                                   "generated_by": "skill_seed"})
 
     found = {p.page_id for p, _ in field.search("think", top_k=5, category=asked)}
@@ -383,10 +382,8 @@ def test_a_kit_page_is_found_under_the_old_and_the_plain_package_name(field, fil
     assert (other.page_id in found) == (asked == "skills")
 
 
-def test_category_within_matches_a_kit_package_in_either_spelling():
+def test_category_within_matches_a_package_and_what_is_below_it():
     within = memoryfield.category_within
-    assert within("skills/hai-dev", "skills/dev") and within("skills/dev", "skills/hai-dev")
-    assert within("skills/hai-dev", "skills/hai-dev") and within("skills/dev", "skills/dev")
-    assert within("skills/dev/x", "skills/hai-dev") and within("skills/hai-dev", "skills")
-    assert not within("skills/devs", "skills/dev") and not within("skills/hai-devs", "skills/dev")
-    assert not within("code/dev", "skills/dev") and not within("skills/hai-foo", "skills/foo")
+    assert within("skills/dev", "skills/dev") and within("skills/dev/x", "skills/dev")
+    assert within("skills/dev", "skills")
+    assert not within("skills/devs", "skills/dev") and not within("code/dev", "skills/dev")

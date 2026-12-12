@@ -22,7 +22,7 @@ TOOLS = [
         "type": "object", "properties": {"text": {"type": "string"},
                                          "urgent": {"type": "boolean"}}}}},
 ]
-# Live, 2026-11-03, hai-context exchange 2483: the owner's "what is the sync situation?"
+# Live, 2026-11-03, context exchange 2483: the owner's "what is the sync situation?"
 LEAKED = ("<function=system_status>\n<parameter=part>\nsync\n</parameter>\n</function>\n"
           "</tool_call>\n")
 

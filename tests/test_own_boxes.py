@@ -2,7 +2,7 @@
 Tiiny plugged into it, through that box's real guest door.
 
 Tailscale is the suite's stand-in status (conftest `tailnet_status`): one owner with this laptop,
-`hai` (HAI OS, a Tiiny on its USB link), a phone with no door, an offline box and a tagged
+`hai` (the composition, a Tiiny on its USB link), a phone with no door, an offline box and a tagged
 server; a friend's node beside them.
 """
 
@@ -525,7 +525,7 @@ async def test_a_background_any_local_waits_at_the_other_boxs_gate(
 async def test_the_window_of_any_local_is_the_other_boxs_tiiny_model_when_it_answers(
     mine, net, tiiny, tmp_path
 ):
-    # omp-hai sizes its context by this (machine/policy/omp_window_hook.js); 32k here was the bug.
+    # the coding agent sizes its context by this (the root window hook); 32k was the bug.
     tiiny_not_here(net)
     (tmp_path / "box-last.json").write_text(
         json.dumps({"tiiny": {"model": "Ornith-1.0-35B", "window": 131072}}))

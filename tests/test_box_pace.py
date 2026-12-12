@@ -1,7 +1,7 @@
 """A box answers one request at a time and rests after each (`gate.Pace`, `BoxLane.slot`).
 
 The Tiiny dropped off USB twice on 2026-11-12, each time after about 15 minutes of two to four
-owner requests in flight with no gap between them (hai-context's own exchange log).
+owner requests in flight with no gap between them (context's own exchange log).
 """
 
 from __future__ import annotations
@@ -237,7 +237,7 @@ async def test_a_guest_given_its_turn_goes_before_the_owner_request_that_gave_it
 
 
 async def test_a_rest_a_previous_run_started_still_holds():
-    """2026-11-26: git_sync restarted hai-context minutes after a 70-minute bench call, when the
+    """2026-11-26: git_sync restarted context minutes after a 70-minute bench call, when the
     rest that keeps the box cool is longest, and the restart forgot it."""
     pace = Pace(rest_until=time.time() + 0.3)
     began = time.monotonic()

@@ -2,9 +2,9 @@
 REAL OpenJarvis system actually land a usable `MemoryRegistry` key?
 
 This is the seam the task asking for this file called out by name, with
-reason: a sibling seam (`hai_senses.plugin`) was found accumulating 336k
+reason: a sibling seam (`senses.plugin`) was found accumulating 336k
 events because `[plugins]` was absent from the live config entirely, and
-hai-os only wrote that section on 2026-09-07. Every other memory/ test
+the composition only wrote that section on 2026-09-07. Every other memory/ test
 (test_memoryfield.py, test_memory_anneal_backend.py, ...) drives a *fake*
 `openjarvis` package injected into `sys.modules`
 (tests/support/fake_openjarvis.py) — good for the seed/field logic, useless
@@ -23,7 +23,7 @@ starlette/httpx/uvicorn; `uv sync --locked` never pulls it in), so this
 file's own venv can never `import openjarvis` directly.
 
 The real source IS on this machine, though, in the sibling engine
-checkout (`~/Documents/GitHub/hai-os/engine/src`) — the fork hai-os actually
+checkout (`~/Documents/GitHub/pronis/engine/src`) — the fork the composition actually
 runs, and the only one of the two OpenJarvis checkouts on disk that even has
 `openjarvis/system/plugins.py` (plain upstream open-jarvis/OpenJarvis, at
 `~/Documents/GitHub/OpenJarvis`, has no plugin loader at all — verified by
@@ -41,7 +41,7 @@ be exercised end to end here as-is: its module-level code registers
 "anneal" *first*, unconditionally, by launching `PRONIS_ANNEAL_MCP_COMMAND`
 and only afterwards registers
 "memoryfield" — a failure in the anneal leg aborts the whole module import,
-taking memoryfield down with it. hai-os's RULES.md is explicit: "anneal-memory
+taking memoryfield down with it. the composition's RULES.md is explicit: "anneal-memory
 → never touch it." So `PRONIS_ANNEAL_MCP_COMMAND` here points at
 tests/support/fake_mcp.py's stand-in server — the same from-scratch
 JSON-RPC-over-stdio process test_memory_anneal_backend.py already uses and
@@ -72,12 +72,12 @@ import pytest
 
 from tests.support.fake_mcp import SERVER_SCRIPT
 
-#: The composition's own fork first — hai-os carries engine as a
+#: The composition's own fork first — the composition carries engine as a
 #: directory inside itself, and this list named only the standalone sibling
-#: checkout, so on the box that actually runs HAI OS the whole file skipped and
+#: checkout, so on the box that actually runs the composition the whole file skipped and
 #: the one test proving this seam proved nothing (found 2026-09-08).
 _EVOLVEJARVIS_CANDIDATES = (
-    Path.home() / "Documents" / "GitHub" / "hai-os" / "engine" / "src",
+    Path.home() / "Documents" / "GitHub" / "pronis" / "engine" / "src",
     Path.home() / "Documents" / "GitHub" / "engine" / "src",
 )
 EVOLVEJARVIS_SRC = next(
@@ -89,7 +89,7 @@ PRONIS_CONTEXT_SRC = Path(__file__).resolve().parent.parent / "src"
 pytestmark = pytest.mark.skipif(
     not (EVOLVEJARVIS_SRC / "openjarvis" / "system" / "plugins.py").is_file(),
     reason=(
-        "openjarvis is not a dependency of hai-context and is not importable in this "
+        "openjarvis is not a dependency of context and is not importable in this "
         "repo's own venv (`.venv/bin/python -c \"import openjarvis\"` raises "
         "ModuleNotFoundError: No module named 'openjarvis'); this test reaches the real "
         f"package via the sibling engine checkout at {EVOLVEJARVIS_SRC}, which is "

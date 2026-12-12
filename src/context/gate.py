@@ -41,8 +41,6 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
-from context.wire import header
-
 PRIORITY_STRICT = "strict"
 PRIORITY_TURNS = "turns"
 OWNER = "owner"
@@ -67,8 +65,8 @@ def is_background(headers, who: str | None = None) -> bool:
     the coding lane and scheduled jobs send `x-pronis-kind: code`, and a run on code older than
     its priority mark sends that alone), or `who` is a principal that only ever runs jobs."""
     return who in BACKGROUND_PRINCIPALS or \
-        header(headers, PRIORITY_HEADER).strip().lower() == BACKGROUND or \
-        header(headers, KIND_HEADER).strip().lower() == CODE_KIND
+        headers.get(PRIORITY_HEADER, "").strip().lower() == BACKGROUND or \
+        headers.get(KIND_HEADER, "").strip().lower() == CODE_KIND
 
 
 def _guests():

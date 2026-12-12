@@ -6,7 +6,7 @@ exactly the side effect a plugin import is for
 (`openjarvis.system.plugins.load_plugins` imports each configured module once
 and treats a failure as a startup warning, never fatal). `anneal_backend` on
 its own does nothing until something calls `register()`, which is what keeps
-it safe to import from hai-context's own tests.
+it safe to import from context's own tests.
 
 The launch command and the `openjarvis:<operator>` tag are both
 environment-driven so a deployment never has to fork this file to point at

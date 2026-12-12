@@ -1,4 +1,4 @@
-"""A friend's `hai_load` is carried onto the `shared/...` rows, validated, or left out."""
+"""A friend's `pronis_load` is carried onto the `shared/...` rows, validated, or left out."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ async def listed(config, remotes_file, row: dict) -> dict:
 
 async def test_a_valid_load_rides_beside_pronis_shared(config, remotes_file):
     load = {"loaded": True, "waiting": 2, "busy_until": SOON}
-    entry = await listed(config, remotes_file, {"hai_load": load})
+    entry = await listed(config, remotes_file, {"pronis_load": load})
     assert entry["pronis_load"] == load
     assert entry["pronis_shared"] == {"remote": "friend", "available": True}
 
@@ -57,7 +57,7 @@ async def test_a_malformed_load_is_dropped_whole(config, remotes_file, bad):
 @pytest.mark.parametrize("until", [PAST, "tomorrow", 5, "2999-01-01T00:00:00"])
 async def test_a_bad_or_past_end_is_dropped_alone(config, remotes_file, until):
     entry = await listed(config, remotes_file,
-                         {"hai_load": {"loaded": False, "waiting": 0, "busy_until": until}})
+                         {"pronis_load": {"loaded": False, "waiting": 0, "busy_until": until}})
     assert entry["pronis_load"] == {"loaded": False, "waiting": 0}
 
 

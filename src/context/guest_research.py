@@ -1,6 +1,6 @@
-"""The owner's hai-research, lent to guests at `POST /mcp` as one more tool, `research`.
+"""The owner's research, lent to guests at `POST /mcp` as one more tool, `research`.
 
-A run is hai-research's own CLI in a subprocess (the pattern hai-surface's research tab uses),
+A run is research's own CLI in a subprocess (the pattern surface's research tab uses),
 never an import: `ask --no-save --no-critic --where web --depth <d>`. So a lent run reads the
 web only (never the owner's code, docs or vault), writes nothing on this box, and never calls
 the critic, which is a cloud model: a guest's question does not leave the box or spend the
@@ -30,7 +30,7 @@ from context import pronis
 logger = logging.getLogger(__name__)
 
 DEPTHS = ("normal", "extended")
-#: hai-research's own cap on a question (`cli.MAX_QUESTION_CHARS`), restated: sidecars
+#: research's own cap on a question (`cli.MAX_QUESTION_CHARS`), restated: sidecars
 #: integrate over the wire, not over cross-repo imports.
 MAX_QUESTION_CHARS = 500
 #: A normal run is about one model call per page read (`Config.research_sources`, 6 by default);
@@ -42,7 +42,7 @@ TIMEOUT_S = {"normal": 600.0, "extended": 1500.0}
 KEY_HEADER = "x-pronis-lent-research"
 #: From `context/`, the checkout layout the composition runs from.
 DEFAULT_COMMAND = "../research/.venv/bin/pronis-research"
-#: The door's search fallback, `hai-research search`: one ddgs query takes about two seconds.
+#: The door's search fallback, `research search`: one ddgs query takes about two seconds.
 SEARCH_TIMEOUT_S = 20.0
 SEARCH_RESULTS = 10
 #: Findings handed back, so the answer stays small enough for the guest's model to use.
@@ -68,7 +68,7 @@ TOOL = {
     },
 }
 
-#: hai-research prints each step on stderr behind this prefix when `PROGRESS_ENV` is set
+#: research prints each step on stderr behind this prefix when `PROGRESS_ENV` is set
 #: (`synth.progress`); the run's caller sees them as MCP progress notifications.
 PROGRESS_ENV = "PRONIS_RESEARCH_PROGRESS"
 PROGRESS_PREFIX = "progress: "
@@ -82,7 +82,7 @@ REPORT = ("Tell the person the research failed and why; do not run the research 
 
 
 def command(repo_root: Path | None = None) -> list[str]:
-    """The CLI's argv: `PRONIS_RESEARCH_CLI` (the name hai-surface reads), else the checkout's."""
+    """The CLI's argv: `PRONIS_RESEARCH_CLI` (the name surface reads), else the checkout's."""
     argv = shlex.split(pronis.env("PRONIS_RESEARCH_CLI") or DEFAULT_COMMAND)
     root = repo_root or Path(__file__).resolve().parents[2]
     if argv and not Path(argv[0]).is_absolute():
@@ -115,7 +115,7 @@ def child_env(
     door_url: str, login_header: str, login: str, searxng: str = "", key: str = ""
 ) -> dict[str, str]:
     """The run's model calls come back through the door; its searches go to the door's own
-    SearXNG first, then hai-research's ddgs fallback."""
+    SearXNG first, then research's ddgs fallback."""
     headers = {login_header: login, **({KEY_HEADER: key} if key else {})}
     env = {
         **os.environ,
@@ -200,7 +200,7 @@ class Researcher:
             )
 
     async def search(self, query: str) -> dict[str, Any]:
-        """hai-research's search chain for a query the door's SearXNG failed or found nothing
+        """research's search chain for a query the door's SearXNG failed or found nothing
         for: `{"results": [{title, url, content}]}`, empty on any failure. Not under the run
         lock: a search is seconds and spends no model."""
         cmd = [*(self._base or command()), "search", "--max-results", str(SEARCH_RESULTS),
