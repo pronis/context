@@ -928,11 +928,12 @@ def create_guest_app(
             return _error(429, "daily token cap reached", "daily_cap")
         if request.url.path == "/v1/audio/speech":
             return await boxes.speak(request, name=config.speech_box, model=config.speech_model,
-                                     voice=config.speech_voice)  # fmt: skip
+                                     voice=config.speech_voice, person=True)  # fmt: skip
         # shortcut: a guest whose transcribe_box is a box and who is lent another box hears
         # through `speech_box` only; one setting names one box.
         return await boxes.transcribe(request, name=config.speech_box if lent_box else None,
-                                      model=config.transcribe_model, gpu=gpu)  # fmt: skip
+                                      model=config.transcribe_model, person=True,
+                                      gpu=gpu)  # fmt: skip
 
     async def images(request: Request, settings: Sharing, login: str, *,
                      is_owner: bool = False) -> Response:
@@ -945,7 +946,7 @@ def create_guest_app(
             return _error(429, "daily token cap reached", "daily_cap")
         return await boxes.image(request, name=config.image_box, model=config.image_model,
                                  guest=None if is_owner else login,
-                                 wait_s=settings.queue_wait_s)  # fmt: skip
+                                 wait_s=settings.queue_wait_s, person=True)  # fmt: skip
 
     def update_file(request: Request, login: str, is_owner: bool = False) -> Response:
         """The guest app's updater: `latest.json` and the signed installer it names, read from

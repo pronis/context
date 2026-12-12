@@ -293,10 +293,11 @@ def test_only_a_person_principal_or_the_owner_mark_counts_as_a_person():
     background, so a caller whose mark is lost (the lane's omp, 2026-12-12) never passes as him."""
     from context.gate import is_background
 
-    for who in ("surface", "cockpit", "phone", "gateway", "jarvis", "tailnet:someone@github"):
+    people = ("surface", "cockpit", "phone", "gateway", "jarvis", "research")
+    for who in (*people, "tailnet:someone@github"):
         assert not is_background({}, who), who
         assert is_background({"x-pronis-priority": "background"}, who), who
-    for who in ("omp", "claude-code", "research", "evals", "scheduler", "a-new-caller", None):
+    for who in ("omp", "claude-code", "evals", "scheduler", "a-new-caller", None):
         assert is_background({}, who), who
     assert not is_background({"x-pronis-priority": "owner"}, "omp")  # his own omp terminal
     assert not is_background({"x-hai-priority": "Owner "}, "claude-code")

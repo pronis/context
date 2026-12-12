@@ -383,7 +383,7 @@ class OwnerDoor:
         if self._boxes is None:
             return _error(404, "no box is plugged in here", "box_unknown")
         return await self._boxes.transcribe(request, name=self._config.speech_box,
-                                            model=self._config.transcribe_model,
+                                            model=self._config.transcribe_model, person=True,
                                             gpu=self._config.transcribe_box == "gpu")  # fmt: skip
 
 

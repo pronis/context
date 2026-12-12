@@ -59,12 +59,12 @@ WAIT_ABSOLUTE = "absolute"
 # A sequential owner job (a meeting worker transcribing locally between pieces) leaves gaps of
 # seconds to a minute between its requests; two minutes spans them.
 OWNER_HOLD_S = 120.0
-OWNER = "owner"
-# The principals a person drives: the cockpit, the phone, Jarvis's turns. The owner's door
+# The principals a person drives: the cockpit, the phone, Jarvis's turns, a research run (one
+# runs only when a person asks, from the cockpit or Jarvis). The owner's door
 # (`tailnet:<login>`) is his too. Any other principal counts as him only when it sends
 # `x-pronis-priority: owner`: the lane's omp lost its background mark once and, counted as
 # him by default, skipped every rest until the Tiiny owed four hours (2026-12-12).
-PERSON_PRINCIPALS = frozenset({"surface", "cockpit", "phone", "gateway", "jarvis"})
+PERSON_PRINCIPALS = frozenset({"surface", "cockpit", "phone", "gateway", "jarvis", "research"})
 DOOR_PREFIX = "tailnet:"
 
 
