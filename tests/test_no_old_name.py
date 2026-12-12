@@ -30,6 +30,10 @@ ALLOWED: list[tuple[str, str, str]] = [
      "`both` sends the old header too on a hop to a friend's door, which an older box reads"),
     ("src/context/guests.py", r"x-hai-|hai_|older",
      "the door still honours the old strict header of a friend's box older than the rename"),
+    ("src/context/egress.py", r"HAI_CONTEXT_LOCAL_ONLY",
+     "privacy mode only refuses, so the old spelling a box may still set keeps it on"),
+    ("tests/test_egress_descriptor.py", r"OLD_LOCAL_ONLY_ENV|old name",
+     "the test that privacy mode set under the old name still refuses"),
     ("src/context/auth.py", r"x-hai-token",
      "the list that masks a credential keeps both spellings: a list that protects is never"
      " narrowed"),

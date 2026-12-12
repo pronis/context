@@ -546,3 +546,13 @@ async def test_any_shared_answers_on_the_other_box_while_it_is_free(mine, their_
     sent = [json.loads(r.content) for r in tiiny.seen if r.url.path == CHAT]
     assert [s["model"] for s in sent] == ["Ornith-1.0-35B"]  # hai's `local`, on its Tiiny
     assert their_model.chats == [] and mine.state.ledger.egress_entries() == []
+
+
+async def test_best_sees_the_box_plugged_in_and_the_box_another_computer_holds(mine, theirs):
+    """`/v1/route` (pronis D.200) reads the same rows as the model list: a renamed row key once
+    left every box out of it and the card answered for everything."""
+    for app, box in ((theirs, "box/tiiny"), (mine, "shared/hai/box/tiiny")):
+        async with talk(app) as client:
+            answer = await within(client.post("/v1/route", headers=OWNER,
+                                              json={"kind": "human", "weight": "heavy"}))
+        assert answer.json()["model"] == f"{box}/Ornith-1.0-35B", answer.text

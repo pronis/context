@@ -20,7 +20,7 @@ from starlette.requests import ClientDisconnect
 from context import remotes
 from context.app import create_app
 from context.cloud import CloudConfig
-from context.egress import Privacy
+from context.egress import LOCAL_ONLY_ENV, Privacy
 from context.guests import STRICT_HEADER, create_guest_app
 from context.remotes import read_remotes, shared_target
 from context.wire import both
@@ -432,6 +432,26 @@ async def test_privacy_mode_refuses_a_remote_that_is_not_exempt(
     assert barred.json()["error"]["code"] == "privacy_mode"
     assert through.status_code == 200
     assert len([s for s in net.seen if s[0] == "POST"]) == 1
+
+
+async def test_privacy_mode_for_the_cloud_only_lets_a_friends_box_through(
+    config, remotes_file, net, friend_door
+):
+    """`PRONIS_CONTEXT_LOCAL_ONLY=cloud`, what a new box ships with (pronis D.199): a friend's
+    box is a person the owner chose, so it answers; strict (`=1`) is the test above."""
+    remotes_file.write_text(json.dumps(REMOTES))
+    net.peers[PEER] = Door(friend_door)
+    private = replace(config, upstream="http://127.0.0.1:8080", cloud=CloudConfig(),
+                      privacy=Privacy.from_env({LOCAL_ONLY_ENV: "cloud"}))
+    assert private.privacy.local_only and not private.privacy.strict
+    app = create_app(private, httpx.AsyncClient(transport=net))
+
+    async with talk(app) as client:
+        listed = await within(client.get("/v1/models?shared=only", headers=OWNER))
+    lent = {m["id"]: m["pronis_shared"] for m in listed.json()["data"]}
+
+    assert lent["shared/friend/model-a"].get("available") is not False, lent
+    assert (await post(app, asked())).status_code == 200
 
 
 # --- the strict header on the door ------------------------------------------------------------
