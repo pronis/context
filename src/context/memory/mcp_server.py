@@ -234,6 +234,12 @@ def write_page(field: MemoryField, args: dict[str, Any]) -> tuple[Any, str]:
     return page, ""
 
 
+def _text_of(field: MemoryField, page_id: str) -> str | None:
+    """A replaced page as the review's diff reads it, so a correction shows as a change."""
+    page = field.read(page_id) if page_id and PAGE_ID.fullmatch(page_id) else None
+    return None if page is None else f"# {page.frontmatter.get('title', '')}\n\n{page.body.strip()}\n"
+
+
 def _write(field: MemoryField, args: dict[str, Any]) -> str:
     """An agent's write: every one shows in the owner's evening review (D.83)."""
     # The review judges a page against the reason it was written; a schema's `required`
@@ -249,11 +255,12 @@ def _write(field: MemoryField, args: dict[str, Any]) -> str:
         replaces = str(args.get("replaces", ""))
         if replaces and (not PAGE_ID.fullmatch(replaces) or field.read(replaces) is None):
             raise ValueError(f"no page {replaces!r} to replace")
-        rec = proposals.record(args, "pending")
+        rec = proposals.record(args, "pending", before=_text_of(field, replaces))
         return (f"not written yet: a code/ page waits for the owner's approval "
                 f"(proposal {rec['id']})")
+    before = _text_of(field, str(args.get("replaces", "")))
     page, replaced = write_page(field, args)
-    rec = proposals.record(args, "applied", page.page_id)
+    rec = proposals.record(args, "applied", page.page_id, before=before)
     text = f"{'wrote' if page.published else 'written, not published:'} {page.page_id}\n{page.path}"
     if replaced:
         text += f"\nreplaced {replaced}"

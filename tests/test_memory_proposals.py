@@ -39,6 +39,19 @@ def test_an_ordinary_page_is_written_and_recorded_as_applied(field, proposals_el
     assert record["id"] in out["content"][0]["text"]
 
 
+def test_a_replacing_write_shows_only_what_changed(field, proposals_elsewhere):
+    body = "line one\nline two\nline three"
+    first = mcp_server.call_tool(field, "memory_write", {"why": "w", "content": body, "title": "t"})
+    old_id = first["content"][0]["text"].split()[1]
+
+    mcp_server.call_tool(field, "memory_write", {
+        "why": "w", "content": body.replace("two", "2"), "title": "t", "replaces": old_id})
+
+    [diff] = [r["diff"] for r in _records(proposals_elsewhere) if r["change"]["page"].get("replaces")]
+    assert "-line two" in diff and "+line 2" in diff
+    assert "+line one" not in diff and "/dev/null" not in diff
+
+
 def test_a_write_carries_its_reason_into_the_review(field, proposals_elsewhere):
     refused = mcp_server.call_tool(field, "memory_write", {"content": "a fact", "title": "t"})
     assert refused["isError"] is True and "needs `why`" in refused["content"][0]["text"]

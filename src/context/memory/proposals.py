@@ -38,15 +38,17 @@ def proposals_dir() -> Path:
     return Path(pronis.env("PRONIS_PROPOSALS_DIR") or shared_folder(shared.parent) / "proposals")
 
 
-def record(args: dict, state: str, page_id: str | None = None) -> dict:
-    """Write one `page` proposal: `pending` (not written) or `applied` (written as `page_id`)."""
+def record(args: dict, state: str, page_id: str | None = None, before: str | None = None) -> dict:
+    """Write one `page` proposal: `pending` (not written) or `applied` (written as `page_id`).
+    `before` is the text of the page it replaces, so the diff shows only what changed."""
     change = {"type": "page", "page": args}
     digest = hashlib.sha256(json.dumps(change, sort_keys=True).encode()).hexdigest()[:8]
     title = str(args.get("title", ""))
     text = f"# {title}\n\n{args.get('content', '')}\n"
+    name = args.get("category") or "page"
     diff = "".join(difflib.unified_diff(
-        [], text.splitlines(keepends=True), fromfile="/dev/null",
-        tofile=f"b/{args.get('category') or 'page'}"))
+        (before or "").splitlines(keepends=True), text.splitlines(keepends=True),
+        fromfile="/dev/null" if before is None else f"a/{name}", tofile=f"b/{name}"))
     if len(diff) > MAX_DIFF:
         diff = diff[:MAX_DIFF] + f"\n... cut at {MAX_DIFF} characters\n"
     rec = {
