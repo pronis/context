@@ -61,8 +61,10 @@ OWNER_HOLD_S = 120.0
 # runs only when a person asks, from the cockpit or Jarvis). The owner's door
 # (`tailnet:<login>`) is his too. Any other principal counts as him only when it sends
 # `x-pronis-priority: owner`: the lane's omp lost its background mark once and, counted as
-# him by default, skipped every rest until the Tiiny owed four hours (2026-12-12).
-PERSON_PRINCIPALS = frozenset({"surface", "cockpit", "phone", "gateway", "jarvis", "research"})
+# him by default, skipped every rest until the Tiiny owed four hours (2026-12-12). `redteam`
+# is a scan he starts from the Red Team addon: on `evals` it waited behind the lane as a bench.
+PERSON_PRINCIPALS = frozenset(
+    {"surface", "cockpit", "phone", "gateway", "jarvis", "research", "redteam"})
 DOOR_PREFIX = "tailnet:"
 
 

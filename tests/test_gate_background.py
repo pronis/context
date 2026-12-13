@@ -294,7 +294,8 @@ def test_only_a_person_principal_or_the_owner_mark_counts_as_a_person():
     background, so a caller whose mark is lost (the lane's omp, 2026-12-12) never passes as him."""
     from context.gate import is_background
 
-    people = ("surface", "cockpit", "phone", "gateway", "jarvis", "research")
+    # `redteam`: a scan he starts from the Red Team addon (its terminal or Talk), never a bench.
+    people = ("surface", "cockpit", "phone", "gateway", "jarvis", "research", "redteam")
     for who in (*people, "tailnet:someone@github"):
         assert not is_background({}, who), who
         assert is_background({"x-pronis-priority": "background"}, who), who
