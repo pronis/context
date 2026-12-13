@@ -25,7 +25,8 @@ from context.name import NAME
 DEFAULT_PAGES = ("skills/write", "skills/think", "skills/research")
 
 #: The app's own guides, readable by every guest whatever `pages` lends: what the assistant
-#: reads before answering about the app, OpenJarvis or HAI OS. Page id to file in hai-os `docs/`.
+#: reads before answering about the app, OpenJarvis or the composition. Page id to file in root
+#: `docs/`.
 GUIDES = {
     "guide-guest-app": "guest-guide.html",
     "guide-borrowed-ai": "borrowed-ai.html",

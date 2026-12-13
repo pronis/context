@@ -219,10 +219,10 @@ def test_frontmatter_block_scalar_description_is_read(tmp_path):
 
 
 def test_each_skill_page_is_filed_under_its_package(field, claude_dir, tmp_path):
-    """A personal skill linked into the kit (hai-memoryfield `plugins/<package>/`)
+    """A personal skill linked into the kit (memoryfield `plugins/<package>/`)
     files under that package; a plugin's skill under the plugin; a link whose
     target is not on this box yields no page at all."""
-    kit_skill = tmp_path / "hai-memoryfield" / "plugins" / "hai-dev" / "skills" / "writing-code"
+    kit_skill = tmp_path / "memoryfield" / "plugins" / "dev" / "skills" / "writing-code"
     kit_skill.mkdir(parents=True)
     (kit_skill / "SKILL.md").write_text(
         '---\nname: writing-code\ndescription: "Use for any code work"\n---\n\nPhases.\n'
@@ -234,12 +234,12 @@ def test_each_skill_page_is_filed_under_its_package(field, claude_dir, tmp_path)
 
     filed = {p.frontmatter["skill_name"]: p.frontmatter["category"] for p in result.written}
     assert filed == {
-        "writing-code": "skills/hai-dev",
+        "writing-code": "skills/dev",
         "systematic-debugging": "skills/personal",
         "verification-before-completion": "skills/superpowers",
     }
     page = next(p for p in result.written if p.frontmatter["skill_name"] == "writing-code")
-    assert page.path.parent == tmp_path / "memoryfield" / "pages" / "skills" / "hai-dev"
+    assert page.path.parent == tmp_path / "memoryfield" / "pages" / "skills" / "dev"
 
 
 def test_an_agent_library_skill_gets_a_page_under_skills_agents(field, claude_dir, agent_skills):
@@ -288,7 +288,7 @@ def test_a_page_filed_under_the_old_package_name_is_replaced_not_duplicated(
     (claude_dir / "skills" / "writing-code").symlink_to(kit_skill)
     old = field.write("old", metadata={
         "title": "skill: writing-code", "skill_name": "writing-code",
-        "category": "skills/hai-dev", "generated_by": skill_seed.GENERATED_BY})
+        "category": "skills/dev", "generated_by": skill_seed.GENERATED_BY})
 
     result = skill_seed.seed(field, claude_dir)
 

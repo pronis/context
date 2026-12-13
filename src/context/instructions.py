@@ -70,7 +70,7 @@ def stamp_system(messages: Any, line: str) -> Any:
 
 def owner_where_line(model: str, place: str) -> str:
     """The line that tells the owner's chat model what it is and where this answer runs:
-    the engine cannot know, since hai-context picks the lane after the engine asks."""
+    the engine cannot know, since context picks the lane after the engine asks."""
     return f"Where you run: your model is {model}, running on {place}."
 
 

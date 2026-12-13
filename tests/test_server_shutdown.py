@@ -1,7 +1,7 @@
 """A stop must not wait on a stream that never ends.
 
 The cockpit's backend holds `/v1/chat/reasoning` open forever, and uvicorn's default stop waits
-for every open request: each restart of hai-context sat 90 s until systemd killed it, and a
+for every open request: each restart of context sat 90 s until systemd killed it, and a
 cockpit reloading in that gap lost its box models (2026-11-08)."""
 
 from __future__ import annotations

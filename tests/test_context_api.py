@@ -14,7 +14,7 @@ from context.scroll import session_key
 from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"
-AUTH = {"x-hai-token": TOKEN, "x-pronis-session": "chat-1"}
+AUTH = {"x-pronis-token": TOKEN, "x-pronis-session": "chat-1"}
 
 
 def payload(*contents: str) -> dict:
@@ -158,7 +158,7 @@ async def test_a_dropped_tokenize_call_is_retried_not_latched_off(client, upstre
 
 
 async def test_a_session_without_a_header_is_keyed_by_its_opening(client, app):
-    await client.post(CHAT, json=payload("hello there"), headers={"x-hai-token": TOKEN})
+    await client.post(CHAT, json=payload("hello there"), headers={"x-pronis-token": TOKEN})
 
     (hit,) = app.state.scroll.search("hello")
     assert hit["session_key"] == session_key({}, payload("hello there")["messages"])
@@ -171,7 +171,7 @@ async def test_crossing_the_window_evicts_a_span_that_recall_expands_back(narrow
             question = payload(f"question number {i} with some length")
             await talk.post(CHAT, json=question, headers=AUTH)
 
-        view = await talk.get("/v1/context/sessions/chat-1", headers={"x-hai-token": TOKEN})
+        view = await talk.get("/v1/context/sessions/chat-1", headers={"x-pronis-token": TOKEN})
         body = view.json()
         assert body["evict_above"] == 16
         assert body["live_tokens"] <= 16
@@ -180,7 +180,7 @@ async def test_crossing_the_window_evicts_a_span_that_recall_expands_back(narrow
         assert "[evicted]" in headline["text"]
 
         recall = await talk.get(
-            f"/v1/context/spans/{headline['span']}", headers={"x-hai-token": TOKEN}
+            f"/v1/context/spans/{headline['span']}", headers={"x-pronis-token": TOKEN}
         )
 
     turns = recall.json()["turns"]
@@ -192,7 +192,7 @@ async def test_crossing_the_window_evicts_a_span_that_recall_expands_back(narrow
 async def test_search_finds_a_turn_and_needs_the_token(client, app):
     await client.post(CHAT, json=payload("the aardvark ate the ants"), headers=AUTH)
 
-    found = await client.get("/v1/context/search?q=aardvark", headers={"x-hai-token": TOKEN})
+    found = await client.get("/v1/context/search?q=aardvark", headers={"x-pronis-token": TOKEN})
     refused = await client.get("/v1/context/search?q=aardvark")
 
     assert [hit["content"] for hit in found.json()["hits"]] == ["the aardvark ate the ants"]
@@ -200,7 +200,7 @@ async def test_search_finds_a_turn_and_needs_the_token(client, app):
 
 
 async def test_recall_of_an_unknown_span_is_a_404(client):
-    response = await client.get("/v1/context/spans/99", headers={"x-hai-token": TOKEN})
+    response = await client.get("/v1/context/spans/99", headers={"x-pronis-token": TOKEN})
 
     assert response.status_code == 404
 

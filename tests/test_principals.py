@@ -87,7 +87,7 @@ def test_the_presented_token_names_its_principal():
     tokens = {"gateway": "g", "surface": "s"}
 
     assert principal({"authorization": "Bearer s"}, tokens) == "surface"
-    assert principal({"x-hai-token": "g"}, tokens) == "gateway"
+    assert principal({"x-pronis-token": "g"}, tokens) == "gateway"
 
 
 def test_an_unknown_token_names_nobody():

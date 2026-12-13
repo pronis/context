@@ -2,7 +2,7 @@
 
 The engine reaches memoryfield through the `composite` backend. Claude Code has no
 engine in its loop, so this serves the same `MemoryField` as a stdio MCP server
-(`hai-memory serve`), beside the one command that fills it (`hai-memory seed`).
+(`pronis-memory serve`), beside the one command that fills it (`pronis-memory seed`).
 
 It speaks only what a tool server needs — `initialize`, `ping`, `tools/list`,
 `tools/call` — as newline-delimited JSON-RPC with the standard library, rather
@@ -212,7 +212,7 @@ def _body(page: Any, kind: str | None) -> str:
 def write_page(field: MemoryField, args: dict[str, Any]) -> tuple[Any, str]:
     """The plain write: validation, provenance refusal, commit. Returns (page, replaced id).
 
-    `hai-memory write -` is this, so an approval never loops back into a proposal."""
+    `pronis-memory write -` is this, so an approval never loops back into a proposal."""
     content = str(args.get("content", "")).strip()
     title = str(args.get("title", "")).strip()
     if not content or not title:
@@ -310,7 +310,7 @@ def handle(field: MemoryField, message: Any) -> dict[str, Any] | None:
         result: dict[str, Any] = {
             "protocolVersion": asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "hai-memory", "version": "0.1.0"},
+            "serverInfo": {"name": "pronis-memory", "version": "0.1.0"},
         }
     elif method == "ping":
         result = {}
@@ -376,10 +376,10 @@ def run_search(field: MemoryField, query: str, top_k: int, kind: str | None = No
 
 
 def run_write(field: MemoryField, source: str) -> int:
-    """`hai-memory write -`: one page as JSON on stdin, written directly (an approval's path)."""
+    """`pronis-memory write -`: one page as JSON on stdin, written directly (an approval's path)."""
     try:
         if source != "-":
-            raise ValueError("write reads the page as JSON on stdin: `hai-memory write -`")
+            raise ValueError("write reads the page as JSON on stdin: `pronis-memory write -`")
         args = json.loads(sys.stdin.read())
         if not isinstance(args, dict):
             raise ValueError("stdin must be one JSON object")
@@ -394,7 +394,7 @@ def run_write(field: MemoryField, source: str) -> int:
 
 
 def run_delete(field: MemoryField, page_id: str) -> int:
-    """`hai-memory delete <page_id>`: the removal a cancelled proposal asks for."""
+    """`pronis-memory delete <page_id>`: the removal a cancelled proposal asks for."""
     if not PAGE_ID.fullmatch(page_id) or not field.delete(page_id):
         print(json.dumps({"error": f"no page {page_id!r}"}))
         return 1
@@ -404,7 +404,8 @@ def run_delete(field: MemoryField, page_id: str) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="hai-memory", description="Serve or seed the memoryfield PRONIS_MEMORYFIELD_ROOT names"
+        prog="pronis-memory",
+        description="Serve or seed the memoryfield PRONIS_MEMORYFIELD_ROOT names",
     )
     parser.add_argument("command", choices=("serve", "seed", "search", "write", "delete"))
     parser.add_argument("query", nargs="?", default="",

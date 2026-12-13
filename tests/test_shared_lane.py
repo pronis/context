@@ -23,6 +23,7 @@ from context.cloud import CloudConfig
 from context.egress import LOCAL_ONLY_ENV, Privacy
 from context.guests import STRICT_HEADER, create_guest_app
 from context.remotes import read_remotes, shared_target
+from context.wire import both
 from tests.conftest import CLOUD_KEY, TOKEN
 from tests.test_guest_door import (
     CHAT,
@@ -477,6 +478,22 @@ async def test_a_strict_caller_is_refused_any_model_but_the_loaded_one(
     assert len(friend_model.chats) == 2
 
 
+async def test_an_older_friend_box_is_held_to_the_model_it_named_by_its_old_header(
+    friend_door, friend_model, sharing_file
+):
+    """A box before the rename sends only the old spelling; ignoring it serves another model."""
+    sharing_file.write_text(json.dumps(SHARING))
+    old = next(name for name in both(STRICT_HEADER, "1") if name != STRICT_HEADER)
+    async with talk(friend_door) as guest:
+        other = await guest.post(CHAT, headers={**LOGIN, old: "1"},
+                                 json={**chat(), "model": "something-else"})
+        models = await guest.get("/v1/models", headers={**LOGIN, old: "1"})
+
+    assert other.status_code == 404 and other.json()["error"]["code"] == "model_not_found"
+    assert models.status_code == 200
+    assert friend_model.chats == []
+
+
 async def test_without_the_header_a_placeholder_model_is_still_served(
     friend_door, friend_model, sharing_file
 ):
@@ -512,7 +529,7 @@ async def test_the_plain_list_is_the_local_server_and_any_local(
     local = expected.json()["data"]
     assert local and answer.status_code == 200
     assert answer.json()["data"] == [*local, {"id": "any-local", "object": "model",
-                                              "owned_by": "hai-context"}]
+                                              "owned_by": "pronis-context"}]
     assert net.seen == []
 
 
@@ -718,7 +735,7 @@ def test_which_model_names_belong_to_the_lane(model, target):
 async def test_the_window_of_a_lent_model_is_the_one_the_friends_door_lists(
     owner, remotes_file, net
 ):
-    # The friend's door lists `context_length` (guests.py); omp-hai sizes its context by it.
+    # The friend's door lists `context_length` (guests.py); the coding agent sizes by it.
     remotes_file.write_text(json.dumps(REMOTES))
     net.peers[PEER] = Peer(body={"object": "list", "data": [
         {"id": "model-a", "object": "model", "context_length": 65536}]})  # fmt: skip

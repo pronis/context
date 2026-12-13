@@ -19,7 +19,7 @@ from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"
 JUDGE = {AUDIENCE_HEADER: "owner", KIND_HEADER: "reasoning"}
-HEADERS = {"x-hai-token": TOKEN, "x-pronis-session": "s1"}
+HEADERS = {"x-pronis-token": TOKEN, "x-pronis-session": "s1"}
 JUDGE_SOUL = "Grade what the run did.\nNever grade what it claimed."
 OWNER_SOUL = "Owner only.\nThe box's map lives here."
 

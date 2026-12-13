@@ -41,8 +41,6 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
-from context.wire import header
-
 PRIORITY_STRICT = "strict"
 PRIORITY_TURNS = "turns"
 OWNER = "owner"
@@ -73,8 +71,8 @@ def is_background(headers, who: str | None) -> bool:
     coding work (only the coding lane and scheduled jobs send `x-pronis-kind: code`), and
     unless a person sent it on purpose: a principal in `PERSON_PRINCIPALS`, the owner's door,
     or `x-pronis-priority: owner`."""
-    priority = header(headers, PRIORITY_HEADER).strip().lower()
-    if priority == BACKGROUND or header(headers, KIND_HEADER).strip().lower() == CODE_KIND:
+    priority = headers.get(PRIORITY_HEADER, "").strip().lower()
+    if priority == BACKGROUND or headers.get(KIND_HEADER, "").strip().lower() == CODE_KIND:
         return True
     if priority == OWNER:
         return False

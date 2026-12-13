@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Seed the memoryfield tier with one descriptor page per local code capability —
 repos under `~/Documents/GitHub`, installed tools, `~/.claude/scripts`, and the
-hai-research shelf pages. See `context.memory.code_seed` for the discovery
+research shelf pages. See `context.memory.code_seed` for the discovery
 and idempotency rules.
 
 Needs a real embedder: this writes real pages, so unlike the test suite it
 calls the deployment's `nomic-embed-text` over Ollama, not a fake. Run it
 whenever the local inventory changes; it is safe to re-run.
 
-    PRONIS_MEMORYFIELD_ROOT=~/.hai/memoryfield python3 scripts/seed_code_memory.py
+    PRONIS_MEMORYFIELD_ROOT=~/.pronis/memoryfield python3 scripts/seed_code_memory.py
 """
 
 from __future__ import annotations

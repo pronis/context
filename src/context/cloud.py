@@ -26,6 +26,7 @@ import httpx
 
 from context import pronis
 from context.egress import Privacy, service_of
+from context.name import NAME
 
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 AUTO_MODEL = "openrouter/auto"
@@ -42,7 +43,7 @@ DEFAULT_PER_MONTH_USD = 50.0
 DEFAULT_TIMEOUT_S = 120.0
 #: Where the owner's own caps are published, as `{"per_task_usd": …,
 #: "per_day_usd": …, "per_month_usd": …}`. He sets them on the trust dial (one
-#: preset per level, each number editable), hai-surface writes this file, and
+#: preset per level, each number editable), surface writes this file, and
 #: this proxy reads it per escalation — the env values above are what a box
 #: runs on until something writes it. Read per call rather than at startup:
 #: caps that need a service restart to take effect are caps nobody can move
@@ -101,7 +102,7 @@ DEFAULT_ROUTES = (
                reasoning_effort="low"),
     # The largest model one machine can serve itself, so the header can pick it too.
     CloudRoute("selfhost", "qwen/qwen3.8-27b", 0.99, 4.70),
-    # Compressing an anneal wrap (hai-os `background/dream_wrap.py`). The owner's OpenRouter
+    # Compressing an anneal wrap (the root's `background/dream_wrap.py`). The owner's OpenRouter
     # account requires zero data retention, which no provider offers for the free variant
     # (refused 2026-09-15). Priced at its dearest ZDR endpoint that day so a reservation
     # never undercounts; the ledger records what the provider actually charged.
@@ -119,7 +120,7 @@ DEFAULT_ROUTES = (
 
 #: The models an agent may drive through the pass-through lane: its own body, with its
 #: tools and its stream, forwarded to one of these and to nothing else. Measured on
-#: `machine/evals/orchestra.py`'s ledger fixture (hai-os D.39), and overridable with
+#: `machine/evals/orchestra.py`'s ledger fixture (the composition D.39), and overridable with
 #: `PRONIS_CLOUD_PASSTHROUGH=slug,slug`. An empty list closes the lane.
 PASSTHROUGH_MODELS = (
     "deepseek/deepseek-v4.1-flash",
@@ -139,7 +140,7 @@ PASSTHROUGH_RESERVE_USD = 0.05
 
 #: The purposes a principal other than the gateway may escalate for. The gateway may use
 #: every purpose; anyone else only those named here, under the same caps, so a leaked
-#: token can spend on nothing wider than its own job (hai-os DECISIONS D.13).
+#: token can spend on nothing wider than its own job (the composition DECISIONS D.13).
 #: `research` judges sources and drafts skills with the reasoning model (D.83).
 PRINCIPAL_PURPOSES: dict[str, tuple[str, ...]] = {
     "scheduler": ("wrap", "meeting"),
@@ -285,7 +286,7 @@ class CloudUpstream:
             "authorization": f"Bearer {self._config.api_key}",
             "content-type": "application/json",
             # OpenRouter attributes calls to the app that made them; ours is local-only.
-            "x-title": "HAI OS",
+            "x-title": NAME,
         }
 
     async def complete(self, route: CloudRoute, messages: list[dict]) -> httpx.Response:

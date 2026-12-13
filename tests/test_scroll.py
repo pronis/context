@@ -32,13 +32,13 @@ def fill(scroll: ScrollStore, count: int, tokens: int = 100) -> None:
 def test_an_explicit_session_header_wins():
     messages = [{"role": "user", "content": "hi"}]
 
-    assert session_key({"x-hai-session": " chat-7 "}, messages) == "chat-7"
+    assert session_key({"x-pronis-session": " chat-7 "}, messages) == "chat-7"
 
 
 def test_the_derived_key_survives_the_core_truncating_its_own_history():
     """The core drops the middle of the history it resends; the opening it keeps identifies it."""
     opening = [
-        {"role": "system", "content": "you are hai"},
+        {"role": "system", "content": "you are an assistant"},
         {"role": "user", "content": "first question"},
     ]
     full = opening + [{"role": "assistant", "content": "an answer"}] * 3

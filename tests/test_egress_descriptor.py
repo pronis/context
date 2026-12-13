@@ -16,7 +16,14 @@ import pytest
 from context.app import create_app
 from context.cloud import AUTO_MODEL, CloudConfig
 from context.config import Config
-from context.egress import EXEMPT_ENV, LOCAL_ONLY_ENV, LocalOnlyError, Privacy, describe
+from context.egress import (
+    EXEMPT_ENV,
+    LOCAL_ONLY_ENV,
+    OLD_LOCAL_ONLY_ENV,
+    LocalOnlyError,
+    Privacy,
+    describe,
+)
 from context.ledger import MATCH, MISMATCH, PENDING, UNREPORTED
 from tests.conftest import CLOUD_KEY, TOKEN
 
@@ -124,7 +131,7 @@ async def test_tool_output_in_the_body_raises_the_risk_and_shows_in_the_data_kin
     payload = {
         "model": "qwen3",
         "messages": [
-            {"role": "system", "content": "you are hai"},
+            {"role": "system", "content": "you are an assistant"},
             {"role": "tool", "content": "42 rows from the vault index"},
             {"role": "user", "content": "summarise that"},
         ],
@@ -347,3 +354,10 @@ def test_the_refusal_names_the_mode_that_is_set():
     strict = Privacy(local_only=True, strict=True).held("openrouter.ai", "the key")
     assert f"({LOCAL_ONLY_ENV}=cloud)" in cloud and "=1" not in cloud
     assert f"({LOCAL_ONLY_ENV}=1)" in strict
+
+
+def test_privacy_set_under_the_old_name_still_refuses_and_the_new_name_wins():
+    """Privacy mode only refuses, so a box that set it before the rename keeps it."""
+    assert Privacy.from_env({OLD_LOCAL_ONLY_ENV: "1"}) == Privacy(local_only=True, exempt=())
+    assert Privacy.from_env({OLD_LOCAL_ONLY_ENV: "cloud"}).strict is False
+    assert Privacy.from_env({LOCAL_ONLY_ENV: "0", OLD_LOCAL_ONLY_ENV: "1"}).local_only is False

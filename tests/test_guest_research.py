@@ -1,4 +1,4 @@
-"""The guest door's `research` tool at `POST /mcp`: the owner's hai-research run as a subprocess,
+"""The guest door's `research` tool at `POST /mcp`: the owner's research run as a subprocess,
 web only, nothing saved, no critic, its model calls sent back through the door as the guest,
 one run at a time, and a failure told without the CLI's own text."""
 
@@ -30,7 +30,7 @@ RESULT = {
     "sources": [{"url": "https://a.example/bees"}, {"url": "https://b.example/dist"}],
 }  # fmt: skip
 
-# A stand-in for hai-research's CLI: records its argv and the door's variables, then answers.
+# A stand-in for research's CLI: records its argv and the door's variables, then answers.
 FAKE = """
 import json, os, sys, time
 record, mode = sys.argv[1], sys.argv[2]
@@ -143,7 +143,7 @@ async def test_the_door_built_as_served_hands_the_run_its_searxng(
     config, sharing, fake_cli, monkeypatch
 ):
     """The door as `create_guest_app` builds it in production (no researcher passed): the CLI
-    from `PRONIS_RESEARCH_CLI`, and the door's own SearXNG handed on. Without it hai-research fell
+    from `PRONIS_RESEARCH_CLI`, and the door's own SearXNG handed on. Without it research fell
     back to DuckDuckGo, which blocks this box: every lent run on 2026-11-08 failed."""
     monkeypatch.setenv("PRONIS_RESEARCH_CLI", shlex.join(fake_cli()))
     monkeypatch.delenv("PRONIS_RESEARCH_SEARXNG_URL", raising=False)
@@ -231,7 +231,7 @@ async def test_a_failure_is_told_without_the_clis_text(config, sharing, fake_cli
 
 def test_the_default_command_is_the_checkouts_pronis_research(monkeypatch, tmp_path):
     monkeypatch.delenv("PRONIS_RESEARCH_CLI", raising=False)
-    monkeypatch.delenv("HAI_RESEARCH_CLI", raising=False)
+    monkeypatch.delenv("PRONIS_RESEARCH_CLI", raising=False)
     assert guest_research.command(tmp_path / "context") == [
         str(tmp_path / "research" / ".venv" / "bin" / "pronis-research")
     ]

@@ -338,7 +338,7 @@ async def main() -> int:
 
     upstream = FakeUpstream()
     upstream.tokenizer = True  # llama-server's own /tokenize, as the real chain has
-    tmp = Path(tempfile.mkdtemp(prefix="hai-integration-"))
+    tmp = Path(tempfile.mkdtemp(prefix="pronis-integration-"))
     config = Config(
         upstream="http://127.0.0.1:8080",
         tokens={GATEWAY: TOKEN},

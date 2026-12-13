@@ -14,7 +14,7 @@ Corpus is enumerated from what is actually on this machine, never guessed:
 `~/Documents/GitHub` (git repos only — a stray report or installer file at
 that top level is not a capability), `~/.local/bin` and `~/.bun/bin`
 (installed tools), `~/.claude/scripts` (the owner's own wrapper scripts), and
-the hand-written shelf pages under hai-research's `seed/shelf/` — each of
+the hand-written shelf pages under research's `seed/shelf/` — each of
 those already names a crystallized pathway and where it lives, so seeding
 turns that page into the same descriptor shape instead of leaving it in a
 different format only a human reads.
@@ -46,7 +46,7 @@ GENERATED_BY = "code_library_seed"
 DEFAULT_GITHUB_DIR = Path.home() / "Documents" / "GitHub"
 DEFAULT_TOOL_DIRS = (Path.home() / ".local" / "bin", Path.home() / ".bun" / "bin")
 DEFAULT_CLAUDE_SCRIPTS_DIR = Path.home() / ".claude" / "scripts"
-DEFAULT_SHELF_DIR = DEFAULT_GITHUB_DIR / "hai-os" / "research" / "seed" / "shelf"
+DEFAULT_SHELF_DIR = DEFAULT_GITHUB_DIR / "pronis" / "research" / "seed" / "shelf"
 
 #: RULES.md / CLAUDE.md's own curation: repos on this box the owner cloned and
 #: is never credited for, never his own work. Everything else under
@@ -72,7 +72,7 @@ KNOWN_TOOL_NOTES = {
     "opencode": "OpenCode AI coding agent CLI.",
     "omp": "oh-my-pi coding agent CLI (`@oh-my-pi/pi-coding-agent`), invoked as `omp acp`.",
     "uv": "Astral's Python package/venv manager — `uv sync --locked` / `uv run` "
-    "is how every hai-* sidecar's own gate runs.",
+    "is how every sidecar's own gate runs.",
     "lyria-music.sh": "Wrapper invoking Google Lyria 3 for local music generation "
     "(clip ~30s / pro full song); billing linked.",
 }
@@ -169,7 +169,7 @@ def discover_local_repos(github_dir: Path = DEFAULT_GITHUB_DIR) -> list[CodeCapa
     """Every git repo under `github_dir`, and every repo directly inside one of those.
 
     One level down, because a composition root keeps its sidecars as nested
-    checkouts (hai-os holds hai-context, hai-voice, engine and the rest,
+    checkouts (the composition holds context, voice, engine and the rest,
     since 2026-09-08), and each is a capability of its own.
     """
     capabilities = []
@@ -261,7 +261,7 @@ def _shelf_table_descriptions(shelf_dir: Path) -> dict[str, str]:
 
 
 def discover_shelf_pages(shelf_dir: Path = DEFAULT_SHELF_DIR) -> list[CodeCapability]:
-    """Upgrade hai-research's hand-written shelf pages into the descriptor shape.
+    """Upgrade research's hand-written shelf pages into the descriptor shape.
 
     Each page already names the one thing that was crystallized and the path
     it lives at (`README.md`'s own line: "the repos are not copied here, each

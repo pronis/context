@@ -5,7 +5,7 @@ one passed while the cut leaked. `cut_off` once cut its read with `Task.cancel()
 waited in a `gather` the leaving reader cancelled too, which cancelled the read a second time,
 inside httpcore's shielded close: each reader that left early kept one connection
 checked out, and after the 2026-11-19 00:44 restart 100 streamed Tiiny answers filled the pool
-by 01:24, so every model call through hai-context waited forever.
+by 01:24, so every model call through context waited forever.
 """
 
 from __future__ import annotations

@@ -35,7 +35,7 @@ from context.guests import (
 )
 from context.modeltier import cleared
 from context.remotes import NAME, PREFIX, TAILNET_HOST, _refusal_of, valid_load
-from context.wire import both, wire_field
+from context.wire import both
 
 if TYPE_CHECKING:
     from context.boxes import BoxLane
@@ -279,7 +279,7 @@ class OwnerDoor:
                                "pronis_load": self._gate.load()}]  # fmt: skip
         if self._boxes is not None and read_boxes():
             for row in await self._boxes.models():
-                box = wire_field(row, "hai_box")
+                box = row.get("pronis_box")
                 listed.append({**row, "pronis_load": self._boxes.gate(box["box"]).load()}
                               if isinstance(box, dict) else row)  # fmt: skip
         return JSONResponse({"object": "list", "data": listed})
@@ -449,7 +449,7 @@ class OwnLane:
         found: list[tuple[str, str]] = []
         idle: list[tuple[str, str]] = []
         for entry in await self.models():
-            shared = wire_field(entry, "hai_shared")
+            shared = entry.get("pronis_shared")
             ident = entry["id"].removeprefix(f"{PREFIX}{shared['remote']}/")
             if box_target(ident) is None:
                 continue
@@ -482,7 +482,7 @@ class OwnLane:
             )
             rows = response.json().get("data") if response.status_code == 200 else None
             row = next(r for r in rows if isinstance(r, dict) and r.get("id") == model)
-            seen = wire_field(row, "hai_load")
+            seen = row.get("pronis_load")
             return int(seen["running"]) + int(seen["queued"])
         except (httpx.HTTPError, TimeoutError, ValueError, AttributeError, TypeError,
                 StopIteration, KeyError):  # fmt: skip
@@ -501,7 +501,7 @@ class OwnLane:
 
     async def models(self) -> list[dict]:
         """Each own node's models as `shared/<node>/<model>`; a node whose door does not answer
-        the owner (a phone, a box without HAI OS) is left out rather than greyed."""
+        the owner (a phone, a box without the composition) is left out rather than greyed."""
         nodes = await self.nodes()
         groups = await asyncio.gather(*(self._listing(n, u) for n, u in nodes.items()))
         return [entry for group in groups for entry in group]
@@ -520,7 +520,7 @@ class OwnLane:
             ident = row.get("id") if isinstance(row, dict) else None
             if not isinstance(ident, str):
                 continue
-            box, own = wire_field(row, "hai_box"), wire_field(row, "hai_own")
+            box, own = row.get("pronis_box"), row.get("pronis_own")
             if isinstance(box, dict):
                 info: dict[str, object] = {
                     "available": bool(box.get("available")),
@@ -540,7 +540,7 @@ class OwnLane:
                 }
             else:
                 continue  # a door that lists for a guest: not the owner's answer
-            load = valid_load(_friend_words(wire_field(row, "hai_load"), bool(info["loaded"])))
+            load = valid_load(_friend_words(row.get("pronis_load"), bool(info["loaded"])))
             out.append({"id": f"{PREFIX}{name}/{ident}", "object": "model", "owned_by": name,
                         "pronis_shared": {"remote": name, "own": True, **info},
                         **({"pronis_load": load} if load else {})})  # fmt: skip
@@ -630,7 +630,7 @@ class OwnLane:
         if len(raw) > MAX_IMAGE_BODY:
             return _error(413, f"the request is over {MAX_IMAGE_BODY} bytes", "too_large")
         holder = next((e["owned_by"] for e in await self.models()
-                       if wire_field(e, "hai_shared").get("available") and e["id"].startswith(
+                       if e.get("pronis_shared").get("available") and e["id"].startswith(
                            f"{PREFIX}{e['owned_by']}/box/{box}/")), None)  # fmt: skip
         url = (await self.nodes()).get(holder) if holder else None
         if url is None:

@@ -162,7 +162,7 @@ async def test_a_spent_daily_cap_is_429_and_reaches_nothing(door, sharing, searx
     assert door.state.usage.report()["friend@github"]["today"]["searches"] == 2
 
 
-# A stand-in for `hai-research search`: records its argv and SearXNG variable, then answers.
+# A stand-in for `research search`: records its argv and SearXNG variable, then answers.
 FAKE_SEARCH = """
 import json, os, sys
 record, hits = sys.argv[1], json.loads(sys.argv[2])
@@ -179,7 +179,7 @@ FALLBACK_HITS = [
 
 @pytest.fixture
 def fallback(tmp_path, monkeypatch):
-    """The door's ddgs fallback, run as the fake `hai-research search`; `.calls()` its runs."""
+    """The door's ddgs fallback, run as the fake `research search`; `.calls()` its runs."""
     monkeypatch.setenv("PRONIS_RESEARCH_SEARXNG_URL", "http://searx.invalid:18711")
     script, record = tmp_path / "fake_search.py", tmp_path / "searches.jsonl"
     script.write_text(FAKE_SEARCH)
@@ -203,7 +203,7 @@ def door_with(config, searx: SearXNG, researcher) -> object:
 
 @pytest.mark.parametrize("searx", [SearXNG(status=502), SearXNG(answer={"results": []})],
                          ids=["searxng-down", "searxng-empty"])  # fmt: skip
-async def test_searxng_down_or_empty_falls_back_to_hai_researchs_search(
+async def test_searxng_down_or_empty_falls_back_to_the_researchs_search(
     config, sharing, searx, fallback
 ):
     async with talk(door_with(config, searx, fallback())) as guest:

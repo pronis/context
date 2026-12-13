@@ -160,12 +160,12 @@ def test_the_real_anneal_binary_accepts_what_this_backend_sends(memory_registry,
     live.initialize()
 
     backend = anneal_backend.build_backend_class()(live, operator="test")
-    doc_id = backend.store("hai wrote this through the MemoryBackend contract")
+    doc_id = backend.store("the box wrote this through the MemoryBackend contract")
     [result] = backend.retrieve("MemoryBackend")
 
     live.close()
 
-    assert doc_id and result.content == "hai wrote this through the MemoryBackend contract"
+    assert doc_id and result.content == "the box wrote this through the MemoryBackend contract"
     assert result.source == "openjarvis:test"
     assert result.metadata["episode_id"] == doc_id
 

@@ -140,7 +140,7 @@ def test_a_document_sharing_one_word_with_the_question_is_not_context(registry, 
     """The sqlite tier ORs the question's words, so one shared word is a hit, and its
     bm25 runs from 1e-6 on one row to 30 on 180: no score floor holds across sizes."""
     monkeypatch.delenv("PRONIS_SQLITE_MIN_WORDS", raising=False)
-    monkeypatch.delenv("HAI_SQLITE_MIN_WORDS", raising=False)
+    monkeypatch.delenv("PRONIS_SQLITE_MIN_WORDS", raising=False)
     sqlite = FakeTier("sqlite", [_hit("How the sync job carries a store across boxes.", 1.0)])
     backend = build(registry, sqlite=sqlite)
 
@@ -158,10 +158,10 @@ def test_a_document_sharing_one_word_with_the_question_is_not_context(registry, 
 
 
 def test_the_docs_tier_comes_second_and_needs_shared_words(registry, monkeypatch):
-    """hai-os registers `docs` (its pages, keyword search): it ranks after memoryfield's
+    """the composition registers `docs` (its pages, keyword search): it ranks after memoryfield's
     real semantic match and before anneal, under the same word floor as sqlite."""
     monkeypatch.delenv("PRONIS_SQLITE_MIN_WORDS", raising=False)
-    monkeypatch.delenv("HAI_SQLITE_MIN_WORDS", raising=False)
+    monkeypatch.delenv("PRONIS_SQLITE_MIN_WORDS", raising=False)
     memoryfield = FakeTier("memoryfield", [_hit("mf best", 0.4)])
     docs = FakeTier("docs", [_hit("The omp launcher opens a terminal tab.", 3.0)])
     anneal = FakeTier("anneal", [_hit("an best", 1.0)])
@@ -175,7 +175,7 @@ def test_the_docs_tier_comes_second_and_needs_shared_words(registry, monkeypatch
 
 def test_the_floor_leaves_the_other_tiers_alone(registry, monkeypatch):
     monkeypatch.delenv("PRONIS_SQLITE_MIN_WORDS", raising=False)
-    monkeypatch.delenv("HAI_SQLITE_MIN_WORDS", raising=False)
+    monkeypatch.delenv("PRONIS_SQLITE_MIN_WORDS", raising=False)
     memoryfield = FakeTier("memoryfield", [_hit("nothing in common", 0.7)])
     backend = build(registry, memoryfield=memoryfield)
     assert len(backend.retrieve("what is the sync situation?", top_k=5)) == 1
@@ -334,9 +334,9 @@ def test_a_tier_that_will_not_close_does_not_stop_the_shutdown(registry):
     assert sqlite.closed == 1
 
 
-@pytest.mark.parametrize("key", ["composite", "hai"])
-def test_the_composite_is_built_under_its_plain_key_and_the_old_one(registry, key):
-    """A box holds `hai` until its setup run rewrites it; a fresh one holds `composite`."""
+@pytest.mark.parametrize("key", ["composite"])
+def test_the_composite_is_built_under_its_key(registry, key):
+    """A box holds `composite` as its default backend."""
     sqlite = FakeTier("sqlite")
     backend = build(registry, key=key, sqlite=sqlite)
     assert backend.store("a chunk", source="notes.md") == "sqlite:sqlite-doc1"

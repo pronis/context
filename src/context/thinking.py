@@ -3,7 +3,7 @@
 llama-server runs with thinking off (`--reasoning off`, DECISIONS D.22), but a request
 carrying `chat_template_kwargs.enable_thinking: true` still thinks. So the server keeps
 the default for every caller, and this module turns thinking on only for the lanes the
-owner switched on in `thinking.json`, which hai-surface writes. A body that already names
+owner switched on in `thinking.json`, which surface writes. A body that already names
 `enable_thinking` keeps it: the lanes that need a bare JSON reply send `false` themselves.
 
 With thinking on, the model can leave the whole answer inside an unclosed thinking block,

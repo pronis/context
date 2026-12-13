@@ -24,7 +24,8 @@ body, is what the check has to catch.
 
 What this benchmark is and is not: `Qwen3-0.6B-Q8_0.gguf` is a CI fixture, picked because
 it runs cheaply in a script — it is NOT the deployment target. The target is Qwen3.8 27B
-on the Tiiny AI Pocket Lab (arrived August 2026; `HAI OS PRD.md:206` cross-references
+on the Tiiny AI Pocket Lab (arrived August 2026; the product requirements document, line 206,
+cross-references
 Perplexity's Portable Computer running the same 27B on a 128 GB box). Tiiny hardware: 80
 GB LPDDR5X unified memory, partitioned 48 GB to the NPU and 32 GB CPU DRAM, so the
 model's usable budget is the 48 GB NPU share, not the headline 80; 12-core ARMv9.2, ~190
@@ -264,7 +265,7 @@ def start_llama_server(ctx_size: int = LLAMA_CTX_SIZE) -> subprocess.Popen:
         sys.exit(f"FAIL: llama-server binary not found at {LLAMA_SERVER}")
     if not MODEL.exists():
         sys.exit(f"FAIL: model GGUF not found at {MODEL}")
-    slot_dir = tempfile.mkdtemp(prefix="hai-r10-slots-")
+    slot_dir = tempfile.mkdtemp(prefix="pronis-r10-slots-")
     proc = subprocess.Popen(
         [
             str(LLAMA_SERVER),
@@ -323,7 +324,7 @@ async def run_scenario(
     config = Config(
         upstream=UPSTREAM,
         token="r10-bench-token",
-        db_path=Path(tempfile.mkdtemp(prefix="hai-r10-db-")) / "transcripts.sqlite3",
+        db_path=Path(tempfile.mkdtemp(prefix="pronis-r10-db-")) / "transcripts.sqlite3",
     )
     upstream_client = httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10.0))
     app = create_app(config, upstream_client)

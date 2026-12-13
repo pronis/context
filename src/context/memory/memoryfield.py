@@ -65,9 +65,9 @@ PAGE_SOFT_CAP = 8192
 #: retries exactly the pages the index is missing.
 EMBED_CHAR_BUDGET = 5000
 
-#: The four provenance labels of hai-os `memory/memory_policy.py` (task Memory
+#: The four provenance labels of the composition `memory/memory_policy.py` (task Memory
 #: W2), which owns the shared version. Mirrored here as plain values rather
-#: than imported: hai-os is a separate repo, and lanes integrate over the
+#: than imported: the composition is a separate repo, and lanes integrate over the
 #: contract at runtime, never over imports across lane directories (RULES.md).
 #: Keep the strings identical to W2's `Provenance` — they cross the wire.
 
@@ -171,7 +171,7 @@ def _push_login(repo: Path) -> tuple[str, str]:
 
 
 def personal_mark(text: str) -> str | None:
-    """What in `text` names this box or its owner, or None. Mirrors hai-os
+    """What in `text` names this box or its owner, or None. Mirrors the composition
     `machine/proposals.py` `_personal`, which guards a shared skill the same way."""
     home = str(Path.home())
     if home not in ("", "/") and home in text:
@@ -225,25 +225,8 @@ def _category(value: Any) -> str:
     return "/".join(part for part in parts if part != "page")
 
 
-# shortcut: old kit package names, removed in chunk F7
-_KIT_PACKAGES = ("dev", "research", "think", "write", "learned")
-
-
-def _plain_kit(category: str) -> str:
-    """`skills/hai-dev` as `skills/dev`: the kit's packages lost their prefix, and a page
-    seeded before that (or a `sharing.json` written before it) still names the old one."""
-    head, sep, rest = category.partition("/")
-    if head == "skills" and sep:
-        package, slash, tail = rest.partition("/")
-        if package.removeprefix("hai-") in _KIT_PACKAGES:
-            return f"skills/{package.removeprefix('hai-')}{slash}{tail}"
-    return category
-
-
 def category_within(filed: str, wanted: str) -> bool:
-    """Whether a page filed under `filed` is `wanted` or below it, a kit package
-    matching under its old and its plain name."""
-    filed, wanted = _plain_kit(filed), _plain_kit(wanted)
+    """Whether a page filed under `filed` is `wanted` or below it."""
     return not wanted or filed == wanted or filed.startswith(f"{wanted}/")
 
 
@@ -424,7 +407,7 @@ class MemoryField:
     #: and the index needs work) — pages are still readable without it, and
     #: this is what lets `memory_read` survive that case (see `_heal_stale_index`).
     heal: bool = True
-    #: A git checkout (the `hai-memoryfield` repository on GitHub, D.52) that
+    #: A git checkout (the `memoryfield` repository on GitHub, D.52) that
     #: holds every learned page — one without `generated_by:` — so it reaches
     #: every instance that pulls the repository. Generated pages describe one
     #: box (D.41) and stay under `root`. None keeps every page under `root`.
@@ -752,7 +735,7 @@ def _provenance(value: Provenance | str) -> Provenance:
         return Provenance(value)
     except ValueError:
         raise ValueError(
-            f"unknown provenance {value!r}; hai-os memory_policy defines "
+            f"unknown provenance {value!r}; the composition memory_policy defines "
             f"{', '.join(p.value for p in Provenance)}"
         ) from None
 

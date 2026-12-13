@@ -1,6 +1,6 @@
-"""The system's display name, read once from `<hai-os root>/NAME`.
+"""The system's display name, read once from `<the composition root>/NAME`.
 
-hai-context sits at `<hai-os root>/context/`, so the file is three levels above this module.
+context sits at `<the composition root>/context/`, so the file is three levels above this module.
 """
 
 from pathlib import Path

@@ -1,5 +1,5 @@
 """In-process fixtures only: a task's sandbox cannot reach a server started outside its own
-call, so the fake upstream is an httpx transport in this very process (hai-os RULES)."""
+call, so the fake upstream is an httpx transport in this very process (the composition RULES)."""
 
 from __future__ import annotations
 

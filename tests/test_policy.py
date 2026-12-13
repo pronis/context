@@ -22,7 +22,7 @@ def scroll(tmp_path) -> ScrollStore:
 
 
 def test_a_message_names_its_section_or_its_role_decides():
-    assert section_of({"role": "system", "content": "you are hai"}) == IDENTITY
+    assert section_of({"role": "system", "content": "you are an assistant"}) == IDENTITY
     assert section_of({"role": "system", "name": "task", "content": "fix the bug"}) == TASK
     assert section_of({"role": "tool", "content": "{...}"}) == RETRIEVED
     assert section_of({"role": "user", "content": "hi"}) == HISTORY
@@ -39,7 +39,7 @@ def test_the_budget_table_gives_history_what_is_left_under_the_threshold(scroll)
 def scripted_session(scroll: ScrollStore, turns: int) -> list[tuple]:
     """Identity and task first, then a long chat with a tool result every fifth turn; the
     policy runs after every turn as the proxy does. Returns every invariant break."""
-    scroll.append(SESSION, Turn("system", "you are hai", 80, "estimate", IDENTITY))
+    scroll.append(SESSION, Turn("system", "you are an assistant", 80, "estimate", IDENTITY))
     scroll.append(SESSION, Turn("system", "today: land the policy", 60, "estimate", TASK))
     breaks = []
     for i in range(1, turns + 1):
@@ -151,14 +151,14 @@ async def test_the_marker_is_on_the_port_and_restore_needs_the_token(config, ups
     from context.app import create_app
 
     app = create_app(replace(config, window_tokens=20), httpx.AsyncClient(transport=upstream))
-    auth = {"x-hai-token": TOKEN, "x-pronis-session": "chat-1"}
+    auth = {"x-pronis-token": TOKEN, "x-pronis-session": "chat-1"}
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://ctx") as talk:
         for i in range(8):
             body = {
                 "model": "qwen3",
                 "messages": [
-                    {"role": "system", "content": "you are hai"},
+                    {"role": "system", "content": "you are an assistant"},
                     {"role": "user", "content": f"question number {i} with some length"},
                 ],
             }

@@ -5,16 +5,15 @@ Every engine instantiation site reads one config value,
 (`cli/ask.py`, `cli/serve.py`, `system/builder.py`, `cli/memory_cmd.py`,
 `sdk.py`). While it says `sqlite`, the `anneal` and `memoryfield` keys this
 package registers are reachable only by name and nothing in the engine asks
-for them by name — registered, never constructed. Setting it to `composite` (or `hai`, its
-name until the rename) builds this instead, which composes the three already-registered
-backends rather than adding a fourth store.
+for them by name — registered, never constructed. Setting it to `composite` builds this
+instead, which composes the three already-registered backends rather than adding a fourth store.
 
 **store() routes, it never fans out.** `metadata["tier"]` wins if a caller
 sets one; otherwise `metadata["episode_type"]` means anneal and
 `metadata["provenance"]` means memoryfield (each tier's own kwarg, so the
 caller that knows the tier is already saying so), and everything else goes to
 sqlite, the document-chunk tier the ABC describes. Writing one content to
-three stores was rejected: `hai-os/DECISIONS.md` D.10 — anneal is not a
+three stores was rejected: `the composition/DECISIONS.md` D.10 — anneal is not a
 monitoring sink, and a tier holding every agent scratch write makes `recall` a
 log search. The returned id is `<tier>:<tier's own id>` so `delete` can find it
 again.
@@ -51,7 +50,7 @@ log = logging.getLogger(__name__)
 TIERS = ("memoryfield", "docs", "anneal", "sqlite")
 
 #: Keyword tiers whose hits must share words with the question: both OR the
-#: question's words. `docs` is registered by hai-os (`machine/system/docs.py`):
+#: question's words. `docs` is registered by the composition (`machine/system/docs.py`):
 #: the pages a person reads, so a question about the system meets them first.
 WORD_FLOOR = frozenset({"sqlite", "docs"})
 
@@ -124,10 +123,10 @@ def open_tiers(**kwargs: Any) -> dict[str, Any]:
 
 
 def build_backend_class() -> type:
-    """Build `HaiMemoryBackend`, importing OpenJarvis's ABC lazily."""
+    """Build `CompositeMemoryBackend`, importing OpenJarvis's ABC lazily."""
     from openjarvis.tools.storage._stubs import MemoryBackend, RetrievalResult
 
-    class HaiMemoryBackend(MemoryBackend):
+    class CompositeMemoryBackend(MemoryBackend):
         """One backend over anneal, memoryfield and sqlite. See the module docstring."""
 
         backend_id = "composite"
@@ -250,17 +249,16 @@ def build_backend_class() -> type:
 
         def clear(self) -> None:
             raise NotImplementedError(
-                "the hai composite is never cleared: only its sqlite tier can be wiped, "
+                "the composite is never cleared: only its sqlite tier can be wiped, "
                 "and wiping that alone would report a clear anneal and memoryfield "
                 "refused. Clear a tier through its own MemoryRegistry key."
             )
 
-    return HaiMemoryBackend
+    return CompositeMemoryBackend
 
 
-#: The registry keys, plain first. `hai` is what every box's `[memory] default_backend` holds until
-#: its setup run rewrites it (plan F4b); it goes at R7.
-KEYS = ("composite", "hai")
+#: The registry keys.
+KEYS = ("composite",)
 
 
 def register() -> None:

@@ -277,13 +277,14 @@ async def test_an_owner_request_behind_a_lease_still_holds_background_back(shari
 
 
 def test_a_coding_request_is_background_even_unmarked():
-    """A coding-lane run on code older than its priority mark still says `x-hai-kind: code`,
+    """A coding-lane run on code older than its priority mark still says `x-pronis-kind: code`,
     which only the lane and scheduled jobs send: it waits behind the owner all the same."""
     from context.gate import is_background
 
-    assert is_background({"x-hai-kind": "code"}, "surface")
+    assert is_background({"x-pronis-kind": "code"}, "surface")
     assert is_background({"x-pronis-kind": "Code "}, "surface")
-    assert not is_background({"x-hai-kind": "research"}, "surface")  # the owner's own research asks
+    # the owner's own research asks
+    assert not is_background({"x-pronis-kind": "research"}, "surface")
     assert not is_background({}, "surface")
 
 
@@ -300,5 +301,5 @@ def test_only_a_person_principal_or_the_owner_mark_counts_as_a_person():
     for who in ("omp", "claude-code", "evals", "scheduler", "a-new-caller", None):
         assert is_background({}, who), who
     assert not is_background({"x-pronis-priority": "owner"}, "omp")  # his own omp terminal
-    assert not is_background({"x-hai-priority": "Owner "}, "claude-code")
+    assert not is_background({"x-pronis-priority": "Owner "}, "claude-code")
     assert is_background({"x-pronis-priority": "owner", "x-pronis-kind": "code"}, "omp")

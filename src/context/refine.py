@@ -25,6 +25,7 @@ from typing import Protocol
 import httpx
 
 from context.cloud import CloudConfig
+from context.name import NAME
 
 
 class Refiner(Protocol):
@@ -83,7 +84,7 @@ class CloudRefiner:
                 "content-type": "application/json",
                 # Mirrors CloudUpstream.headers (cloud.py) — OpenRouter attributes calls
                 # to the app that made them; ours is local-only.
-                "x-title": "HAI OS",
+                "x-title": NAME,
             },
             json={
                 "model": route.model,
