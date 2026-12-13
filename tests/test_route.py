@@ -4,7 +4,6 @@ the owner's ranking, and the cloud only under his policy and never for a turn ke
 from __future__ import annotations
 
 import json
-from dataclasses import replace
 
 import httpx
 import pytest
@@ -27,14 +26,14 @@ def test_a_sort_outside_the_fixed_words_falls_back_to_the_safe_side(kind, weight
     assert sorted_as(kind, weight) == FALLBACK == ("human", "heavy")
 
 
-def test_light_takes_the_smallest_cleared_model_already_loaded():
+def test_light_takes_the_largest_cleared_model_already_loaded():
+    # The owner, 2026-12-12: quality before speed until too slow to use; a load is the wait.
     picked = choose("human", "light", FLEET)
-    assert picked.model == "own-local" and "smallest cleared, loaded" in picked.reason
+    assert picked.model == TIINY_35B.model and "largest cleared, loaded" in picked.reason
 
 
-def test_light_prefers_a_loaded_model_over_a_smaller_one_that_must_load():
-    idle_card = replace(CARD, loaded=False)
-    assert choose("human", "light", [TIINY_35B, idle_card]).model == TIINY_35B.model
+def test_light_prefers_a_loaded_model_over_a_larger_one_that_must_load():
+    assert choose("human", "light", [TIINY_27B, CARD]).model == CARD.model
 
 
 def test_heavy_takes_the_largest_cleared_model():
@@ -44,13 +43,34 @@ def test_heavy_takes_the_largest_cleared_model():
 
 def test_only_cleared_models_are_picked():
     # Lucy is research only and the 4B card is human and memory only (modeltier's table).
-    assert choose("research", "light", FLEET).model == LUCY.model
+    assert choose("research", "light", [LUCY, CARD]).model == LUCY.model
     assert choose("code", "light", [LUCY, CARD], cloud_model=None).model is None
 
 
 def test_the_owners_ranking_wins_and_a_name_alone_finds_its_model():
     picked = choose("human", "light", FLEET, prefer=["gone-model", "qwen3-27b"])
     assert picked.model == TIINY_27B.model and "your ranking" in picked.reason
+
+
+def test_a_battery_arm_name_finds_the_card_while_that_file_is_loaded():
+    """The battery's proposed order names a laptop model as `gguf/<stem>`; the card's candidate
+    is `own-local`, so only the stem it has loaded can match it (review, 2026-12-13)."""
+    card = Candidate("own-local", loaded=True, where="this computer", size=4.0,
+                     stem="Qwen3.5-4B-Q4_K_M")
+    picked = choose("human", "light", [TIINY_35B, card], prefer=["gguf/qwen3.5-4b-q4_k_m"])
+    assert picked.model == "own-local" and "your ranking" in picked.reason
+    other = Candidate("own-local", loaded=True, where="this computer", size=4.0, stem="Lucy-Q8_0")
+    assert "your ranking" not in choose("human", "light", [TIINY_35B, other],
+                                        prefer=["gguf/Qwen3.5-4B-Q4_K_M"]).reason
+
+
+def test_the_card_is_cleared_as_the_file_it_has_loaded(capabilities_file):
+    """Clearance follows the GGUF the card runs, as its size does: under `own-local` the card read
+    as the 4B table row, so a loaded 9B was never cleared for research (review, 2026-12-13)."""
+    card = Candidate("own-local", loaded=True, where="this computer", size=9.0,
+                     stem="Qwen3.5-9B-Q4_K_M")
+    picked = choose("research", "light", [card], prefer=["gguf/Qwen3.5-9B-Q4_K_M"])
+    assert picked.model == "own-local" and "your ranking" in picked.reason
 
 
 def test_a_ranked_model_not_cleared_for_the_kind_is_passed_over():
@@ -76,7 +96,7 @@ def test_never_keeps_the_cloud_out_and_ranked_takes_a_cloud_entry_in_its_turn():
                     cloud_slugs=("x/y",))
     assert (ranked.model, ranked.cloud) == ("x/y", True)
     fallback = choose("human", "light", FLEET, policy="fallback", prefer=["cloud/x/y"])
-    assert fallback.model == "own-local"
+    assert fallback.model == TIINY_35B.model
 
 
 def test_a_talk_keeps_its_last_model_while_the_kind_holds_and_the_weight_does_not_rise():
@@ -163,7 +183,7 @@ def test_a_ranked_cloud_entry_needs_a_configured_pass_through_slug():
     ranked = dict(policy="ranked", prefer=["cloud/x/y", "cloud/" + CLOUD])
     # Not served by the pass-through lane (or no cloud lane at all): skipped, local answers.
     for slugs in ((), ("other/model",)):
-        assert choose("human", "light", FLEET, cloud_slugs=slugs, **ranked).model == "own-local"
+        assert choose("human", "light", FLEET, cloud_slugs=slugs, **ranked).model == TIINY_35B.model
     picked = choose("human", "light", FLEET, cloud_slugs=(CLOUD,), **ranked)
     assert (picked.model, picked.cloud) == (CLOUD, True)
 

@@ -3,9 +3,10 @@
 
 A sorter names the turn's kind (identity.KINDS) and weight (light or heavy); this module
 picks among the models cleared for that kind (D.150) and reachable now. Code decides, never a
-model: the owner's ranking for the cell when `capabilities.json` names one, else light takes
-the smallest cleared model already loaded (it answers soonest) and heavy the largest cleared
-one. The cloud is reached only under the owner's policy and never while the turn must stay
+model: the owner's ranking for the cell when `capabilities.json` names one, else quality before
+speed until a model is too slow to use (owner, 2026-12-12), size standing in for quality: light
+takes the largest cleared model already loaded (a load would make it wait) and heavy the largest
+cleared one. The cloud is reached only under the owner's policy and never while the turn must stay
 local (privacy mode, a talk that read his notes, a secret talk).
 """
 
@@ -32,6 +33,7 @@ class Candidate:
     loaded: bool  # running now; a box that is not would load it first
     where: str  # a few words for the reason line: "tiiny", "this computer"
     size: float | None = None  # billions, when the name alone does not say (the card's alias)
+    stem: str | None = None  # the GGUF the card has loaded, which a battery's `gguf/<stem>` names
 
 
 @dataclass(frozen=True)
@@ -76,7 +78,8 @@ def choose(kind: object, weight: object, candidates: list[Candidate], *,
     policy = policy or DEFAULT_POLICY
     policy = policy if policy in POLICIES else "never"
     cloud_ok = policy != "never" and local_only is None
-    fits = [c for c in candidates if cleared(c.model, kind)]
+    # The card is judged as the file it runs, as its size is, never as its `own-local` alias.
+    fits = [c for c in candidates if cleared(c.stem or c.model, kind)]
     cell = f"{kind} · {weight}"
 
     if isinstance(last, (tuple, list)) and len(last) == 3 and last[1] == kind \
@@ -92,16 +95,18 @@ def choose(kind: object, weight: object, candidates: list[Candidate], *,
                 return Choice(slug, kind, weight, f"{cell}: {slug} in the cloud, your ranking",
                               cloud=True)
             continue
-        if found := next((c for c in fits if _same(c.model, wanted)), None):
+        if found := next((c for c in fits
+                          if _same(c.model, wanted) or (c.stem and _same(c.stem, wanted))), None):
             name = found.model.rsplit("/", 1)[-1]
             return Choice(found.model, kind, weight,
                           f"{cell}: {name} on {found.where}, your ranking")
 
     if fits:
         if weight == "light":
-            # Loaded first, then the smallest: a light turn should not wait for a load.
-            pick = min(fits, key=lambda c: (not c.loaded, _size(c) or float("inf")))
-            why = "smallest cleared, loaded" if pick.loaded else "smallest cleared, loads first"
+            # Quality before speed (owner, 2026-12-12), size standing in for quality; a load is the
+            # wait that makes a light turn too slow, so a loaded model comes first.
+            pick = max(fits, key=lambda c: (c.loaded, _size(c)))
+            why = "largest cleared, loaded" if pick.loaded else "largest cleared, loads first"
         else:
             pick = max(fits, key=lambda c: (_size(c), c.loaded))
             why = "largest cleared" + ("" if pick.loaded else ", loads first")
