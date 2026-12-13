@@ -21,7 +21,9 @@ ALLOWED: list[tuple[str, str, str]] = [
      "the model alias the llama unit serves; the engine's config, a guest app and a friend's door"
      " name it"),
     ("tests/test_no_old_name.py", r".", "this list names what it forgives"),
-    ("*", r"\.hai-shared", "the live Syncthing folder two boxes share; renamed in its own step"),
+    ("src/context/memory/proposals.py", r"\.hai-shared",
+     "the shared folder of a box that has not run the move: read per use beside the new name"),
+    ("tests/test_memory_proposals.py", r"\.hai-shared", "the same pick, tested"),
     ("tests/test_*.py", NODE,
      "`hai`, the owner's laptop on the tailnet (remotes.json, `shared/hai/...`): a node name"),
     ("tests/test_wire.py", r"x-hai-|X-Hai-|hai\b",

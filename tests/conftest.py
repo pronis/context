@@ -284,7 +284,7 @@ def tailnet_status(monkeypatch) -> dict:
 
 @pytest.fixture(autouse=True)
 def proposals_elsewhere(tmp_path, monkeypatch) -> Path:
-    """No test writes into the box's real `.hai-shared/proposals`, the owner's evening review."""
+    """No test writes into the box's real `.pronis-shared/proposals`, the owner's evening review."""
     path = tmp_path / "proposals"
     monkeypatch.setenv("PRONIS_PROPOSALS_DIR", str(path))
     return path

@@ -128,3 +128,34 @@ def test_a_record_written_here_loads_in_the_composition(proposals_elsewhere):
     assert theirs == ours == contract.load(ours["id"])
     assert set(theirs) == {"id", "at", "host", "kind", "state", "title", "why", "source",
                            "change", "diff", "evidence", "history"}
+
+
+@pytest.mark.parametrize(
+    ("made", "picked"),
+    [
+        ((".hai-shared",), ".hai-shared"),
+        ((".pronis-shared",), ".pronis-shared"),
+        ((".hai-shared", ".pronis-shared"), ".pronis-shared"),
+        ((), ".pronis-shared"),
+    ],
+    ids=["only old", "only new", "both", "neither"],
+)
+def test_the_shared_folder_is_picked_at_each_use(tmp_path, monkeypatch, made, picked):
+    root = tmp_path / "root"
+    (root / "memoryfield").mkdir(parents=True)
+    for name in made:
+        (root / name).mkdir()
+    monkeypatch.delenv("PRONIS_PROPOSALS_DIR")
+    monkeypatch.setenv("PRONIS_MEMORYFIELD_SHARED_ROOT", str(root / "memoryfield"))
+    assert proposals.proposals_dir() == root / picked / "proposals"
+
+
+def test_a_link_at_the_new_name_counts_and_a_move_mid_run_is_followed(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    (root / "memoryfield").mkdir(parents=True)
+    (root / ".hai-shared").mkdir()
+    monkeypatch.delenv("PRONIS_PROPOSALS_DIR")
+    monkeypatch.setenv("PRONIS_MEMORYFIELD_SHARED_ROOT", str(root / "memoryfield"))
+    assert proposals.proposals_dir().parent.name == ".hai-shared"
+    (root / ".pronis-shared").symlink_to("nowhere")  # dangling still exists for lexists
+    assert proposals.proposals_dir().parent.name == ".pronis-shared"

@@ -385,7 +385,7 @@ class MemoryField:
     `root` (pages, staged writes) and `index_root` (the disposable vector
     index) split in two (D.35) because they now travel differently: pages are
     small, named-once Markdown files that sync fine across boxes (distinct
-    filenames per page — the same conflict-free shape as `.hai-shared/` and
+    filenames per page — the same conflict-free shape as `.pronis-shared/` and
     `~/.claude/projects`); the index is a live SQLite file, which Syncthing
     cannot carry without losing whatever sits in its `-wal`. `index_root`
     defaults to `root`, so a caller that only ever gave one directory (every
