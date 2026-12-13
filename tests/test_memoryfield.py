@@ -385,3 +385,22 @@ def test_heal_false_skips_the_open_time_catch_up(tmp_path):
         assert page.body == "a page nobody has embedded with never_call"
     finally:
         healed_off.close()
+
+
+def test_a_write_lands_while_another_process_reads_the_index(tmp_path):
+    """`pronis-memory seed` (install's last step) failed with "database is locked": every Claude
+    session's `pronis-memory serve` and the gateway hold the same index, and a search reads it
+    row by row. A writer must wait out a reader, never fail on it."""
+    import sqlite3
+
+    index = memoryfield.MemoryFieldIndex(tmp_path / "index.sqlite3", embed)
+    index.add("a", tmp_path / "a.md", "alpha")
+    reader = sqlite3.connect(tmp_path / "index.sqlite3", isolation_level=None)
+    reader.execute("BEGIN")
+    assert reader.execute("SELECT page_id FROM pages").fetchone() == ("a",)
+    try:
+        index.add("b", tmp_path / "b.md", "beta")  # the reader still holds its snapshot
+    finally:
+        reader.execute("ROLLBACK")
+        reader.close()
+    assert index.page_ids() == {"a", "b"}

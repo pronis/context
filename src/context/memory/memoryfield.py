@@ -309,7 +309,10 @@ class MemoryFieldIndex:
         self._embed = embed
         if str(path) != ":memory:":
             path.parent.mkdir(parents=True, exist_ok=True)
-        self._db = sqlite3.connect(path, check_same_thread=False)
+        # Every `pronis-memory serve` (one per Claude session), the gateway and `seed` share this
+        # file: WAL lets a write land while a search reads; the timeout waits out another writer.
+        self._db = sqlite3.connect(path, check_same_thread=False, timeout=30)
+        self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(INDEX_SCHEMA)
         self._db.commit()
 
