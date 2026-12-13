@@ -2172,7 +2172,7 @@ def create_app(
                 candidates.append(Candidate(row["id"], bool(info.get("loaded")), info["remote"]))
         stem = await card_name(client, config)
         candidates.append(Candidate(CARD_ALIASES[0], bool(stem), "this computer",
-                                    size=params_b(stem or "nemotron-3-nano-4b")))
+                                    size=params_b(stem or "nemotron-3-nano-4b"), stem=stem or None))
         prefer, policy = ranking()
         sorted_by = "caller"
         if asked.get("kind") is None and isinstance(asked.get("text"), str):

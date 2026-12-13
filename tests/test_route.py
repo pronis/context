@@ -52,6 +52,18 @@ def test_the_owners_ranking_wins_and_a_name_alone_finds_its_model():
     assert picked.model == TIINY_27B.model and "your ranking" in picked.reason
 
 
+def test_a_battery_arm_name_finds_the_card_while_that_file_is_loaded():
+    """The battery's proposed order names a laptop model as `gguf/<stem>`; the card's candidate
+    is `own-local`, so only the stem it has loaded can match it (review, 2026-12-13)."""
+    card = Candidate("own-local", loaded=True, where="this computer", size=4.0,
+                     stem="Qwen3.5-4B-Q4_K_M")
+    picked = choose("human", "light", [TIINY_35B, card], prefer=["gguf/qwen3.5-4b-q4_k_m"])
+    assert picked.model == "own-local" and "your ranking" in picked.reason
+    other = Candidate("own-local", loaded=True, where="this computer", size=4.0, stem="Lucy-Q8_0")
+    assert "your ranking" not in choose("human", "light", [TIINY_35B, other],
+                                        prefer=["gguf/Qwen3.5-4B-Q4_K_M"]).reason
+
+
 def test_a_ranked_model_not_cleared_for_the_kind_is_passed_over():
     assert choose("code", "heavy", FLEET, prefer=["lucy-128k"]).model == TIINY_35B.model
 

@@ -33,6 +33,7 @@ class Candidate:
     loaded: bool  # running now; a box that is not would load it first
     where: str  # a few words for the reason line: "tiiny", "this computer"
     size: float | None = None  # billions, when the name alone does not say (the card's alias)
+    stem: str | None = None  # the GGUF the card has loaded, which a battery's `gguf/<stem>` names
 
 
 @dataclass(frozen=True)
@@ -93,7 +94,8 @@ def choose(kind: object, weight: object, candidates: list[Candidate], *,
                 return Choice(slug, kind, weight, f"{cell}: {slug} in the cloud, your ranking",
                               cloud=True)
             continue
-        if found := next((c for c in fits if _same(c.model, wanted)), None):
+        if found := next((c for c in fits
+                          if _same(c.model, wanted) or (c.stem and _same(c.stem, wanted))), None):
             name = found.model.rsplit("/", 1)[-1]
             return Choice(found.model, kind, weight,
                           f"{cell}: {name} on {found.where}, your ranking")
