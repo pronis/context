@@ -47,7 +47,8 @@ def test_a_replacing_write_shows_only_what_changed(field, proposals_elsewhere):
     mcp_server.call_tool(field, "memory_write", {
         "why": "w", "content": body.replace("two", "2"), "title": "t", "replaces": old_id})
 
-    [diff] = [r["diff"] for r in _records(proposals_elsewhere) if r["change"]["page"].get("replaces")]
+    records = _records(proposals_elsewhere)
+    [diff] = [r["diff"] for r in records if r["change"]["page"].get("replaces")]
     assert "-line two" in diff and "+line 2" in diff
     assert "+line one" not in diff and "/dev/null" not in diff
 

@@ -237,7 +237,9 @@ def write_page(field: MemoryField, args: dict[str, Any]) -> tuple[Any, str]:
 def _text_of(field: MemoryField, page_id: str) -> str | None:
     """A replaced page as the review's diff reads it, so a correction shows as a change."""
     page = field.read(page_id) if page_id and PAGE_ID.fullmatch(page_id) else None
-    return None if page is None else f"# {page.frontmatter.get('title', '')}\n\n{page.body.strip()}\n"
+    if page is None:
+        return None
+    return f"# {page.frontmatter.get('title', '')}\n\n{page.body.strip()}\n"
 
 
 def _write(field: MemoryField, args: dict[str, Any]) -> str:
