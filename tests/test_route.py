@@ -64,6 +64,15 @@ def test_a_battery_arm_name_finds_the_card_while_that_file_is_loaded():
                                         prefer=["gguf/Qwen3.5-4B-Q4_K_M"]).reason
 
 
+def test_the_card_is_cleared_as_the_file_it_has_loaded(capabilities_file):
+    """Clearance follows the GGUF the card runs, as its size does: under `own-local` the card read
+    as the 4B table row, so a loaded 9B was never cleared for research (review, 2026-12-13)."""
+    card = Candidate("own-local", loaded=True, where="this computer", size=9.0,
+                     stem="Qwen3.5-9B-Q4_K_M")
+    picked = choose("research", "light", [card], prefer=["gguf/Qwen3.5-9B-Q4_K_M"])
+    assert picked.model == "own-local" and "your ranking" in picked.reason
+
+
 def test_a_ranked_model_not_cleared_for_the_kind_is_passed_over():
     assert choose("code", "heavy", FLEET, prefer=["lucy-128k"]).model == TIINY_35B.model
 

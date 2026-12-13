@@ -78,7 +78,8 @@ def choose(kind: object, weight: object, candidates: list[Candidate], *,
     policy = policy or DEFAULT_POLICY
     policy = policy if policy in POLICIES else "never"
     cloud_ok = policy != "never" and local_only is None
-    fits = [c for c in candidates if cleared(c.model, kind)]
+    # The card is judged as the file it runs, as its size is, never as its `own-local` alias.
+    fits = [c for c in candidates if cleared(c.stem or c.model, kind)]
     cell = f"{kind} · {weight}"
 
     if isinstance(last, (tuple, list)) and len(last) == 3 and last[1] == kind \
