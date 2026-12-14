@@ -159,6 +159,14 @@ def test_only_the_talk_kinds_leave_the_door(door, surface):
     ]
 
 
+def test_a_stop_naming_a_talk_crosses_the_door_unchanged(door, surface):
+    """An @jarvis turn is stopped by its talk id: the door relays the frame, field and all."""
+    with open_talk(door) as phone:
+        phone.send_text(json.dumps({"type": "chat.stop", "talk": "t1"}))
+        surface.wait_for(2)
+    assert [json.loads(f) for f in surface.got[1:]] == [{"type": "chat.stop", "talk": "t1"}]
+
+
 def within(seconds: float, fn):
     """Run fn in a thread: a relay that never closes fails the test instead of hanging it."""
     out: dict = {}
