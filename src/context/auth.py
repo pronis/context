@@ -13,6 +13,8 @@ from collections.abc import Mapping
 GATEWAY = "gateway"
 # The cockpit's backend: the one principal that may read what guests used (app.guests_usage).
 SURFACE = "surface"
+# The job runner (`background/runner.py`): reads whether the owner holds each model before a job.
+SCHEDULER = "scheduler"
 
 # An OpenAI client sends the key as a bearer; the sense adapters send a plain header.
 CREDENTIAL_HEADERS = ("authorization", "x-api-key", "api-key", "x-pronis-token")

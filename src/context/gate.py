@@ -569,6 +569,19 @@ class Gate:
         end = self.busy_until()
         return {} if end is None else {"busy_until": end}
 
+    def owner_holds(self) -> bool:
+        """Whether a background request sent now would wait for the owner: one of his is in
+        flight, or under `background_wait` `absolute` one started or ended under
+        `OWNER_HOLD_S` ago. The job runner reads it to start no model job behind him."""
+        sharing = _guests().read_sharing()
+        if sharing.background_yield == YIELD_NOBODY:
+            return False
+        if self._owners:
+            return True
+        # loop.time() is time.monotonic() on asyncio's default loop
+        held_until = self._owner_seen + OWNER_HOLD_S
+        return sharing.background_wait == WAIT_ABSOLUTE and time.monotonic() < held_until
+
     def snapshot(self) -> dict:
         """Who holds the model and who waits, by login; never what they asked. Owner-only: the
         declared job's label is here and never on the guest door."""

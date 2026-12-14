@@ -22,7 +22,7 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response, Strea
 from starlette.routing import Route
 
 from context import pronis, thinking, toolcalls
-from context.auth import GATEWAY, MASKED_HEADERS, SURFACE, principal, redact
+from context.auth import GATEWAY, MASKED_HEADERS, SCHEDULER, SURFACE, principal, redact
 from context.boxes import ANY_LOCAL, BoxLane, box_target, read_boxes, read_last
 from context.cloud import (
     PASSTHROUGH_ONLY,
@@ -782,6 +782,11 @@ def create_app(
         who = principal(request.headers, config.tokens)
         if who is None:
             return _error(401, "local token missing or wrong", "invalid_api_key")
+        if who == SCHEDULER:
+            # The job runner's model-box check: one flag per model, never a login.
+            return JSONResponse({"card": {"owner_holds": gate.owner_holds()},
+                                 "boxes": {name: {"owner_holds": box_lane.gate(name).owner_holds()}
+                                           for name in read_boxes()}})  # fmt: skip
         if who != SURFACE:
             return _error(
                 403, f"principal {who!r} may not read the guest queue: that is the {SURFACE}'s",
