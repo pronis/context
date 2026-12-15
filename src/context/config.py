@@ -139,11 +139,18 @@ class Config:
     tool_compact_share: float = 0.5
     # surface's AG-UI socket, which the door's `/talk` relays the owner's phone to.
     surface_url: str = "ws://127.0.0.1:18700/"
+    # Days the full text of a request and its reply is kept; 0 keeps it for good. Deleting is
+    # the owner's choice, so it is off until their box sets it.
+    chat_text_days: float = 0.0
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.tool_compact_share <= 1.0:
             raise ConfigError(
                 f"PRONIS_TOOL_COMPACT_SHARE={self.tool_compact_share!r} is not between 0 and 1"
+            )
+        if not 0 <= self.chat_text_days <= 36500:  # refuses nan and inf too
+            raise ConfigError(
+                f"PRONIS_CHAT_TEXT_DAYS={self.chat_text_days!r} is not between 0 and 36500"
             )
         if self.doubleshot_when not in DOUBLESHOT_WHEN_VALUES:
             raise ConfigError(
@@ -218,6 +225,7 @@ class Config:
             ),
             tool_compact_share=float(pronis.env_in(env, "PRONIS_TOOL_COMPACT_SHARE", "0.5")),
             surface_url=pronis.env_in(env, "PRONIS_SURFACE_URL", "ws://127.0.0.1:18700/"),
+            chat_text_days=float(pronis.env_in(env, "PRONIS_CHAT_TEXT_DAYS", "0")),
         )
 
 

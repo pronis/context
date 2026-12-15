@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import sqlite3
 import time
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
@@ -2199,11 +2200,26 @@ def create_app(
                              "reason": picked.reason, "cloud": picked.cloud,
                              "sorted_by": sorted_by})
 
+    async def drop_old_text() -> None:
+        """Empty the log's text past its days: one row at a time, as the write runs on the loop
+        every request streams through (a thread would share its connection's transactions)."""
+        while True:
+            before = datetime.now(UTC) - timedelta(days=config.chat_text_days)
+            try:
+                dropped = store.drop_text(before=before.isoformat(), limit=1)
+            except sqlite3.Error as exc:  # another process holds the file, say: next hour
+                logger.warning("chat log text not dropped: %s", exc)
+                dropped = 0
+            await asyncio.sleep(0.02 if dropped else 3600)
+
     @asynccontextmanager
     async def lifespan(_: Starlette) -> AsyncIterator[None]:
+        dropping = asyncio.create_task(drop_old_text()) if config.chat_text_days else None
         try:
             yield
         finally:
+            if dropping:
+                dropping.cancel()
             await client.aclose()
             store.close()
             scroll.close()

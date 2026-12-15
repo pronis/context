@@ -42,7 +42,7 @@ Two ways, one live:
 | `src/context/app.py` | the proxy: authenticate, forward, stream through, record verbatim |
 | `src/context/auth.py` | shared-local-token check (Spec 2 rule 5) |
 | `src/context/config.py` | runtime configuration, all of it from the environment or one secret file |
-| `src/context/store.py` | verbatim transcript store — request and response bytes as they crossed the port |
+| `src/context/store.py` | transcript store — request and response bytes as they crossed the port, each call's model and token counts, and how long the text is kept |
 | `src/context/scroll.py` | the scroll: every turn in SQLite FTS5, evicted by sequence span |
 | `src/context/policy.py` | the policy table — pinned sections, evict order, when headlines fold |
 | `src/context/refine.py` | optional condensation of an evicted span, layered on the scroll |
