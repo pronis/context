@@ -80,7 +80,7 @@ Same content stashed twice lands on the same row — a `Range` header follows RF
 
 ## The token meter
 
-`TranscriptStore.tokens_spent` sums `usage.total_tokens` over recorded exchanges in a window, skipping rows with no parseable usage — read off disk, never estimated. pronis R9's daily token budget gate reads it: an unknown spend must read as infinity, so the gate needs a real number or nothing at all. Nothing in pronis calls it yet; that wiring is a separate decision.
+Every recorded exchange carries its reply's own model and token counts (`model`, `prompt_tokens`, `completion_tokens`, `total_tokens`), written when the reply ends. `TranscriptStore.tokens_spent` sums the totals in a window, decoding the reply of a row from before the counts were kept and counting a reply without usage as zero — never estimated. pronis R9's daily token budget gate reads it: an unknown spend must read as infinity, so the gate needs a real number or nothing at all. Nothing in pronis calls it yet; that wiring is a separate decision.
 
 | endpoint | answer |
 | --- | --- |
@@ -88,6 +88,25 @@ Same content stashed twice lands on the same row — a `Range` header follows RF
 | `GET /v1/guests/usage` | `surface` only: per guest login, `{daily_tokens, today, last_30_days}` token counts and requests |
 
 `since`/`until` bracket the owner's local calendar day, not UTC's, converted to the UTC bounds `started_at` is stored in — drawn proxy-side so every caller gets the same day regardless of its own timezone. Needs the shared local token, like everything else on this port.
+
+## How long the chat log keeps its text
+
+Every request and reply is kept word for word in `transcripts.sqlite3`. An agent sends its whole conversation again at each step, so on a box used all day that grows by about half a gigabyte a day. `PRONIS_CHAT_TEXT_DAYS` on the context service limits it: past that many days the two bodies are emptied, and the row keeps when, who, status, headers, model and token counts. It is `0` by default, which keeps everything. The text cannot be brought back.
+
+To set it, run `systemctl --user edit pronis-context`, add these lines, and restart the service:
+
+```ini
+[Service]
+Environment=PRONIS_CHAT_TEXT_DAYS=7
+```
+
+It works through old rows a few at a time while the service runs. The freed space is used again by new rows, but the file itself does not shrink. To give the space back to the disk, once, with room for a second copy of what is left:
+
+```sh
+systemctl --user stop pronis-context
+python3 -c 'import sqlite3, sys; sqlite3.connect(sys.argv[1]).execute("VACUUM")' ~/.local/share/pronis/context/transcripts.sqlite3
+systemctl --user start pronis-context
+```
 
 ## Artifacts, progressive tool schemas, and the compacted retry
 

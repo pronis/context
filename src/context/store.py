@@ -1,4 +1,5 @@
-"""Verbatim transcript store: request and response bytes exactly as they crossed the port."""
+"""Transcript store: request and response bytes exactly as they crossed the port, and what each
+call took. The bytes can be given a limited life (`drop_text`); the row itself stays."""
 
 from __future__ import annotations
 
@@ -30,14 +31,28 @@ CREATE TABLE IF NOT EXISTS exchanges (
 # an existing db (scroll.py's own ADDED_COLUMNS pattern) still gets the column.
 # `principal` (auth.principal): which token's holder sent the request, NULL when none
 # matched; with the `x-pronis-task` it sent, it is how the bar names who is using the model.
+# `model` and the token counts are the reply's own, kept beside it so they outlive its text;
+# `total_tokens` is 0 for a reply that counted nothing, NULL on a row nobody has counted (one
+# still running, or from before the column). `text_dropped_at`: when the bodies were emptied.
 ADDED_COLUMNS = (
     ("exchanges", "concept_sources", "TEXT"),
     ("exchanges", "principal", "TEXT"),
+    ("exchanges", "model", "TEXT"),
+    ("exchanges", "prompt_tokens", "INTEGER"),
+    ("exchanges", "completion_tokens", "INTEGER"),
+    ("exchanges", "total_tokens", "INTEGER"),
+    ("exchanges", "text_dropped_at", "TEXT"),
 )
+# These columns sit after the bodies in a row, so reading one walks megabytes; the indexes answer
+# the day's total and "which rows still hold old text" without touching a body.
+INDEXES = """
+CREATE INDEX IF NOT EXISTS exchanges_tokens ON exchanges (started_at, total_tokens);
+CREATE INDEX IF NOT EXISTS exchanges_text ON exchanges (started_at) WHERE text_dropped_at IS NULL;
+"""
 
 
-def _tokens_in(body: bytes | None) -> int:
-    """`usage.total_tokens` out of one recorded reply, whole or streamed.
+def _counts_in(body: bytes | None) -> tuple[str | None, int | None, int | None, int]:
+    """`(model, prompt, completion, total)` out of one recorded reply, whole or streamed.
 
     Every real chat request through this proxy is streamed, and a streamed reply is
     not JSON — it is `data: {...}` frames, so parsing the body as one object failed
@@ -49,7 +64,7 @@ def _tokens_in(body: bytes | None) -> int:
     end and the walk stops at the first hit rather than parsing 180 KB of deltas.
     """
     if not body:
-        return 0
+        return None, None, None, 0
     try:
         payload = json.loads(body)
     except (ValueError, UnicodeDecodeError):
@@ -66,8 +81,14 @@ def _tokens_in(body: bytes | None) -> int:
                 payload = frame
                 break
     usage = payload.get("usage") if isinstance(payload, dict) else None
-    tokens = usage.get("total_tokens") if isinstance(usage, dict) else None
-    return tokens if isinstance(tokens, int) else 0
+    if not isinstance(usage, dict):
+        return None, None, None, 0
+    prompt, completion, total = (
+        value if isinstance(value := usage.get(key), int) else None
+        for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+    )
+    model = payload.get("model")
+    return model if isinstance(model, str) else None, prompt, completion, total or 0
 
 
 def _now() -> str:
@@ -87,6 +108,10 @@ class TranscriptStore:
             present = {row[1] for row in self._db.execute(f"PRAGMA table_info({table})")}
             if column not in present:
                 self._db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+        self._db.executescript(INDEXES)
+        # Debian builds sqlite to overwrite every freed page with zeros, which would write the
+        # whole log out once more while `drop_text` empties it.
+        self._db.execute("PRAGMA secure_delete = FAST")
         self._db.commit()
 
     def close(self) -> None:
@@ -123,17 +148,40 @@ class TranscriptStore:
     ) -> None:
         self._db.execute(
             "UPDATE exchanges SET finished_at = ?, status = ?, response_headers = ?,"
-            " response_body = ?, error = ? WHERE id = ?",
+            " response_body = ?, error = ?, model = ?, prompt_tokens = ?, completion_tokens = ?,"
+            " total_tokens = ? WHERE id = ?",
             (
                 _now(),
                 status,
                 None if headers is None else json.dumps(headers),
                 body,
                 error,
+                *_counts_in(body),
                 exchange_id,
             ),
         )
         self._db.commit()
+
+    def drop_text(self, *, before: str, limit: int = 20) -> int:
+        """Empty the bodies of up to `limit` exchanges started before `before`, oldest first, and
+        say how many. When, who, status, headers, model and token counts stay: a row from before
+        the counts were kept is counted here first, while its reply can still be read."""
+        rows = self._db.execute(
+            "SELECT id FROM exchanges WHERE text_dropped_at IS NULL AND started_at < ?"
+            " ORDER BY started_at LIMIT ?", (before, limit),
+        ).fetchall()
+        with self._db:
+            for (exchange_id,) in rows:
+                body = self._db.execute(
+                    "SELECT response_body FROM exchanges WHERE id = ?", (exchange_id,)
+                ).fetchone()[0]
+                self._db.execute(
+                    "UPDATE exchanges SET request_body = x'', response_body = x'', model = ?,"
+                    " prompt_tokens = ?, completion_tokens = ?, total_tokens = ?,"
+                    " text_dropped_at = ? WHERE id = ?",
+                    (*_counts_in(body), _now(), exchange_id),
+                )
+        return len(rows)
 
     def exchanges(self) -> list[sqlite3.Row]:
         self._db.row_factory = sqlite3.Row
@@ -147,17 +195,20 @@ class TranscriptStore:
         (UTC ISO strings, the same format `started_at` is written in — the caller converts
         whatever boundary it means into that format before calling).
 
-        `response_body` is a BLOB holding the reply exactly as it came back, not something
-        SQLite can filter with `LIKE`, so every candidate row is decoded here rather than
-        at the query. Two shapes, because the proxy records both: a whole JSON object, and
-        a stream of `data:` frames. A row with no `usage` object at all — a `/v1/models`
-        listing, a failed exchange, a stream the client cut off before the final frame —
-        is normal, not corrupt: it contributes zero and is never allowed to raise.
+        Each row carries its own count from the moment its reply ended. Only a row from before
+        the count was kept is decoded: its `response_body` holds the reply exactly as it came
+        back, a whole JSON object or a stream of `data:` frames. A row with no `usage` object at
+        all — a `/v1/models` listing, a failed exchange, a stream the client cut off before the
+        final frame — is normal, not corrupt: it contributes zero and is never allowed to raise.
         """
         total = 0
-        for (body,) in self._db.execute(
-            "SELECT response_body FROM exchanges WHERE started_at >= ? AND started_at < ?",
+        for exchange_id, tokens in self._db.execute(
+            "SELECT id, total_tokens FROM exchanges WHERE started_at >= ? AND started_at < ?",
             (start, end),
-        ):
-            total += _tokens_in(body)
+        ).fetchall():
+            if tokens is None:
+                tokens = _counts_in(self._db.execute(
+                    "SELECT response_body FROM exchanges WHERE id = ?", (exchange_id,)
+                ).fetchone()[0])[3]
+            total += tokens
         return total
