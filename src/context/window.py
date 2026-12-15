@@ -22,19 +22,27 @@ class WindowProbe:
     keeps falling back to the configured window. Any other failure (upstream down,
     bad JSON) is not cached, so the next call tries again — the case a live session
     actually hit: the upstream comes back after a restart and is worth re-querying.
+
+    `backend` is llama-server's own port, behind the socket that starts it: while it is
+    stopped nothing is asked, since the question would be refused or would load the model.
     """
 
-    def __init__(self, client: httpx.AsyncClient, upstream: str, configured: int) -> None:
+    def __init__(
+        self, client: httpx.AsyncClient, upstream: str, configured: int, backend: str = ""
+    ) -> None:
         self._client = client
         self._upstream = upstream
         self._configured = configured
+        self._backend = backend
         self._resolved: tuple[int, str] | None = None
         self._absent = False
 
     async def window(self) -> tuple[int, str]:
         if self._resolved is not None:
             return self._resolved
-        if not self._absent:
+        from context.guests import _asleep  # guests imports most of context: a cycle at import
+
+        if not self._absent and not await _asleep(self._backend):
             measured = await self._probe()
             if measured is not None:
                 self._resolved = (measured, MEASURED)

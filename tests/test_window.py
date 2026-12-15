@@ -3,11 +3,13 @@ off the wire instead of trusted from PRONIS_CONTEXT_WINDOW alone or left unrecor
 
 from __future__ import annotations
 
+import socket
+
 import httpx
 
 from context.app import BUDGET_HEADER, create_app
 from context.tokens import estimate
-from context.window import CONFIGURED, MEASURED
+from context.window import CONFIGURED, MEASURED, WindowProbe
 from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"
@@ -70,3 +72,22 @@ async def test_over_budget_header_still_fires_against_the_measured_window(config
 
     assert response.status_code == 200
     assert response.headers[BUDGET_HEADER] == f"tracked={tracked} configured=10"
+
+
+async def test_a_stopped_model_is_never_asked_and_one_started_later_is_measured(upstream):
+    """A box whose own model is off got one refused connection per stored turn (41,247 in
+    14 days, 2026-12-15), and where the model loads on demand the question would load it."""
+    upstream.props = {"default_generation_settings": {"n_ctx": 16384}}
+    with socket.socket() as backend:
+        backend.bind(("127.0.0.1", 0))
+        probe = WindowProbe(
+            httpx.AsyncClient(transport=upstream),
+            "http://upstream",
+            8192,
+            f"127.0.0.1:{backend.getsockname()[1]}",
+        )
+        assert [await probe.window() for _ in range(3)] == [(8192, CONFIGURED)] * 3
+        assert upstream.props_requests == []
+
+        backend.listen()
+        assert await probe.window() == (16384, MEASURED)

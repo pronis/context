@@ -513,7 +513,9 @@ def create_app(
     gate = gate or Gate()
     client.auth = BackendKey(config.upstream)
     counter = TokenCounter(client, config.upstream, config.llama_backend)
-    window_probe = WindowProbe(client, config.upstream, config.window_tokens)
+    window_probe = WindowProbe(
+        client, config.upstream, config.window_tokens, config.llama_backend
+    )
     slots = SlotClient(client, config.upstream, n_parallel=config.slot_parallel)
     # The proxy-wide privacy mode governs. A key under privacy mode leaves the cloud off and
     # the box answering locally (privacy mode ships on, and a key may be added later, pronis
