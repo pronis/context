@@ -43,11 +43,11 @@ def iso(epoch: float) -> str:
 
 async def test_the_card_row_is_loaded_and_counts_who_is_ahead(owner, door, sharing_file):
     sharing_file.write_text(json.dumps(SHARING))
-    assert (await rows(door))["model-a"]["hai_load"] == {"loaded": True, "waiting": 0}
+    assert (await rows(door))["model-a"]["pronis_load"] == {"loaded": True, "waiting": 0}
 
     release = owner.state.gate.owner_start()
     try:
-        assert (await rows(door))["model-a"]["hai_load"] == {"loaded": True, "waiting": 1}
+        assert (await rows(door))["model-a"]["pronis_load"] == {"loaded": True, "waiting": 1}
     finally:
         release()
 
@@ -57,14 +57,14 @@ async def test_a_lent_box_row_says_which_model_runs_and_its_own_queue(
 ):
     sharing_file.write_text(json.dumps(BOXES))
     seen = await rows(door)
-    assert seen["Ornith-1.0-35B"]["hai_load"] == {"loaded": True, "waiting": 0}
-    assert seen["model-a"]["hai_load"]["waiting"] == 0
+    assert seen["Ornith-1.0-35B"]["pronis_load"] == {"loaded": True, "waiting": 0}
+    assert seen["model-a"]["pronis_load"]["waiting"] == 0
 
     release = owner.state.boxes.gate("tiiny").owner_start()
     try:
         seen = await rows(door)
-        assert seen["Ornith-1.0-35B"]["hai_load"]["waiting"] == 1  # the box's gate
-        assert seen["model-a"]["hai_load"]["waiting"] == 0  # not the card's
+        assert seen["Ornith-1.0-35B"]["pronis_load"]["waiting"] == 1  # the box's gate
+        assert seen["model-a"]["pronis_load"]["waiting"] == 0  # not the card's
     finally:
         release()
 
@@ -76,8 +76,8 @@ async def test_a_box_model_that_is_only_installed_is_not_loaded(
     picker = {"friend@github": {"daily_tokens": 100, "pick_models": True}}
     sharing_file.write_text(json.dumps({**BOXES, "guests": picker}))
     seen = await rows(door)
-    assert seen["Ornith-1.0-35B"]["hai_load"]["loaded"] is True
-    assert seen["Qwen3-8B"]["hai_load"]["loaded"] is False
+    assert seen["Ornith-1.0-35B"]["pronis_load"]["loaded"] is True
+    assert seen["Qwen3-8B"]["pronis_load"]["loaded"] is False
 
 
 async def test_busy_until_shows_only_while_a_declared_end_is_ahead(
@@ -85,19 +85,19 @@ async def test_busy_until_shows_only_while_a_declared_end_is_ahead(
 ):
     sharing_file.write_text(json.dumps(SHARING))
     gate, end = owner.state.gate, time.time() + 3600
-    assert "busy_until" not in (await rows(door))["model-a"]["hai_load"]  # never guessed
+    assert "busy_until" not in (await rows(door))["model-a"]["pronis_load"]  # never guessed
 
     gate.declare_busy(end, "bench")
-    load = (await rows(door))["model-a"]["hai_load"]
+    load = (await rows(door))["model-a"]["pronis_load"]
     assert load["busy_until"] == iso(end)
     assert "bench" not in json.dumps(load)  # the label stays with the owner
 
     with monkeypatch.context() as later:
         later.setattr(time, "time", lambda: end + 1)  # it expires by itself
-        assert "busy_until" not in (await rows(door))["model-a"]["hai_load"]
+        assert "busy_until" not in (await rows(door))["model-a"]["pronis_load"]
 
     gate.declare_busy(None)
-    assert "busy_until" not in (await rows(door))["model-a"]["hai_load"]
+    assert "busy_until" not in (await rows(door))["model-a"]["pronis_load"]
 
 
 # -- the declaring route -----------------------------------------------------
@@ -127,11 +127,11 @@ async def test_a_declaration_reaches_the_lane_it_names_and_the_door(
     assert answer.status_code == 200
     assert owner.state.gate.busy_until() is None  # the card is not the box
     seen = await rows(door)
-    assert seen["Ornith-1.0-35B"]["hai_load"]["busy_until"] == stamp
-    assert "busy_until" not in seen["model-a"]["hai_load"]
+    assert seen["Ornith-1.0-35B"]["pronis_load"]["busy_until"] == stamp
+    assert "busy_until" not in seen["model-a"]["pronis_load"]
 
     assert (await declare(owner, {"box": "tiiny", "until": None})).status_code == 200
-    assert "busy_until" not in (await rows(door))["Ornith-1.0-35B"]["hai_load"]
+    assert "busy_until" not in (await rows(door))["Ornith-1.0-35B"]["pronis_load"]
 
 
 async def test_a_declaration_outlives_a_restart_and_a_clear_is_kept_too(

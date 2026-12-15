@@ -37,7 +37,7 @@ def sharing(sharing_file):
 def field(tmp_path):
     shared = tmp_path / "shared"
     (shared / ".git").mkdir(parents=True)
-    skill = shared / "plugins" / "hai-write" / "skills" / "meeting-notes"
+    skill = shared / "plugins" / "write" / "skills" / "meeting-notes"
     skill.mkdir(parents=True)
     (skill / "SKILL.md").write_text(SKILL_MD)
     mf = memoryfield.MemoryField(tmp_path / "pages", embed, shared_root=shared)
@@ -46,7 +46,7 @@ def field(tmp_path):
         "Turn a transcript into minutes with decisions and actions.",
         metadata={
             "title": "skill: meeting-notes",
-            "category": "skills/hai-write",
+            "category": "skills/write",
             "skill_name": "meeting-notes",
             "generated_by": "skill_library_seed",
         },
@@ -103,7 +103,7 @@ async def test_a_guest_lists_two_read_only_tools_and_searches_only_the_lent_page
         "pages_search", "pages_read", "research"
     ]  # fmt: skip
     text = found.json()["result"]["content"][0]["text"]
-    assert page_id(field, "skills/hai-write") in text
+    assert page_id(field, "skills/write") in text
     # Both pages say "minutes"; the one outside the lent categories never comes back.
     assert page_id(field, "seams/engine") not in text and "machine" not in text
 
@@ -113,7 +113,7 @@ async def test_reading_a_skill_page_gives_the_whole_skill_and_no_frontmatter(doo
         answer = await guest.post(
             MCP,
             headers=LOGIN,
-            json=call(1, "pages_read", page_id=page_id(field, "skills/hai-write")),
+            json=call(1, "pages_read", page_id=page_id(field, "skills/write")),
         )
     result = answer.json()["result"]
     assert result["isError"] is False and result["content"][0]["text"] == SKILL_MD
@@ -167,9 +167,9 @@ def test_the_lent_categories_default_to_the_skills_and_fail_closed(sharing_file)
     assert categories_of(None) == DEFAULT_PAGES == (
         "skills/write", "skills/think", "skills/research")
     assert categories_of("skills") == ()
-    assert categories_of(["skills/hai-write", 3, "", "../seams"]) == ("skills/hai-write", "seams")
-    sharing_file.write_text(json.dumps({**SHARING, "pages": ["skills/hai-think"]}))
-    assert read_sharing().pages == ("skills/hai-think",)
+    assert categories_of(["skills/write", 3, "", "../seams"]) == ("skills/write", "seams")
+    sharing_file.write_text(json.dumps({**SHARING, "pages": ["skills/think"]}))
+    assert read_sharing().pages == ("skills/think",)
 
 
 async def test_a_guest_reads_the_app_guides_in_english_text_even_with_no_pages_lent(
@@ -184,7 +184,7 @@ async def test_a_guest_reads_the_app_guides_in_english_text_even_with_no_pages_l
         tools = await guest.post(MCP, headers=LOGIN, json=rpc(1, "tools/list"))
         guide = await read("guide-guest-app")
         borrowed = await read("guide-borrowed-ai")
-        skill = await read(page_id(field, "skills/hai-write"))
+        skill = await read(page_id(field, "skills/write"))
     listed = {t["name"]: t for t in tools.json()["result"]["tools"]}
     # With no pages lent, reading still serves the guides, and its description names them.
     assert "pages_search" not in listed
@@ -197,17 +197,14 @@ async def test_a_guest_reads_the_app_guides_in_english_text_even_with_no_pages_l
     assert skill.json()["result"]["isError"] is True  # the lent pages stay off
 
 
-@pytest.mark.parametrize("filed", ["skills/hai-write", "skills/write"])
-@pytest.mark.parametrize("lent_as", ["skills/hai-write", "skills/write"])
-def test_a_lent_kit_page_matches_whichever_spelling_the_page_and_the_owner_use(
-    tmp_path, filed, lent_as
-):
+def test_a_lent_kit_page_matches_the_package_the_owner_lent(tmp_path):
+    filed = lent_as = "skills/write"
     mf = memoryfield.MemoryField(tmp_path / "pages", embed)
     try:
         page = mf.write("Turn a transcript into minutes.", metadata={
             "title": "skill: meeting-notes", "category": filed, "generated_by": "test"})
         assert guest_pages.lent(page, (lent_as,))
         assert page.page_id in guest_pages.search(mf, (lent_as,), {"query": "minutes"})
-        assert not guest_pages.lent(page, ("skills/hai-think",))
+        assert not guest_pages.lent(page, ("skills/think",))
     finally:
         mf.close()

@@ -1,5 +1,5 @@
 """The real upstream context window (window.py) and the request's own model, both read
-off the wire instead of trusted from HAI_CONTEXT_WINDOW alone or left unrecorded."""
+off the wire instead of trusted from PRONIS_CONTEXT_WINDOW alone or left unrecorded."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from context.window import CONFIGURED, MEASURED
 from tests.conftest import TOKEN
 
 CHAT = "/v1/chat/completions"
-AUTH = {"x-hai-token": TOKEN, "x-hai-session": "win-1"}
+AUTH = {"x-pronis-token": TOKEN, "x-pronis-session": "win-1"}
 
 
 def payload(*contents: str) -> dict:
@@ -65,7 +65,7 @@ async def test_over_budget_header_still_fires_against_the_measured_window(config
         response = await talk.post(
             CHAT,
             json={"model": "qwen3", "messages": [{"role": "user", "content": long_content}]},
-            headers={"x-hai-token": TOKEN},
+            headers={"x-pronis-token": TOKEN},
         )
 
     assert response.status_code == 200

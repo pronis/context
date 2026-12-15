@@ -45,7 +45,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from context import pronis
-from context.gate import BACKGROUND_PRINCIPALS, Pace
+from context.gate import Pace
 from context.guests import (
     Gate,
     ReleasingStream,
@@ -59,15 +59,15 @@ from context.remotes import tailnet_url
 from context.thinking import StreamFailed, gather
 
 logger = logging.getLogger(__name__)
-DEFAULT_BOXES_FILE = "~/.config/hai/boxes.json"
-DEFAULT_KEY_DIR = "~/.config/hai/credentials"
+DEFAULT_BOXES_FILE = "~/.config/pronis/boxes.json"
+DEFAULT_KEY_DIR = "~/.config/pronis/credentials"
 # The chat model each box last ran, so the guest door still lends it while the box is idle.
-DEFAULT_LAST_FILE = "~/.local/state/hai/box-last.json"
+DEFAULT_LAST_FILE = "~/.local/state/pronis/box-last.json"
 # What each box ran before a guest allowed to pick its model swapped it (`wake`), put back after.
-DEFAULT_SWAP_FILE = "~/.local/state/hai/box-swapped.json"
+DEFAULT_SWAP_FILE = "~/.local/state/pronis/box-swapped.json"
 #: When each box's rest ends (epoch seconds), so a restart right after long work, which is when
 #: git_sync's restart lands (a bench just ended), does not wipe the rest that keeps it cool.
-DEFAULT_REST_FILE = "~/.local/state/hai/box-rest.json"
+DEFAULT_REST_FILE = "~/.local/state/pronis/box-rest.json"
 RESTORE_POLL_S = 30.0
 PREFIX = "box/"
 #: A chat naming this answers on the model running on the owner's box, else on this box's own
@@ -124,19 +124,29 @@ IMAGE_NOTE_TOKENS = 400
 DESCRIBED_MAX = 64
 
 
+REST_MAX_S = 300.0  # the default `rest_max_s`
+PERSON_RUN_S = 180.0  # the default `person_run_s`: an agent turn's calls, about 3 minutes
+
+
 @dataclass(frozen=True)
 class Box:
     name: str
     url: str
     host: str = ""  # a Host header the box routes on, when its gateway needs one
     # The rest after each request (`Pace.take`): at least `pause_s` seconds, and `rest_ratio`
-    # times as long as the box worked. hai-surface writes both into a box it finds.
+    # times as long as the box worked. surface writes both into a box it finds.
     pause_s: float = 0.0
     rest_ratio: float = 0.0
     # A person (the owner, a guest) waits only `person_rest_ratio` of that rest, at most
     # `person_rest_max_s`; the rest of it comes after their request. By default they wait it all.
     person_rest_ratio: float = 1.0
     person_rest_max_s: float = float("inf")
+    # A person's calls in a row skip the rest between them, the rest coming after the run,
+    # while the box has worked under `person_run_s` seconds since it last rested in full.
+    person_run_s: float = PERSON_RUN_S
+    # No rest, carried part included, runs past `rest_max_s` seconds (the owner, 2026-12-12:
+    # the box needs no more than five minutes).
+    rest_max_s: float = REST_MAX_S
     # "tiiny": the Tiiny's USB link and its own routes. "openai": a computer on the tailnet
     # running only an OpenAI-compatible server, spoken to with `/v1/models` and chat alone.
     kind: str = "tiiny"
@@ -159,16 +169,16 @@ def _rest(entry: dict, key: str, most: float, absent: float = 0.0) -> float | No
 
 
 def boxes_path() -> Path:
-    return Path(pronis.env("HAI_BOXES_FILE", DEFAULT_BOXES_FILE)).expanduser()
+    return Path(pronis.env("PRONIS_BOXES_FILE", DEFAULT_BOXES_FILE)).expanduser()
 
 
 def key_path(name: str) -> Path:
-    base = Path(pronis.env("HAI_BOX_KEY_DIR", DEFAULT_KEY_DIR)).expanduser()
+    base = Path(pronis.env("PRONIS_BOX_KEY_DIR", DEFAULT_KEY_DIR)).expanduser()
     return base / f"box-{name}"
 
 
 def last_path() -> Path:
-    return Path(pronis.env("HAI_BOX_LAST_FILE", DEFAULT_LAST_FILE)).expanduser()
+    return Path(pronis.env("PRONIS_BOX_LAST_FILE", DEFAULT_LAST_FILE)).expanduser()
 
 
 def read_last() -> dict[str, dict]:
@@ -183,7 +193,7 @@ def read_last() -> dict[str, dict]:
 
 
 def rest_path() -> Path:
-    return Path(pronis.env("HAI_BOX_REST_FILE", DEFAULT_REST_FILE)).expanduser()
+    return Path(pronis.env("PRONIS_BOX_REST_FILE", DEFAULT_REST_FILE)).expanduser()
 
 
 def read_rest() -> dict[str, float]:
@@ -216,7 +226,7 @@ def write_rest(name: str, until: float) -> None:
 
 
 def swap_path() -> Path:
-    return Path(pronis.env("HAI_BOX_SWAP_FILE", DEFAULT_SWAP_FILE)).expanduser()
+    return Path(pronis.env("PRONIS_BOX_SWAP_FILE", DEFAULT_SWAP_FILE)).expanduser()
 
 
 def read_swapped() -> dict[str, dict]:
@@ -302,10 +312,13 @@ def read_boxes(path: Path | None = None) -> dict[str, Box]:
         ratio = _rest(entry, "rest_ratio", MAX_REST_RATIO)
         share = _rest(entry, "person_rest_ratio", 1.0, 1.0)
         most = _rest(entry, "person_rest_max_s", MAX_PERSON_REST_S, float("inf"))
-        if url and (not host or _HOST.match(host)) and None not in (pause, ratio, share, most):
+        cap = _rest(entry, "rest_max_s", MAX_PERSON_REST_S, REST_MAX_S)
+        run = _rest(entry, "person_run_s", MAX_PERSON_REST_S, PERSON_RUN_S)
+        rests = (pause, ratio, share, most, cap, run)
+        if url and (not host or _HOST.match(host)) and None not in rests:
             found[name] = Box(name, url, host, pause, ratio,  # type: ignore[arg-type]
                               person_rest_ratio=share, person_rest_max_s=most,  # type: ignore[arg-type]
-                              kind=kind)
+                              rest_max_s=cap, person_run_s=run, kind=kind)  # type: ignore[arg-type]
     return found
 
 
@@ -435,7 +448,7 @@ async def as_wav(data: bytes) -> bytes:
     if _heard_as_is(data):
         return data
     # A file, not stdin: an mp4 or m4a recording keeps its index at the end, past a pipe's reach.
-    with tempfile.NamedTemporaryFile(prefix="hai-clip-") as clip:
+    with tempfile.NamedTemporaryFile(prefix="pronis-clip-") as clip:
         clip.write(data)
         clip.flush()
         try:
@@ -540,8 +553,11 @@ class BoxLane:
         """Wait for the box to be free and rested, then hold it (`Pace`): every request that
         makes the box work takes this, whoever sent it; status reads do not. A guest the gate
         admitted takes it `front`, so the gate's order holds on the box too."""
-        person_rest = (box.person_rest_ratio, box.person_rest_max_s) if person else None
-        return await self.gate(box.name).pace.take(box.pause_s, box.rest_ratio, front, person_rest)
+        person_rest = (
+            (box.person_rest_ratio, box.person_rest_max_s, box.person_run_s) if person else None
+        )
+        return await self.gate(box.name).pace.take(box.pause_s, box.rest_ratio, front, person_rest,
+                                                   box.rest_max_s)  # fmt: skip
 
     @staticmethod
     def headers(box: Box) -> dict[str, str]:
@@ -673,7 +689,7 @@ class BoxLane:
                           "computer goes in remotes.json, which fences it", "box_not_owned")
         gate = self.gate(name)
         cut = None
-        person = not (background or who in BACKGROUND_PRINCIPALS)  # benches send no header
+        person = not background
         if person:  # a bench's calls are not him using the box (2026-11-30)
             self._owner_at[name] = time.monotonic()
         if not person:
@@ -1122,7 +1138,7 @@ class BoxLane:
     async def models(self, *, every: bool = False) -> list[dict]:
         """One entry per chat model installed on each box, `loaded` marking the running ones,
         else one greyed entry saying why none. `every` lists the speech, image and other
-        models too (the cockpit's model panel, which removes them): `hai_box.chat` tells them
+        models too (the cockpit's model panel, which removes them): `pronis_box.chat` tells them
         apart, and nothing that routes a chat asks for it."""
         groups = await asyncio.gather(*(self._listing(b, every) for b in read_boxes().values()))
         return [entry for group in groups for entry in group]
@@ -1130,14 +1146,14 @@ class BoxLane:
     async def _listing(self, box: Box, every: bool = False) -> list[dict]:
         def gone(reason: str) -> list[dict]:
             return [{"id": PREFIX + box.name, "object": "model", "owned_by": box.name,
-                     "hai_box": {"box": box.name, "available": False, "reason": reason}}]
+                     "pronis_box": {"box": box.name, "available": False, "reason": reason}}]
 
         if box.kind == "tiiny" and not box_key(box.name):
             return gone("no key yet; paste it in Setup")
         try:
             if box.kind == "openai":
                 return [{"id": f"{PREFIX}{box.name}/{m}", "object": "model", "owned_by": box.name,
-                         "hai_box": {"box": box.name, "available": True, "loaded": True,
+                         "pronis_box": {"box": box.name, "available": True, "loaded": True,
                                      **({"window": w} if (w := self.window(box.name, m)) else {})}}
                         for m in await self.loaded(box)] or gone("lists no model")
             catalogue = await self._get(box, "/api/v1/models/?including_downloading=false")
@@ -1164,7 +1180,7 @@ class BoxLane:
         except ValueError:
             last = None
         return [{"id": f"{PREFIX}{box.name}/{m}", "object": "model", "owned_by": box.name,
-                 "hai_box": {"box": box.name, "available": True, "loaded": m in running,
+                 "pronis_box": {"box": box.name, "available": True, "loaded": m in running,
                              # a running model the catalogue does not list is taken to chat
                              "chat": m in chat or m not in listed,
                              **({"type": t} if isinstance(t := listed.get(m, {}).get("type"), str)
@@ -1216,6 +1232,10 @@ class BoxLane:
     async def _load(self, box: Box, model: str, sleep: Callable) -> Response:
         name = box.name
         try:
+            # Before the running model is stopped: stopping it for a model the box no longer
+            # has leaves the box with no chat model (2026-12-12).
+            if model not in await self.installed(box):
+                return _error(404, f"{model} is not installed on {name}", "model_not_installed")
             running = await self._get(box, "/api/v1/models/running")
             running.raise_for_status()
             instances = (running.json().get("instances") or {}).get("running") or []
@@ -1308,7 +1328,8 @@ class BoxLane:
         return JSONResponse({"removed": model, "box": name,
                              "freed_bytes": size if isinstance(size, int) else 0})
 
-    async def speak(self, request: Request, *, name: str, model: str, voice: str) -> Response:
+    async def speak(self, request: Request, *, name: str, model: str, voice: str,
+                    person: bool) -> Response:  # fmt: skip
         """`POST /v1/audio/speech` from the box: the caller's text, the owner's model and voice
         (a client's own voice names a voice of another engine), always wav, the one format the
         box makes."""
@@ -1326,7 +1347,7 @@ class BoxLane:
             kinds = ", ".join(sorted(SPEECH_FORMATS))
             return _error(400, f"response_format must be one of {kinds}", "invalid_request")
         body = {"model": model, "text": text, "config": {"speaker": voice}}
-        answer = await self._voice(name, model, lambda box: self._client.post(
+        answer = await self._voice(name, model, person, lambda box: self._client.post(
             box.url + SYNTHESIZE_PATH, json=body, headers=self.headers(box),
             timeout=SPEECH_TIMEOUT, auth=None))  # fmt: skip
         if answer.status_code != 200:
@@ -1342,7 +1363,7 @@ class BoxLane:
         return Response(audio, status_code=200, media_type="audio/wav")
 
     async def image(self, request: Request, *, name: str, model: str, guest: str | None = None,
-                    wait_s: float | None = None) -> Response:
+                    wait_s: float | None = None, person: bool) -> Response:
         """`POST /v1/images/generations` from the box, OpenAI-shaped: one PNG, base64 in
         `data[0].b64_json`. The owner's model, never a cloud one. The box runs one request at a
         time and an image blocks every chat for seconds, so unlike speech this holds the box's
@@ -1379,8 +1400,10 @@ class BoxLane:
                 "height": h, "steps": 9, "cfg_scale": 0.7,
                 "seed": str(int.from_bytes(os.urandom(2), "big"))}  # fmt: skip
         gate = self.gate(name)
-        if guest is None:
+        if guest is None and person:
             release = gate.owner_start()
+        elif guest is None:
+            release, _ = await gate.background_start()
         else:
             try:
                 held = await gate.admit_guest(guest, wait_s)
@@ -1388,7 +1411,7 @@ class BoxLane:
                 return _error(503, "the box is busy; retry shortly", "queue_timeout")
             release = functools.partial(gate.release_guest, held)
         try:
-            answer = await self._voice(name, model, lambda box: self._client.post(
+            answer = await self._voice(name, model, person, lambda box: self._client.post(
                 box.url + IMAGE_PATH, json=body, headers=self.headers(box),
                 timeout=IMAGE_TIMEOUT, auth=None), front=guest is not None)  # fmt: skip
         finally:
@@ -1401,7 +1424,7 @@ class BoxLane:
                              "data": [{"b64_json": base64.b64encode(answer.body).decode()}]})
 
     async def transcribe(self, request: Request, *, name: str | None, model: str,
-                         gpu: bool = False) -> Response:
+                         person: bool, gpu: bool = False) -> Response:
         """`POST /v1/audio/transcriptions`: the caller's clip heard by this machine's GPU when
         `gpu`, else (or when it fails with a server error or no answer) by box `name`, the owner's
         model; plain JSON back with the box's glued partials taken out (`unglued`). `name` is None
@@ -1444,7 +1467,7 @@ class BoxLane:
         if answer is None:
             if name is None:
                 return _error(404, "no box is plugged in here", "box_unknown")
-            answer, target = await self._voice(name, model, send), name
+            answer, target = await self._voice(name, model, person, send), name
         if answer.status_code != 200:
             return answer
         logger.info("transcription answered by %s", target)
@@ -1463,14 +1486,15 @@ class BoxLane:
         except httpx.TimeoutException:
             return _error(504, "the GPU transcriber did not answer in time", "gpu_timeout")
         except httpx.HTTPError:
-            return _error(502, "the GPU transcriber is not running (hai-whisper)",
+            return _error(502, "the GPU transcriber is not running (pronis-whisper)",
                           "gpu_unreachable")  # fmt: skip
         if response.status_code >= 500:
             return _error(502, f"the GPU transcriber failed: {response.text[:200]}", "gpu_error")
         return Response(response.content, status_code=response.status_code,
                         media_type=response.headers.get("content-type"))  # fmt: skip
 
-    async def _voice(self, name: str, model: str, send: Callable, front: bool = False) -> Response:
+    async def _voice(self, name: str, model: str, person: bool, send: Callable,
+                     front: bool = False) -> Response:  # fmt: skip
         """One speech call to the box, starting its model first when the box says it is not
         running. Not behind the box's gate: a clip takes a second or two, and the box queues
         a request beside a running chat instead of refusing it (seen 2026-11-08); `image`, which
@@ -1484,7 +1508,7 @@ class BoxLane:
                           "transcript or image", "box_kind")  # fmt: skip
         if not box_key(name):
             return _error(503, f"{name} has no key yet; paste it in Setup", "box_key")
-        free = await self.slot(box, front, person=True)
+        free = await self.slot(box, front, person=person)
         try:
             return await self._voice_once(box, model, send)
         finally:

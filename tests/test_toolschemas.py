@@ -149,7 +149,7 @@ def _step(content: str) -> dict:
 
 async def _forwarded_tools(client, upstream, body: dict) -> list[dict]:
     response = await client.post("/v1/chat/completions", json=body, headers={
-        "Authorization": f"Bearer {TOKEN}", "x-hai-session": "s-toolschemas"})
+        "Authorization": f"Bearer {TOKEN}", "x-pronis-session": "s-toolschemas"})
     assert response.status_code == 200
     return json.loads(upstream.requests[-1].content)["tools"]
 

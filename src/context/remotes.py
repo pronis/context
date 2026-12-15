@@ -9,7 +9,7 @@ no llama key — the peer identifies the caller by the Tailscale login its own s
 The body is egress, so it is redacted, described and ledgered as an egress row before the
 send and resolved after it, as the cloud pass-through lane does (`egress.announce_egress`).
 There is no money to cap and no provenance to filter: the body is the owner's own agent's
-(hai-os D.43), and the friend's box is a machine the owner chose to send it to.
+(the composition D.43), and the friend's box is a machine the owner chose to send it to.
 """
 
 from __future__ import annotations
@@ -35,9 +35,9 @@ from context.egress import (
     settle_egress,
 )
 from context.guests import STRICT_HEADER, ReleasingStream
-from context.wire import wire_field
+from context.wire import both
 
-DEFAULT_REMOTES_FILE = "~/.config/hai/remotes.json"
+DEFAULT_REMOTES_FILE = "~/.config/pronis/remotes.json"
 PREFIX = "shared/"
 #: The first model any remote lends right now, resolved per call (`RemoteLane.first`): a
 #: name a tier can carry without naming a friend (background/tiers.toml `any-shared`).
@@ -56,7 +56,7 @@ LIST_SECONDS = 3.0
 
 
 def remotes_path() -> Path:
-    return Path(pronis.env("HAI_REMOTES_FILE", DEFAULT_REMOTES_FILE)).expanduser()
+    return Path(pronis.env("PRONIS_REMOTES_FILE", DEFAULT_REMOTES_FILE)).expanduser()
 
 
 def tailnet_url(raw: object) -> str | None:
@@ -100,7 +100,7 @@ def read_remotes(path: Path | None = None) -> dict[str, str]:
 
 
 def valid_load(raw: object) -> dict | None:
-    """A friend door's `hai_load`, kept only as far as it checks out: `loaded` a bool and
+    """A friend door's `pronis_load`, kept only as far as it checks out: `loaded` a bool and
     `waiting` a non-negative int, else None (the whole field dropped, never zeros); `busy_until`
     only as an ISO-8601 time still ahead, else left out. An older door sends none: no field."""
     if not isinstance(raw, dict):
@@ -138,16 +138,16 @@ def lent_first(listed: list[dict]) -> dict | None:
     when nothing lends."""
 
     def own(entry: dict) -> bool:
-        return bool(entry["hai_shared"].get("own"))
+        return bool(entry.get("pronis_shared").get("own"))
 
     def busy(entry: dict) -> bool:
         rows = [r for r in listed if own(r) and r["owned_by"] == entry["owned_by"]] \
             if own(entry) else [entry]  # fmt: skip
-        return any((load := r.get("hai_load") or {}).get("waiting") or "busy_until" in load
+        return any((load := r.get("pronis_load") or {}).get("waiting") or "busy_until" in load
                    for r in rows)  # fmt: skip
 
-    lent = [e for e in listed if isinstance(e.get("hai_shared"), dict)
-            and e["hai_shared"].get("available")]  # fmt: skip
+    lent = [e for e in listed if isinstance(e.get("pronis_shared"), dict)
+            and e.get("pronis_shared").get("available")]  # fmt: skip
     mine = [e for e in lent if own(e) and e["id"] == f"{PREFIX}{e['owned_by']}/local"]
     friends = [e for e in lent if not own(e)]
     for group in ([e for e in mine if not busy(e)], [e for e in friends if not busy(e)],
@@ -188,7 +188,10 @@ class RemoteLane:
         return self._windows.get((name, model))
 
     def _barred(self, url: str) -> str | None:
-        """Privacy mode refuses a non-local upstream unless it is named in the exemptions."""
+        """Strict privacy mode refuses a friend's box unless it is named in the exemptions;
+        privacy mode for the cloud only lets it through (a person the owner chose)."""
+        if not self._privacy.strict:
+            return None
         try:
             self._privacy.refuse(service_of(url), "remotes.json")
         except LocalOnlyError as exc:
@@ -228,7 +231,7 @@ class RemoteLane:
         )
         # The only headers that cross: no Authorization of any kind. `auth=None` below also
         # stops the shared client's own backend-key auth from ever applying to this URL.
-        headers = {"content-type": "application/json", STRICT_HEADER: "1"}
+        headers = {"content-type": "application/json", **both(STRICT_HEADER, "1")}
         exchange_id = self._store.begin(
             method="POST",
             path=path,
@@ -329,7 +332,7 @@ class RemoteLane:
         """`any-shared`: the first model a remote lends now, as `shared/<name>/<model>`, in
         `remotes.json` order; None when none answers with one."""
         for entry in await self.models():
-            if entry["hai_shared"]["available"]:
+            if entry.get("pronis_shared")["available"]:
                 return entry["id"]
         return None
 
@@ -344,8 +347,8 @@ class RemoteLane:
                     "id": f"{PREFIX}{name}/{model}",
                     "object": "model",
                     "owned_by": name,
-                    "hai_shared": {"remote": name, "available": True},
-                    **({"hai_load": loads[model]} if model in loads else {}),
+                    "pronis_shared": {"remote": name, "available": True},
+                    **({"pronis_load": loads[model]} if model in loads else {}),
                 }
                 for model in ids
             ]
@@ -354,12 +357,12 @@ class RemoteLane:
                 "id": f"{PREFIX}{name}",
                 "object": "model",
                 "owned_by": name,
-                "hai_shared": {"remote": name, "available": False, "reason": reason},
+                "pronis_shared": {"remote": name, "available": False, "reason": reason},
             }
         ]
 
     async def _ask(self, url: str, name: str) -> tuple[list[str], str, dict[str, dict]]:
-        """The models the remote lends, or why none, and each one's validated `hai_load`
+        """The models the remote lends, or why none, and each one's validated `pronis_load`
         (`valid_load`) when its door sent one. No body and no credential go with it."""
         if self._barred(url) is not None:
             return [], "blocked by privacy mode", {}
@@ -376,7 +379,7 @@ class RemoteLane:
             ids = [m["id"] for m in listed if isinstance(m.get("id"), str)]
             loads = {m["id"]: seen for m in listed
                      if isinstance(m.get("id"), str)
-                     and (seen := valid_load(wire_field(m, "hai_load")))}
+                     and (seen := valid_load(m.get("pronis_load")))}
             for m in listed:
                 if isinstance(size := m.get("context_length"), int) and size > 0 and m["id"] in ids:
                     self._windows[name, m["id"]] = size

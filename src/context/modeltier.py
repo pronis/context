@@ -1,13 +1,13 @@
 """Which instruction-detail tier a model gets, from arithmetic over its own spec —
 never a second model call and never a second tier vocabulary.
 
-EvolveJarvis's `core/types.py` `ModelSpec` already carries `parameter_count_b` and
+engine's `core/types.py` `ModelSpec` already carries `parameter_count_b` and
 `context_length`, and `learning/routing/candidates.py` already names the tier
 vocabulary (`_SMALL_TIERS`/`_LARGE_TIERS`). This module mirrors both rather than
 minting a second meaning of "tier": the shape is copied, not imported, because
 sidecars integrate over the wire, not over cross-repo imports (RULES.md).
 
-`verdict.py` (hai-research) is the house precedent for the selector itself: branch
+`verdict.py` (research) is the house precedent for the selector itself: branch
 on observables, never spend a model call deciding how to spend a model call.
 """
 
@@ -108,8 +108,8 @@ def tier_for(model: str | None) -> str:
     return FULL
 
 
-#: The size a model must name before it codes by default (the owner, 2026-11-22: HAI OS needs
-#: about a 27B model to be useful); `HAI_CODE_MIN_PARAMS_B` changes it, read per call.
+#: The size a model must name before it codes by default (the owner, 2026-11-22: the composition
+#: needs about a 27B model to be useful); `PRONIS_CODE_MIN_PARAMS_B` changes it, read per call.
 CODE_MIN_PARAMS_B = 24.0
 #: The size an unlisted model must name for each other kind (the owner, 2026-11-23: judge a
 #: model by what its size can carry; a 1.7B Lucy can search, a 0.6B can do nothing).
@@ -125,7 +125,7 @@ def _named_size(name: str) -> float | None:
 
 def _kinds_by_size(size: float) -> frozenset[str]:
     try:
-        code_floor = float(pronis.env("HAI_CODE_MIN_PARAMS_B") or CODE_MIN_PARAMS_B)
+        code_floor = float(pronis.env("PRONIS_CODE_MIN_PARAMS_B") or CODE_MIN_PARAMS_B)
     except ValueError:
         code_floor = CODE_MIN_PARAMS_B
     floors = {**KIND_MIN_PARAMS_B, CODE: code_floor}
@@ -141,32 +141,54 @@ def params_b(model: str | None) -> float | None:
 
 
 def capabilities_path() -> Path:
-    return Path(pronis.env("HAI_CAPABILITIES_FILE")
-                or Path.home() / ".config/hai/capabilities.json")
+    return Path(pronis.env("PRONIS_CAPABILITIES_FILE")
+                or Path.home() / ".config/pronis/capabilities.json")
+
+
+def _section(name: str) -> dict:
+    """One object of the owner's `capabilities.json`, read per request; {} when the file or
+    the object is absent (the normal state), or unreadable, which is logged."""
+    path = capabilities_path()
+    try:
+        raw = json.loads(path.read_text())
+        section = raw.get(name, {})
+        if not isinstance(section, dict):
+            raise TypeError(f"{name} is not an object")
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, AttributeError, TypeError) as exc:
+        logger.warning("capabilities %s unreadable (%s); the table's defaults stand", path, exc)
+        return {}
+    return section
+
+
+def ranking() -> tuple[dict[str, list[str]], str | None]:
+    """The owner's "best" settings: `{"prefer": {"<kind>/<weight>": ["<model>", ...]},
+    "routing": {"cloud": "never" | "fallback" | "ranked"}}`. A cell whose value is not a list
+    of names is dropped and logged; the policy is None when unset (route.py's default)."""
+    prefer = {}
+    for cell, names in _section("prefer").items():
+        if isinstance(names, list) and all(isinstance(n, str) for n in names):
+            prefer[cell] = names
+        else:
+            logger.warning("capabilities %s: prefer %r needs a list of model names",
+                           capabilities_path(), cell)
+    policy = _section("routing").get("cloud")
+    return prefer, policy if isinstance(policy, str) else None
 
 
 def _overrides() -> dict[str, frozenset[str]]:
     """The owner's `{"models": {"<id>": ["human", ...]}}`, read per request. No file is the
     normal state. A corrupt file, or one entry with a bad value, is logged and ignored, so
     the table's default stands for it and never "cleared for everything"."""
-    path = capabilities_path()
-    try:
-        raw = json.loads(path.read_text())
-        models = raw["models"]
-        if not isinstance(models, dict):
-            raise TypeError("models is not an object")
-    except FileNotFoundError:
-        return {}
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        logger.warning("capabilities %s unreadable (%s); the table's defaults stand", path, exc)
-        return {}
+    models = _section("models")
     kept: dict[str, frozenset[str]] = {}
     for model, kinds in models.items():
         if isinstance(kinds, list) and all(k in KINDS for k in kinds):
             kept[_name(model)] = frozenset(kinds)
         else:
             logger.warning("capabilities %s: %r needs a list of %s; its default stands",
-                           path, model, ", ".join(KINDS))
+                           capabilities_path(), model, ", ".join(KINDS))
     return kept
 
 
@@ -211,5 +233,6 @@ def cleared(model: str | None, kind: str) -> bool:
 
 
 __all__ = ["CARD_ALIASES", "DEFAULT", "FULL", "ModelSpec", "SIZE", "TABLE", "TERSE", "YOURS",
-           "capabilities_path", "KIND_MIN_PARAMS_B", "clearance", "cleared", "params_b", "spec_for",
+           "capabilities_path", "KIND_MIN_PARAMS_B", "clearance", "cleared", "params_b", "ranking",
+           "spec_for",
            "tier_for"]

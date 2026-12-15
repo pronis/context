@@ -188,7 +188,7 @@ async def test_the_cockpit_reads_the_queue_and_nobody_else_does(config, model, s
 
 async def test_a_background_request_waits_for_the_owner_on_this_card(owner_app, sharing):
     held = owner_app.state.gate.owner_start()
-    background = {"authorization": f"Bearer {TOKEN}", "x-hai-priority": "background"}
+    background = {"authorization": f"Bearer {TOKEN}", "x-pronis-priority": "background"}
     async with talk(owner_app) as c:
         later = asyncio.ensure_future(c.post(CHAT, json=chat(stream=False), headers=background))
         await asyncio.sleep(0.2)
@@ -211,7 +211,7 @@ async def test_an_owner_request_holds_this_card_before_its_own_work_ends(owner_a
 
     gate.clear = slow_work
     owner = {"authorization": f"Bearer {TOKEN}"}
-    background = {**owner, "x-hai-priority": "background"}
+    background = {**owner, "x-pronis-priority": "background"}
     async with talk(owner_app) as c:
         first = asyncio.ensure_future(
             c.post(CHAT, json=chat("owner", stream=False), headers=owner))  # fmt: skip
@@ -279,3 +279,28 @@ async def test_the_queue_shows_a_background_request_and_a_held_cloud_call(config
         idle = (await c.get("/v1/guests/queue", headers=auth)).json()
     assert (busy["card"]["background"], busy["cloud_in_flight"]) == (True, 1)
     assert (idle["card"]["background"], idle["cloud_in_flight"]) == (False, 0)
+
+
+async def test_the_scheduler_reads_only_whether_the_owner_holds_each_model(config, model, sharing):
+    """The job runner starts no model job behind the owner (2026-12-14: a two-hour Red Team
+    scan held the Tiiny and two jobs waited to their kill): it reads one flag per model, never
+    a login."""
+    sharing(background_wait="absolute")
+    tokens = {GATEWAY: TOKEN, SURFACE: "surface-only-secret", "scheduler": "scheduler-secret"}
+    app = create_app(replace(config, tokens=tokens), httpx.AsyncClient(transport=model))
+    gate = app.state.gate
+    auth = {"authorization": "Bearer scheduler-secret"}
+    gate.enqueue_guest("ana@example")
+    async with talk(app) as c:
+        idle = await c.get("/v1/guests/queue", headers=auth)
+        release = gate.owner_start()
+        busy = (await c.get("/v1/guests/queue", headers=auth)).json()
+        release()
+        resting = (await c.get("/v1/guests/queue", headers=auth)).json()
+        sharing(background_wait="turns")
+        turns = (await c.get("/v1/guests/queue", headers=auth)).json()
+    assert idle.json() == {"card": {"owner_holds": False}, "boxes": {}}
+    assert "ana" not in idle.text
+    assert busy["card"]["owner_holds"] is True
+    assert resting["card"]["owner_holds"] is True  # within OWNER_HOLD_S of his last request
+    assert turns["card"]["owner_holds"] is False  # under `turns` a job gets in between

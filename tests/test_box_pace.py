@@ -1,7 +1,7 @@
 """A box answers one request at a time and rests after each (`gate.Pace`, `BoxLane.slot`).
 
 The Tiiny dropped off USB twice on 2026-11-12, each time after about 15 minutes of two to four
-owner requests in flight with no gap between them (hai-context's own exchange log).
+owner requests in flight with no gap between them (context's own exchange log).
 """
 
 from __future__ import annotations
@@ -157,7 +157,7 @@ async def test_the_next_request_waits_out_the_rest_the_box_names(config, llama, 
     from tests.conftest import TOKEN
     from tests.test_box_lane import SURFACE_TOKEN, Net
 
-    box_on(pause_s=0.3)
+    box_on(pause_s=0.3, person_run_s=0)  # a run of no length: every owner call rests
     box = CountingTiiny()
     box.run(QWEN)
     box.go.set()
@@ -176,7 +176,7 @@ async def test_a_guest_on_the_box_waits_for_the_owners_request_on_the_box(
     request (no owner mark) and the guest's reached the box together before."""
     sharing_file.write_text(json.dumps({**SHARING, "boxes": ["tiiny"]}))
     tiiny.run(QWEN)
-    background = {**OWNER, "x-hai-priority": "background"}
+    background = {**OWNER, "x-pronis-priority": "background"}
     async with talk(owner) as o, talk(door) as g:
         first = asyncio.ensure_future(o.post(CHAT, json=box_chat("slow"), headers=background))
         await asyncio.sleep(0.05)
@@ -237,7 +237,7 @@ async def test_a_guest_given_its_turn_goes_before_the_owner_request_that_gave_it
 
 
 async def test_a_rest_a_previous_run_started_still_holds():
-    """2026-11-26: git_sync restarted hai-context minutes after a 70-minute bench call, when the
+    """2026-11-26: git_sync restarted context minutes after a 70-minute bench call, when the
     rest that keeps the box cool is longest, and the restart forgot it."""
     pace = Pace(rest_until=time.time() + 0.3)
     began = time.monotonic()
@@ -298,6 +298,96 @@ async def test_a_persons_wait_is_capped():
     assert time.monotonic() - began < 0.3
 
 
+async def test_the_next_person_does_not_wait_for_rest_an_earlier_one_already_skipped():
+    """2026-12-11: after a 455 s lane call, every voice clip and chat turn waited its share of
+    that same rest again, so a two-call chat answer took 428 s."""
+    pace = Pace()
+    await _worked(pace, 0.5)
+    (await within(pace.take(rest_ratio=1.0, person=(0.2, 10.0))))()  # waits 0.1, skips 0.4
+    began = time.monotonic()
+    for _ in range(4):
+        (await within(pace.take(rest_ratio=1.0, person=(0.2, 10.0))))()
+    assert time.monotonic() - began < 0.1  # their own rest is next to nothing
+    (await within(pace.take()))()  # the skipped rest is still owed before background work
+    assert time.monotonic() - began >= 0.35
+
+
+async def test_a_persons_calls_in_a_row_wait_no_pause_and_the_rest_comes_after_them():
+    """The owner, 2026-12-12: an @axela turn of 16 model calls waited the Tiiny's 5 s pause
+    between every one; the rest belongs after his requests, not between them."""
+    pace = Pace()
+    await _worked(pace, 0.3)
+    # the first waits its share
+    (await within(pace.take(pause_s=0.2, rest_ratio=1.0, person=(0.2, 10.0))))()
+    began = time.monotonic()
+    for _ in range(4):
+        (await within(pace.take(pause_s=0.2, rest_ratio=1.0, person=(0.2, 10.0))))()
+    assert time.monotonic() - began < 0.1  # no pause between one person's calls
+    began = time.monotonic()
+    (await within(pace.take()))()  # background work still waits out the rest owed
+    assert time.monotonic() - began >= 0.19
+
+
+async def test_a_persons_run_past_its_length_rests_once_and_runs_again():
+    """No gap for 15 minutes dropped the Tiiny off USB (2026-11-12): a run rests once past `run`."""
+    pace = Pace()
+    gaps = []
+    for _ in range(4):
+        asked = time.monotonic()
+        release = await within(pace.take(pause_s=0.15, rest_ratio=0.0, person=(0.0, 10.0, 0.25)))
+        gaps.append(time.monotonic() - asked)
+        await asyncio.sleep(0.1)
+        release()
+    # the first waits nothing (fresh box), the second and third run on, the fourth comes after
+    # 0.3 s of work and so waits the pause
+    assert gaps[1] < 0.05 and gaps[2] < 0.05 and gaps[3] >= 0.14, gaps
+
+
+async def test_a_persons_calls_through_the_door_run_back_to_back(config, llama, box_on):
+    from dataclasses import replace
+
+    from context.app import create_app
+    from context.auth import GATEWAY, SURFACE
+    from tests.conftest import TOKEN
+    from tests.test_box_lane import SURFACE_TOKEN, Net
+
+    box_on(pause_s=0.3)
+    box = CountingTiiny()
+    box.run(QWEN)
+    box.go.set()
+    app = create_app(replace(config, tokens={GATEWAY: TOKEN, SURFACE: SURFACE_TOKEN}),
+                     httpx.AsyncClient(transport=Net(llama, box)))  # fmt: skip
+    async with talk(app) as c:
+        for _ in range(3):
+            assert (await within(c.post(CHAT, json=box_chat(), headers=OWNER))).status_code == 200
+    assert box.arrived[2] - box.ended[1] < 0.2  # the run's second and third call skip the pause
+
+
+async def test_rest_people_skip_is_owed_up_to_the_longest_single_rest():
+    """2026-12-12: lane calls counted as the owner each skipped the last one's rest, and the
+    rest owed before background work grew past four hours; the box then took no call at all."""
+    pace = Pace()
+    for _ in range(4):
+        release = await within(pace.take(rest_ratio=1.0, person=(0.0, 0.0)))
+        await asyncio.sleep(0.2)  # each works 0.2 s and skips all the rest before it
+        release()
+    began = time.monotonic()
+    (await within(pace.take()))()
+    waited = time.monotonic() - began
+    assert 0.3 <= waited < 0.5, waited  # its own 0.2 s and one 0.2 s rest owed, not 0.8 s
+
+
+async def test_no_rest_runs_past_its_most_and_a_saved_one_is_cut_to_it():
+    """The owner, 2026-12-12: the box needs no rest over 5 minutes (`rest_max_s`)."""
+    pace = Pace(rest_until=time.time() + 60)  # a rest a run before this one saved
+    began = time.monotonic()
+    release = await within(pace.take(rest_ratio=10.0, rest_max=0.2))
+    assert time.monotonic() - began < 0.3
+    await asyncio.sleep(0.1)  # earns 1 s of rest at ratio 10
+    release()
+    assert pace.snapshot()["rest_s"] <= 0.2
+
+
 async def test_a_person_goes_ahead_of_a_background_request_still_resting():
     pace = Pace()
     await _worked(pace, 0.4)
@@ -322,11 +412,12 @@ def test_the_person_rest_settings_default_to_the_whole_rest_and_are_checked(boxe
 
     write()
     box = read_boxes()["tiiny"]
-    assert (box.person_rest_ratio, box.person_rest_max_s) == (1.0, float("inf"))
-    write(person_rest_ratio=0.2, person_rest_max_s=120)
+    settings = (box.person_rest_ratio, box.person_rest_max_s, box.rest_max_s)
+    assert settings == (1.0, float("inf"), 300.0)
+    write(person_rest_ratio=0.2, person_rest_max_s=120, rest_max_s=300)
     box = read_boxes()["tiiny"]
-    assert (box.person_rest_ratio, box.person_rest_max_s) == (0.2, 120.0)
-    for wrong in ({"person_rest_ratio": 1.5}, {"person_rest_max_s": -1},
+    assert (box.person_rest_ratio, box.person_rest_max_s, box.rest_max_s) == (0.2, 120.0, 300.0)
+    for wrong in ({"person_rest_ratio": 1.5}, {"person_rest_max_s": -1}, {"rest_max_s": -1},
                   {"person_rest_ratio": "0.2"}, {"person_rest_max_s": True}):
         write(**wrong)
         assert "tiiny" not in read_boxes(), wrong

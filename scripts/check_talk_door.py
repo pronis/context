@@ -1,4 +1,4 @@
-"""The door's `/talk` under real uvicorn, against a fake hai-surface: refusals and the kind filter.
+"""The door's `/talk` under real uvicorn, against a fake surface: refusals and the kind filter.
 
 Owner is the test harness login only.
 Run unsandboxed: .venv/bin/python scripts/check_talk_door.py

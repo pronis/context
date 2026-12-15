@@ -1,6 +1,6 @@
-"""The door's `/talk`: the owner's phone relayed to hai-surface's socket, and nobody else.
+"""The door's `/talk`: the owner's phone relayed to surface's socket, and nobody else.
 
-A fake hai-surface is a real `websockets` server on a free port, in a thread of this process.
+A fake surface is a real `websockets` server on a free port, in a thread of this process.
 The owner's login is the test harness's forged one, never a real login.
 """
 
@@ -54,13 +54,21 @@ class FakeSurface:
         asyncio.set_event_loop(self._loop)
 
         async def start():
-            return await serve(self._handler, "127.0.0.1", 0)
+            return await serve(self._handler, "127.0.0.1", 0, close_timeout=0.2)
 
         server = self._loop.run_until_complete(start())
         port = server.sockets[0].getsockname()[1]
         self.url = f"ws://127.0.0.1:{port}/"
         self._ready.set()
         self._loop.run_forever()
+        # Ended here: a handler left pending is collected in whichever later test is running, and
+        # its clean-up cancels that test. Cancelled, not awaited: the phone's side may be gone.
+        server.close()
+        left = asyncio.all_tasks(self._loop)
+        for task in left:
+            task.cancel()
+        self._loop.run_until_complete(asyncio.gather(*left, return_exceptions=True))
+        self._loop.close()
 
     def start(self) -> FakeSurface:
         self._thread.start()
@@ -80,6 +88,8 @@ def surface():
     fake = FakeSurface().start()
     yield fake
     fake._loop.call_soon_threadsafe(fake._loop.stop)
+    fake._thread.join(5)
+    assert not fake._thread.is_alive()
 
 
 def build(config, surface_url: str, tokens: dict[str, str]) -> TestClient:
@@ -114,7 +124,7 @@ def test_refused_before_accept(door, surface, login, origin):
     with pytest.raises(WebSocketDisconnect) as refused, open_talk(door, login, origin):
         pass
     assert refused.value.code == 1008
-    assert surface.got == []  # the door never reached hai-surface
+    assert surface.got == []  # the door never reached surface
 
 
 def test_owner_from_the_app_is_relayed_and_the_token_stays_in_the_door(door, surface):
@@ -147,6 +157,14 @@ def test_only_the_talk_kinds_leave_the_door(door, surface):
         {"type": "chat.stop"},
         {"type": "talk.delete", "id": "t1"},
     ]
+
+
+def test_a_stop_naming_a_talk_crosses_the_door_unchanged(door, surface):
+    """An @jarvis turn is stopped by its talk id: the door relays the frame, field and all."""
+    with open_talk(door) as phone:
+        phone.send_text(json.dumps({"type": "chat.stop", "talk": "t1"}))
+        surface.wait_for(2)
+    assert [json.loads(f) for f in surface.got[1:]] == [{"type": "chat.stop", "talk": "t1"}]
 
 
 def within(seconds: float, fn):

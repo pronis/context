@@ -24,7 +24,8 @@ body, is what the check has to catch.
 
 What this benchmark is and is not: `Qwen3-0.6B-Q8_0.gguf` is a CI fixture, picked because
 it runs cheaply in a script — it is NOT the deployment target. The target is Qwen3.8 27B
-on the Tiiny AI Pocket Lab (arrived August 2026; `HAI OS PRD.md:206` cross-references
+on the Tiiny AI Pocket Lab (arrived August 2026; the product requirements document, line 206,
+cross-references
 Perplexity's Portable Computer running the same 27B on a 128 GB box). Tiiny hardware: 80
 GB LPDDR5X unified memory, partitioned 48 GB to the NPU and 32 GB CPU DRAM, so the
 model's usable budget is the 48 GB NPU share, not the headline 80; 12-core ARMv9.2, ~190
@@ -41,7 +42,7 @@ process, so both live in one Bash call.
 
     python3 scripts/r10_benchmark.py
 
-Env overrides: LLAMA_SERVER_BIN, HAI_R10_MODEL, HAI_R10_LLAMA_PORT.
+Env overrides: LLAMA_SERVER_BIN, PRONIS_R10_MODEL, PRONIS_R10_LLAMA_PORT.
 """
 
 from __future__ import annotations
@@ -70,9 +71,9 @@ LLAMA_SERVER = Path(
     )
 )
 MODEL = Path(
-    pronis.env("HAI_R10_MODEL", str(Path.home() / "Documents/models/Qwen3-0.6B-Q8_0.gguf"))
+    pronis.env("PRONIS_R10_MODEL", str(Path.home() / "Documents/models/Qwen3-0.6B-Q8_0.gguf"))
 )
-PORT = int(pronis.env("HAI_R10_LLAMA_PORT", "18801"))
+PORT = int(pronis.env("PRONIS_R10_LLAMA_PORT", "18801"))
 UPSTREAM = f"http://127.0.0.1:{PORT}"
 # The server's own context, and the ceiling WindowProbe measures via /props: real headroom
 # for the raw prompt this script sends, sized so the "oversized" scenario below still
@@ -264,7 +265,7 @@ def start_llama_server(ctx_size: int = LLAMA_CTX_SIZE) -> subprocess.Popen:
         sys.exit(f"FAIL: llama-server binary not found at {LLAMA_SERVER}")
     if not MODEL.exists():
         sys.exit(f"FAIL: model GGUF not found at {MODEL}")
-    slot_dir = tempfile.mkdtemp(prefix="hai-r10-slots-")
+    slot_dir = tempfile.mkdtemp(prefix="pronis-r10-slots-")
     proc = subprocess.Popen(
         [
             str(LLAMA_SERVER),
@@ -323,7 +324,7 @@ async def run_scenario(
     config = Config(
         upstream=UPSTREAM,
         token="r10-bench-token",
-        db_path=Path(tempfile.mkdtemp(prefix="hai-r10-db-")) / "transcripts.sqlite3",
+        db_path=Path(tempfile.mkdtemp(prefix="pronis-r10-db-")) / "transcripts.sqlite3",
     )
     upstream_client = httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10.0))
     app = create_app(config, upstream_client)
@@ -334,7 +335,7 @@ async def run_scenario(
         response = await talk.post(
             "/v1/chat/completions",
             json=request,
-            headers={"x-hai-token": config.token, "x-hai-session": key},
+            headers={"x-pronis-token": config.token, "x-pronis-session": key},
             timeout=180.0,
         )
         response.raise_for_status()

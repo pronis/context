@@ -212,3 +212,21 @@ async def test_the_owners_engine_gets_a_png_from_the_box_plugged_in_here(owner, 
     assert base64.b64decode(response.json()["data"][0]["b64_json"]) == PNG
     assert len(drawn(tiiny)) == 1
     assert stranger.status_code == 401
+
+
+async def test_an_image_a_job_asks_for_waits_as_background(owner, tiiny, box_on, monkeypatch):
+    """An image counts as the owner's only when a person sent it: a job's takes the gate as
+    background and the box's full rest (2026-12-12, nothing counts as him by default)."""
+    from tests.test_box_speech import BACKGROUND, spy_slot
+
+    tiiny.run(ZIMAGE)
+    asked = spy_slot(owner, monkeypatch)
+    gate = owner.state.boxes.gate("tiiny")
+    owners = []
+    real = gate.owner_start
+    monkeypatch.setattr(gate, "owner_start", lambda *a, **k: owners.append(1) or real(*a, **k))
+    async with talk(owner) as c:
+        response = await within(c.post(IMAGES, headers={**OWNER, **BACKGROUND},
+                                       json={"prompt": "a cat"}))  # fmt: skip
+    assert response.status_code == 200
+    assert (asked, owners) == ([False], [])

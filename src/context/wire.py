@@ -1,26 +1,14 @@
-"""The `x-pronis-*` header and `pronis_*` JSON spellings, read beside the older `x-hai-*`, `hai_*`.
+"""The one hop that still writes an `x-hai-*` header: a call to another person's door.
 
-A peer on an older commit still sends the old names, so every reader of a wire name goes through
-here, new spelling first. Senders keep the old spelling until the shim release ends (plan 8.7).
+A friend's box that has not updated yet reads only the old spelling, and where a missed header
+changes the answer it silently serves another model or queues the call in front. Every other
+reader and sender uses `x-pronis-*` and `pronis_*` alone.
 """
 
 
-def header(headers, name: str, default: str = "") -> str:
-    """The value of header `name` (spelled `x-hai-<x>`), or its `x-pronis-<x>` twin, which wins."""
-    return headers.get(_new(name)) or headers.get(name) or default
+def both(name: str, value: str) -> dict[str, str]:
+    """`x-pronis-<x>` and `x-hai-<x>` set to `value`, for a hop to a friend's box.
 
-
-def has_header(headers, name: str) -> bool:
-    return _new(name) in headers or name in headers
-
-
-def wire_field(row, name: str):
-    """`row["pronis_<x>"]`, else `row["hai_<x>"]`; None when neither.
-
-    `name` is the old spelling, `hai_<x>`."""
-    value = row.get("pronis_" + name.removeprefix("hai_"))
-    return row.get(name) if value is None else value
-
-
-def _new(name: str) -> str:
-    return "x-pronis-" + name[len("x-hai-"):] if name.startswith("x-hai-") else name
+    Used where a missed header changes the answer (strict model, background priority).
+    """
+    return {name: value, "x-hai-" + name.removeprefix("x-pronis-"): value}

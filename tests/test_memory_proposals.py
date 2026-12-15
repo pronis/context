@@ -1,4 +1,4 @@
-"""memory_write goes through the owner's evening review (D.83); `hai-memory write -` does not."""
+"""memory_write goes through the owner's evening review (D.83); `pronis-memory write -` does not."""
 
 from __future__ import annotations
 
@@ -37,6 +37,20 @@ def test_an_ordinary_page_is_written_and_recorded_as_applied(field, proposals_el
     assert record["change"]["page_id"] == page_id
     assert record["change"]["page"]["title"] == "t"
     assert record["id"] in out["content"][0]["text"]
+
+
+def test_a_replacing_write_shows_only_what_changed(field, proposals_elsewhere):
+    body = "line one\nline two\nline three"
+    first = mcp_server.call_tool(field, "memory_write", {"why": "w", "content": body, "title": "t"})
+    old_id = first["content"][0]["text"].split()[1]
+
+    mcp_server.call_tool(field, "memory_write", {
+        "why": "w", "content": body.replace("two", "2"), "title": "t", "replaces": old_id})
+
+    records = _records(proposals_elsewhere)
+    [diff] = [r["diff"] for r in records if r["change"]["page"].get("replaces")]
+    assert "-line two" in diff and "+line 2" in diff
+    assert "+line one" not in diff and "/dev/null" not in diff
 
 
 def test_a_write_carries_its_reason_into_the_review(field, proposals_elsewhere):
@@ -116,9 +130,9 @@ def test_the_cli_delete_removes_a_page_and_rejects_an_unknown_one(field, monkeyp
     assert json.loads(capsys.readouterr().out) == {"deleted": page.page_id}
 
 
-@pytest.mark.skipif(not PROPOSALS_PY.exists(), reason="no hai-os checkout above hai-context")
-def test_a_record_written_here_loads_in_hai_os(proposals_elsewhere):
-    spec = importlib.util.spec_from_file_location("hai_os_proposals", PROPOSALS_PY)
+@pytest.mark.skipif(not PROPOSALS_PY.exists(), reason="no composition checkout above context")
+def test_a_record_written_here_loads_in_the_composition(proposals_elsewhere):
+    spec = importlib.util.spec_from_file_location("composition_proposals", PROPOSALS_PY)
     contract = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(contract)
 
@@ -128,3 +142,34 @@ def test_a_record_written_here_loads_in_hai_os(proposals_elsewhere):
     assert theirs == ours == contract.load(ours["id"])
     assert set(theirs) == {"id", "at", "host", "kind", "state", "title", "why", "source",
                            "change", "diff", "evidence", "history"}
+
+
+@pytest.mark.parametrize(
+    ("made", "picked"),
+    [
+        ((".hai-shared",), ".hai-shared"),
+        ((".pronis-shared",), ".pronis-shared"),
+        ((".hai-shared", ".pronis-shared"), ".pronis-shared"),
+        ((), ".pronis-shared"),
+    ],
+    ids=["only old", "only new", "both", "neither"],
+)
+def test_the_shared_folder_is_picked_at_each_use(tmp_path, monkeypatch, made, picked):
+    root = tmp_path / "root"
+    (root / "memoryfield").mkdir(parents=True)
+    for name in made:
+        (root / name).mkdir()
+    monkeypatch.delenv("PRONIS_PROPOSALS_DIR")
+    monkeypatch.setenv("PRONIS_MEMORYFIELD_SHARED_ROOT", str(root / "memoryfield"))
+    assert proposals.proposals_dir() == root / picked / "proposals"
+
+
+def test_a_link_at_the_new_name_counts_and_a_move_mid_run_is_followed(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    (root / "memoryfield").mkdir(parents=True)
+    (root / ".hai-shared").mkdir()
+    monkeypatch.delenv("PRONIS_PROPOSALS_DIR")
+    monkeypatch.setenv("PRONIS_MEMORYFIELD_SHARED_ROOT", str(root / "memoryfield"))
+    assert proposals.proposals_dir().parent.name == ".hai-shared"
+    (root / ".pronis-shared").symlink_to("nowhere")  # dangling still exists for lexists
+    assert proposals.proposals_dir().parent.name == ".pronis-shared"

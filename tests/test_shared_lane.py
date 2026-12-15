@@ -20,9 +20,10 @@ from starlette.requests import ClientDisconnect
 from context import remotes
 from context.app import create_app
 from context.cloud import CloudConfig
-from context.egress import Privacy
+from context.egress import LOCAL_ONLY_ENV, Privacy
 from context.guests import STRICT_HEADER, create_guest_app
 from context.remotes import read_remotes, shared_target
+from context.wire import both
 from tests.conftest import CLOUD_KEY, TOKEN
 from tests.test_guest_door import (
     CHAT,
@@ -191,12 +192,12 @@ async def test_no_credential_of_this_box_reaches_the_remote(
     await post(
         owner_app,
         asked(),
-        {**OWNER, "x-api-key": TOKEN, "cookie": f"s={TOKEN}", "x-hai-task": "t"},
+        {**OWNER, "x-api-key": TOKEN, "cookie": f"s={TOKEN}", "x-pronis-task": "t"},
     )
 
     assert net.seen, "the request never reached the peer"
     for _, _, headers, body in net.seen:
-        assert {"authorization", "x-api-key", "cookie", "x-hai-task"}.isdisjoint(headers)
+        assert {"authorization", "x-api-key", "cookie", "x-pronis-task"}.isdisjoint(headers)
         assert TOKEN not in str(headers) + body.decode()
         assert LLAMA_KEY not in str(headers) + body.decode()
 
@@ -433,6 +434,26 @@ async def test_privacy_mode_refuses_a_remote_that_is_not_exempt(
     assert len([s for s in net.seen if s[0] == "POST"]) == 1
 
 
+async def test_privacy_mode_for_the_cloud_only_lets_a_friends_box_through(
+    config, remotes_file, net, friend_door
+):
+    """`PRONIS_CONTEXT_LOCAL_ONLY=cloud`, what a new box ships with (pronis D.199): a friend's
+    box is a person the owner chose, so it answers; strict (`=1`) is the test above."""
+    remotes_file.write_text(json.dumps(REMOTES))
+    net.peers[PEER] = Door(friend_door)
+    private = replace(config, upstream="http://127.0.0.1:8080", cloud=CloudConfig(),
+                      privacy=Privacy.from_env({LOCAL_ONLY_ENV: "cloud"}))
+    assert private.privacy.local_only and not private.privacy.strict
+    app = create_app(private, httpx.AsyncClient(transport=net))
+
+    async with talk(app) as client:
+        listed = await within(client.get("/v1/models?shared=only", headers=OWNER))
+    lent = {m["id"]: m["pronis_shared"] for m in listed.json()["data"]}
+
+    assert lent["shared/friend/model-a"].get("available") is not False, lent
+    assert (await post(app, asked())).status_code == 200
+
+
 # --- the strict header on the door ------------------------------------------------------------
 
 
@@ -455,6 +476,22 @@ async def test_a_strict_caller_is_refused_any_model_but_the_loaded_one(
         assert "model-a" in refused.json()["error"]["message"]
     assert exact.status_code == 200 and folded.status_code == 200
     assert len(friend_model.chats) == 2
+
+
+async def test_an_older_friend_box_is_held_to_the_model_it_named_by_its_old_header(
+    friend_door, friend_model, sharing_file
+):
+    """A box before the rename sends only the old spelling; ignoring it serves another model."""
+    sharing_file.write_text(json.dumps(SHARING))
+    old = next(name for name in both(STRICT_HEADER, "1") if name != STRICT_HEADER)
+    async with talk(friend_door) as guest:
+        other = await guest.post(CHAT, headers={**LOGIN, old: "1"},
+                                 json={**chat(), "model": "something-else"})
+        models = await guest.get("/v1/models", headers={**LOGIN, old: "1"})
+
+    assert other.status_code == 404 and other.json()["error"]["code"] == "model_not_found"
+    assert models.status_code == 200
+    assert friend_model.chats == []
 
 
 async def test_without_the_header_a_placeholder_model_is_still_served(
@@ -492,7 +529,7 @@ async def test_the_plain_list_is_the_local_server_and_any_local(
     local = expected.json()["data"]
     assert local and answer.status_code == 200
     assert answer.json()["data"] == [*local, {"id": "any-local", "object": "model",
-                                              "owned_by": "hai-context"}]
+                                              "owned_by": "pronis-context"}]
     assert net.seen == []
 
 
@@ -521,14 +558,14 @@ async def test_a_live_remote_and_a_dead_one_show_in_one_list(owner, remotes_file
         "id": "shared/friend/model-a",
         "object": "model",
         "owned_by": "friend",
-        "hai_shared": {"remote": "friend", "available": True},
-        "hai_load": {"loaded": True, "waiting": 0},  # the friend's door says so, as counts
+        "pronis_shared": {"remote": "friend", "available": True},
+        "pronis_load": {"loaded": True, "waiting": 0},  # the friend's door says so, as counts
     }
     assert entries["shared/eve"] == {
         "id": "shared/eve",
         "object": "model",
         "owned_by": "eve",
-        "hai_shared": {"remote": "eve", "available": False,
+        "pronis_shared": {"remote": "eve", "available": False,
                        "reason": "offline (that box is off, or Tailscale is off on this one)"},
     }
 
@@ -547,9 +584,9 @@ async def test_a_remote_that_refuses_or_shares_nothing_says_so(
         answer = await within(client.get("/v1/models?shared=only", headers=OWNER))
 
     reasons = {
-        m["owned_by"]: m["hai_shared"]["reason"]
+        m["owned_by"]: m["pronis_shared"]["reason"]
         for m in answer.json()["data"]
-        if "reason" in m.get("hai_shared", {})
+        if "reason" in m.get("pronis_shared", {})
     }
     assert reasons == {
         "friend": "shares no model right now",
@@ -573,9 +610,9 @@ async def test_a_slow_remote_is_given_up_on_and_the_others_are_asked_at_once(
         answer = await within(client.get("/v1/models?shared=only", headers=OWNER))
 
     assert time.monotonic() - started < 1.0
-    unavailable = [m for m in answer.json()["data"] if m.get("hai_shared")]
+    unavailable = [m for m in answer.json()["data"] if m.get("pronis_shared")]
     assert len(unavailable) == 3
-    assert {m["hai_shared"]["reason"] for m in unavailable} == {"did not answer in time"}
+    assert {m["pronis_shared"]["reason"] for m in unavailable} == {"did not answer in time"}
 
 
 async def test_the_friends_list_alone_never_asks_the_local_server(
@@ -698,7 +735,7 @@ def test_which_model_names_belong_to_the_lane(model, target):
 async def test_the_window_of_a_lent_model_is_the_one_the_friends_door_lists(
     owner, remotes_file, net
 ):
-    # The friend's door lists `context_length` (guests.py); omp-hai sizes its context by it.
+    # The friend's door lists `context_length` (guests.py); the coding agent sizes by it.
     remotes_file.write_text(json.dumps(REMOTES))
     net.peers[PEER] = Peer(body={"object": "list", "data": [
         {"id": "model-a", "object": "model", "context_length": 65536}]})  # fmt: skip
@@ -714,7 +751,7 @@ async def test_any_shared_from_the_menu_goes_to_a_friend_when_no_box_of_the_owne
     async with talk(owner) as client:
         listed = (await within(client.get("/v1/models?shared=only", headers=OWNER))).json()
     (pick,) = [m for m in listed["data"] if m["id"] == "shared/any"]
-    assert pick["hai_shared"] == {"remote": "friend", "available": True, "any": True,
+    assert pick["pronis_shared"] == {"remote": "friend", "available": True, "any": True,
                                   "label": "model-a"}  # fmt: skip
 
     response = await post(owner, asked(model="shared/any"))
@@ -762,6 +799,32 @@ async def test_the_owners_yes_lets_it_go_to_the_friend(owner, remotes_on, net, f
     # The labels stay home: the friend's door sees neither header.
     (_, _, sent, _) = [s for s in net.seen if s[0] == "POST"][0]
     assert sent and not [name for name in sent if name.endswith(("-taint", "-private-ok"))]
+
+
+@pytest.mark.parametrize("model", ["shared/friend/model-a", "any-shared", "shared/any"])
+async def test_friends_too_lets_a_private_conversation_reach_a_friend_unasked(
+    owner, remotes_on, net, friend_model, sharing_file, model
+):
+    sharing_file.write_text(json.dumps({**SHARING, "private_talks": "friends"}))
+
+    response = await post(owner, asked(model=model), PRIVATE)
+
+    assert response.status_code == 200
+    assert len(friend_model.chats) == 1
+    (_, _, sent, _) = [s for s in net.seen if s[0] == "POST"][0]
+    assert sent and not [name for name in sent if name.endswith(("-taint", "-private-ok"))]
+
+
+@pytest.mark.parametrize("setting", ["this_box", "own_boxes", "yes", True, None])
+async def test_anything_but_friends_too_keeps_asking(
+    owner, remotes_on, friend_model, sharing_file, setting
+):
+    sharing_file.write_text(json.dumps({**SHARING, "private_talks": setting}))
+
+    response = await post(owner, asked(), PRIVATE)
+
+    assert response.json()["error"]["code"] == "private_context"
+    assert friend_model.chats == []
 
 
 @pytest.mark.parametrize("taint", ["", "external,chat"])

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from tests.conftest import TOKEN
 
-AUTH = {"x-hai-token": TOKEN}
+AUTH = {"x-pronis-token": TOKEN}
 
 
 async def test_a_stashed_original_round_trips_through_the_endpoint(app, client):

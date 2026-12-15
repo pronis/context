@@ -41,6 +41,8 @@ from context.config import Config, reviews_path
 from context.gate import (
     PRIORITY_STRICT,
     PRIORITY_TURNS,
+    WAIT_ABSOLUTE,
+    WAIT_TURNS,
     YIELD_EVERYONE,
     YIELD_NOBODY,
     YIELD_OWNER,
@@ -51,7 +53,7 @@ from context.instructions import stamp_system
 from context.memory.memoryfield import MemoryField, field_from_env
 from context.name import NAME
 from context.reviews import Reviews, valid
-from context.wire import header
+from context.wire import both
 
 if TYPE_CHECKING:
     from context.boxes import BoxLane
@@ -59,9 +61,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_SHARING_FILE = "~/.config/hai/sharing.json"
+DEFAULT_SHARING_FILE = "~/.config/pronis/sharing.json"
 LOGIN_HEADER = "tailscale-user-login"
-# What the owner's phone may send to hai-surface through `/talk`; hai-surface's `phone`
+# What the owner's phone may send to surface through `/talk`; surface's `phone`
 # principal enforces the same list, and the door drops the rest before they leave.
 TALK_KINDS = frozenset(
     {"approval", "chat", "chat.stop", "resync", "talk.delete", "talk.list", "talk.new", "talk.open"}
@@ -71,7 +73,15 @@ POLICY_FINISH = "finish"
 POLICY_STOP = "stop"
 # A client that must get the model it named (a box using this one through its shared lane)
 # sends this; the door then refuses any other name instead of serving whatever is loaded.
-STRICT_HEADER = "x-hai-model-strict"
+STRICT_HEADER = "x-pronis-model-strict"
+
+
+def _strict(request) -> bool:
+    """A friend's box older than the rename sends only `x-hai-model-strict`; ignoring it would serve
+    that guest another model without a word, so the door reads both spellings here."""
+    return any(request.headers.get(name, "").strip() == "1" for name in both(STRICT_HEADER, "1"))
+
+
 # The door's limits, each overridable in `sharing.json`. The most one answer may generate:
 # under the `finish` policy the owner waits for it, so it bounds how long a guest holds the
 # model.
@@ -156,8 +166,8 @@ GPU_POLL_S = 5.0
 # Electron app's GPU probe opens only `nvidiactl` and the render node, so it never counts.
 _NVIDIA_DEVICE = re.compile(r"/dev/nvidia\d+")
 # The model's server units, stopped when a game starts; the socket stays, so the next request
-# loads the model again. The same names as hai-surface's `models.UNIT` and `models.PROXY`.
-MODEL_UNITS = ("hai-llama-proxy.service", "hai-llama-server.service")
+# loads the model again. The same names as surface's `models.UNIT` and `models.PROXY`.
+MODEL_UNITS = ("pronis-llama-proxy.service", "pronis-llama-server.service")
 QUEUE_TIMEOUT_ERROR = {
     "error": {
         "message": "the shared model stayed busy too long; try again later",
@@ -202,7 +212,7 @@ class Sharing:
     daily_searches: int = DEFAULT_DAILY_SEARCHES  # per login, through `GET /v1/search`
     # Memoryfield categories lent read-only at `POST /mcp`; `[]` lends none.
     pages: tuple[str, ...] = guest_pages.DEFAULT_PAGES
-    # The owner's hai-research lent as the `research` tool at `POST /mcp` (`guest_research`).
+    # The owner's research lent as the `research` tool at `POST /mcp` (`guest_research`).
     research: bool = True
     # The owner lends transcription (`POST /v1/audio/transcriptions`), by the GPU worker or a
     # lent box, whatever else is lent.
@@ -217,11 +227,17 @@ class Sharing:
     queue_wait_s: int = DEFAULT_QUEUE_WAIT_S
     # Behind whom the owner's background jobs wait for the model (`gate.py`).
     background_yield: str = YIELD_EVERYONE
+    # How background work yields while the owner uses the model: `turns` slips between an owner
+    # job's requests, `absolute` waits until he has been quiet for `gate.OWNER_HOLD_S`.
+    background_wait: str = WAIT_TURNS
     # An owner request cuts a running background one on a box (D.166); off unless he asks.
     owner_first: bool = False
     # An owner request swaps out whatever model a box runs for his, put back once he is quiet
     # `swap_restore_s`; on unless he turns it off: nothing outranks his request.
     owner_swap: bool = True
+    # The Sharing panel's "friends too" (`private_talks`, D.129): a conversation holding the
+    # owner's private material goes to a friend's model without a card; never to a cloud.
+    private_to_friends: bool = False
 
 
 def gpu_users(proc: str | Path = "/proc", ignore: tuple[str, ...] = ()) -> list[str]:
@@ -241,10 +257,11 @@ def gpu_users(proc: str | Path = "/proc", ignore: tuple[str, ...] = ()) -> list[
             comm = (entry / "comm").read_text().strip()
         except (PermissionError, FileNotFoundError, ProcessLookupError, NotADirectoryError):
             continue
-        # The model itself and the embedder (also a llama-server) are the owner's own HAI OS.
+        # The model itself and the embedder (also a llama-server) are the owner's own composition.
         # `comm` is cut at 15 characters, so a name the owner gives matches as a prefix.
-        # The Whisper worker shares the card by design (`gpu_speech.py`).
-        if not comm.startswith(("llama-server", "hai-whisper", *ignore)):
+        # The Whisper worker shares the card by design (`gpu_speech.py`); a voice addon pinned
+        # before the rename still names it `hai-whisper`.
+        if not comm.startswith(("llama-server", "hai-whisper", "pronis-whisper", *ignore)):
             found.append(comm)
     return sorted(set(found))
 
@@ -278,7 +295,7 @@ def left_today(settings: Sharing, login: str, spent: int) -> int | None:
 
 
 def sharing_path() -> Path:
-    return Path(pronis.env("HAI_SHARING_FILE", DEFAULT_SHARING_FILE)).expanduser()
+    return Path(pronis.env("PRONIS_SHARING_FILE", DEFAULT_SHARING_FILE)).expanduser()
 
 
 def read_sharing(path: Path | None = None) -> Sharing:
@@ -336,8 +353,11 @@ def read_sharing(path: Path | None = None) -> Sharing:
         queue_wait_s=_positive(raw.get("queue_wait_s")) or DEFAULT_QUEUE_WAIT_S,
         background_yield=raw["background_yield"]
         if raw.get("background_yield") in (YIELD_OWNER, YIELD_NOBODY) else YIELD_EVERYONE,
+        background_wait=WAIT_ABSOLUTE
+        if raw.get("background_wait") == WAIT_ABSOLUTE else WAIT_TURNS,
         owner_first=raw.get("owner_first") is True,
         owner_swap=raw.get("owner_swap") is not False,
+        private_to_friends=raw.get("private_talks") == "friends",
     )
 
 
@@ -764,11 +784,11 @@ def _stem(name: str) -> str:
     return name[: -len(".gguf")] if name.lower().endswith(".gguf") else name
 
 
-DEFAULT_WINDOW_FILE = "~/.local/state/hai/door-windows.json"
+DEFAULT_WINDOW_FILE = "~/.local/state/pronis/door-windows.json"
 
 
 def window_path() -> Path:
-    return Path(pronis.env("HAI_DOOR_WINDOW_FILE", DEFAULT_WINDOW_FILE)).expanduser()
+    return Path(pronis.env("PRONIS_DOOR_WINDOW_FILE", DEFAULT_WINDOW_FILE)).expanduser()
 
 
 def read_windows() -> dict[str, int]:
@@ -923,11 +943,12 @@ def create_guest_app(
             return _error(429, "daily token cap reached", "daily_cap")
         if request.url.path == "/v1/audio/speech":
             return await boxes.speak(request, name=config.speech_box, model=config.speech_model,
-                                     voice=config.speech_voice)  # fmt: skip
+                                     voice=config.speech_voice, person=True)  # fmt: skip
         # shortcut: a guest whose transcribe_box is a box and who is lent another box hears
         # through `speech_box` only; one setting names one box.
         return await boxes.transcribe(request, name=config.speech_box if lent_box else None,
-                                      model=config.transcribe_model, gpu=gpu)  # fmt: skip
+                                      model=config.transcribe_model, person=True,
+                                      gpu=gpu)  # fmt: skip
 
     async def images(request: Request, settings: Sharing, login: str, *,
                      is_owner: bool = False) -> Response:
@@ -940,7 +961,7 @@ def create_guest_app(
             return _error(429, "daily token cap reached", "daily_cap")
         return await boxes.image(request, name=config.image_box, model=config.image_model,
                                  guest=None if is_owner else login,
-                                 wait_s=settings.queue_wait_s)  # fmt: skip
+                                 wait_s=settings.queue_wait_s, person=True)  # fmt: skip
 
     def update_file(request: Request, login: str, is_owner: bool = False) -> Response:
         """The guest app's updater: `latest.json` and the signed installer it names, read from
@@ -959,6 +980,9 @@ def create_guest_app(
             # The app sends its own version, so this line is how the owner sees an update land.
             logger.info("guest app check: %s runs %s", login,
                         request.query_params.get("current", "unknown")[:32])  # fmt: skip
+        if path.suffix == ".json":
+            # A manifest's URL never changes: without this, an app's cache hides a new release.
+            return FileResponse(path, headers={"cache-control": "no-cache"})
         return FileResponse(path)
 
     def app_readable(request: Request, response: Response) -> Response:
@@ -1083,7 +1107,7 @@ def create_guest_app(
         review is kept without its login, and a log line would put the two side by side."""
         origin = request.headers.get("origin")
         if origin is not None and origin not in guest_engines.APP_ORIGINS:
-            return _error(403, "only the HAI app may send a review", "bad_origin")
+            return _error(403, f"only the {NAME} app may send a review", "bad_origin")
         if request.method == "OPTIONS":
             return engines.preflight(request)
         route = (request.method, request.url.path)
@@ -1126,7 +1150,7 @@ def create_guest_app(
         on is, as counts. Same identity check as a review; nothing here logs or names a login."""
         origin = request.headers.get("origin")
         if origin is not None and origin not in guest_engines.APP_ORIGINS:
-            return _error(403, "only the HAI app may ask", "bad_origin")
+            return _error(403, f"only the {NAME} app may ask", "bad_origin")
         if request.method == "OPTIONS":
             return engines.preflight(request)
         if request.method != "GET":
@@ -1137,7 +1161,7 @@ def create_guest_app(
             return app_readable(request, refusal)
         offers = await boxes.offered(settings.boxes, who in settings.pickers) \
             if boxes is not None and settings.boxes else {}  # fmt: skip
-        strict = header(request.headers, STRICT_HEADER, "").strip() == "1"
+        strict = _strict(request)
         on_box = pick_box(offers, settings, request.query_params.get("model", "").lower(), strict)
         lane = boxes.gate(on_box[0].name) if on_box is not None and boxes is not None else gate
         seen = lane.counts()
@@ -1169,7 +1193,7 @@ def create_guest_app(
             # app's own WebView may call, and a call with no Origin is not a browser's.
             origin = request.headers.get("origin")
             if origin is not None and origin not in guest_engines.APP_ORIGINS:
-                return _error(403, "only the HAI app may call the assistant", "bad_origin")
+                return _error(403, f"only the {NAME} app may call the assistant", "bad_origin")
             response = await agent_call(request, path)
             # The app reads an error only when it may: without this, a refusal or an engine
             # that did not start reads in the WebView as a bare "Failed to fetch".
@@ -1262,7 +1286,7 @@ def create_guest_app(
             return JSONResponse({"object": "list", "data": [
                 {"id": n, "object": "model", **({"context_length": windows[n]}
                                                 if windows.get(n) else {}),
-                 "hai_load": loads[n]}
+                 "pronis_load": loads[n]}
                 for n in names]})  # fmt: skip
         left = left_today(settings, login, usage.spent_today(login))
         if left is not None and left <= 0:
@@ -1282,7 +1306,7 @@ def create_guest_app(
         if body is None:
             return _error(400, "expected a JSON chat body with messages", "invalid_request")
         wanted = str(body.get("model", "")).lower()
-        strict = header(request.headers, STRICT_HEADER, "").strip() == "1"
+        strict = _strict(request)
         from context.boxes import image_count  # boxes.py imports this module
 
         pictured = image_count(body) > 0
@@ -1330,7 +1354,7 @@ def create_guest_app(
         # neither be refused for that guest's chat nor refuse it; the research itself runs one
         # at a time for everyone, so this adds at most one request to a login.
         if hmac.compare_digest(
-            header(request.headers, guest_research.KEY_HEADER, "").encode(),
+            request.headers.get(guest_research.KEY_HEADER, "").encode(),
             lent_research.key.encode(),
         ):
             marks: set[object] = set()
@@ -1521,11 +1545,11 @@ def create_guest_app(
             results = search_results(response.json())
         except (httpx.HTTPError, ValueError) as exc:
             failed, results = type(exc).__name__, []
-        # SearXNG down, or every engine it asks refused it: hai-research's chain, which is ddgs.
+        # SearXNG down, or every engine it asks refused it: research's chain, which is ddgs.
         # An empty later page is the end of the results, not a failure.
         if not results and params.get("pageno", "1") == "1":
             results = search_results(await lent_research.search(params["q"]))
-            logger.info("guest search fell back to hai-research: %d results", len(results))
+            logger.info("guest search fell back to research: %d results", len(results))
         if not results and failed:
             return _error(502, f"the search service did not answer: {failed}", "upstream")
         return JSONResponse({"query": params["q"], "results": results})
