@@ -53,7 +53,9 @@ def test_old_text_goes_and_what_the_call_took_stays(path, counted):
     write(path, OLD, counted=counted)
     write(path, NEW)
     store = TranscriptStore(path)
+    synced = store._db.execute("PRAGMA synchronous").fetchone()
     assert store.drop_text(before=CUT) == 1
+    assert store._db.execute("PRAGMA synchronous").fetchone() == synced != (1,)
     assert store.drop_text(before=CUT) == 0, "a row already emptied came up again"
     assert store.tokens_spent(start="2026-01-01", end="2026-01-31") == 94
     store.close()

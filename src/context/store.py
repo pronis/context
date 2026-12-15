@@ -174,17 +174,24 @@ class TranscriptStore:
             "SELECT id FROM exchanges WHERE text_dropped_at IS NULL AND started_at < ?"
             " ORDER BY started_at LIMIT ?", (before, limit),
         ).fetchall()
-        with self._db:
-            for (exchange_id,) in rows:
-                body = self._db.execute(
-                    "SELECT response_body FROM exchanges WHERE id = ?", (exchange_id,)
-                ).fetchone()[0]
-                self._db.execute(
-                    "UPDATE exchanges SET request_body = x'', response_body = x'', model = ?,"
-                    " prompt_tokens = ?, completion_tokens = ?, total_tokens = ?,"
-                    " text_dropped_at = ? WHERE id = ?",
-                    (*_counts_in(body), _now(), exchange_id),
-                )
+        # Waiting for the disk on each step would hold up every request; an emptying lost to a
+        # power cut is done again, and the log's other writes still wait.
+        synced = self._db.execute("PRAGMA synchronous").fetchone()[0]
+        self._db.execute("PRAGMA synchronous = NORMAL")
+        try:
+            with self._db:
+                for (exchange_id,) in rows:
+                    body = self._db.execute(
+                        "SELECT response_body FROM exchanges WHERE id = ?", (exchange_id,)
+                    ).fetchone()[0]
+                    self._db.execute(
+                        "UPDATE exchanges SET request_body = x'', response_body = x'', model = ?,"
+                        " prompt_tokens = ?, completion_tokens = ?, total_tokens = ?,"
+                        " text_dropped_at = ? WHERE id = ?",
+                        (*_counts_in(body), _now(), exchange_id),
+                    )
+        finally:
+            self._db.execute(f"PRAGMA synchronous = {synced}")
         return len(rows)
 
     def exchanges(self) -> list[sqlite3.Row]:
