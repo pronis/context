@@ -145,7 +145,15 @@ def test_a_row_past_a_day_is_gone_when_the_store_opens(tmp_path):
         assert db.execute("SELECT COUNT(*) FROM reviews").fetchone() == (0,)
 
 
-async def test_the_post_past_the_hourly_limit_is_429(door, tmp_path):
+async def test_the_post_past_the_hourly_limit_is_429(door, tmp_path, monkeypatch):
+    started = datetime.now(UTC)
+
+    class Clock(datetime):  # the limit counts per clock hour, and a run can cross one
+        @classmethod
+        def now(cls, tz=None):
+            return started
+
+    monkeypatch.setattr("context.guests.datetime", Clock)
     assert REVIEWS_PER_HOUR == 600  # room for a guest's whole earlier history at once
     for _ in range(REVIEWS_PER_HOUR):
         assert (await post(door)).status_code == 204

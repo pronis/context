@@ -148,8 +148,10 @@ class Config:
             raise ConfigError(
                 f"PRONIS_TOOL_COMPACT_SHARE={self.tool_compact_share!r} is not between 0 and 1"
             )
-        if self.chat_text_days < 0:
-            raise ConfigError(f"PRONIS_CHAT_TEXT_DAYS={self.chat_text_days!r} is below 0")
+        if not 0 <= self.chat_text_days <= 36500:  # refuses nan and inf too
+            raise ConfigError(
+                f"PRONIS_CHAT_TEXT_DAYS={self.chat_text_days!r} is not between 0 and 36500"
+            )
         if self.doubleshot_when not in DOUBLESHOT_WHEN_VALUES:
             raise ConfigError(
                 f"PRONIS_DOUBLESHOT_WHEN={self.doubleshot_when!r} is not one of"

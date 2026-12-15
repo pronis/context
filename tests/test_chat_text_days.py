@@ -95,10 +95,11 @@ def test_the_days_total_is_read_off_the_index(path):
 @pytest.mark.parametrize(("days", "left"), [(0.0, b'{"messages": []}'), (7.0, b"")])
 async def test_the_service_drops_text_only_when_the_box_set_a_limit(config, days, left):
     write(config.db_path, OLD)
+    write(config.db_path, OLD)
     app = create_app(replace(config, chat_text_days=days))
     async with app.router.lifespan_context(app):
-        await asyncio.sleep(0.05)
-    assert [r["request_body"] for r in rows(config.db_path)] == [left]
+        await asyncio.sleep(0.2)
+    assert [r["request_body"] for r in rows(config.db_path)] == [left, left]
 
 
 def test_the_limit_is_read_from_the_environment_and_off_by_default(tmp_path):
@@ -107,5 +108,19 @@ def test_the_limit_is_read_from_the_environment_and_off_by_default(tmp_path):
     env = {"PRONIS_TOKEN_FILE": str(token), "PRONIS_TOKEN_DIR": str(tmp_path / "none")}
     assert Config.from_env(env).chat_text_days == 0
     assert Config.from_env({**env, "PRONIS_CHAT_TEXT_DAYS": "7"}).chat_text_days == 7
-    with pytest.raises(ConfigError):
-        Config.from_env({**env, "PRONIS_CHAT_TEXT_DAYS": "-1"})
+    for wrong in ("-1", "inf", "nan", "1e9"):
+        with pytest.raises(ConfigError):
+            Config.from_env({**env, "PRONIS_CHAT_TEXT_DAYS": wrong})
+
+
+@pytest.mark.parametrize("body", [
+    b'data: {"model": "qwen", "choices": []}\n\ndata: {"model": "qwen", "choices": [{}]}\n\n',
+    b'{"model": "qwen", "choices": []}',
+])  # fmt: skip
+def test_a_reply_that_counted_nothing_still_keeps_its_model(path, body):
+    store = TranscriptStore(path)
+    xid = store.begin(method="POST", path="/", upstream="u", headers={}, body=b"{}")
+    store.finish(xid, status=200, headers={}, body=body)
+    store.close()
+    (row,) = rows(path)
+    assert (row["model"], row["prompt_tokens"], row["total_tokens"]) == ("qwen", None, 0)

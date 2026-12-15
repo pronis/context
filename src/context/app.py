@@ -2201,15 +2201,16 @@ def create_app(
                              "sorted_by": sorted_by})
 
     async def drop_old_text() -> None:
-        """Empty the log's text past its days: a few rows at a time, so no request waits on it."""
+        """Empty the log's text past its days: one row at a time, as the write runs on the loop
+        every request streams through (a thread would share its connection's transactions)."""
         while True:
             before = datetime.now(UTC) - timedelta(days=config.chat_text_days)
             try:
-                dropped = store.drop_text(before=before.isoformat())
-            except sqlite3.OperationalError as exc:  # another process holds the file: next hour
+                dropped = store.drop_text(before=before.isoformat(), limit=1)
+            except sqlite3.Error as exc:  # another process holds the file, say: next hour
                 logger.warning("chat log text not dropped: %s", exc)
                 dropped = 0
-            await asyncio.sleep(0.2 if dropped else 3600)
+            await asyncio.sleep(0.02 if dropped else 3600)
 
     @asynccontextmanager
     async def lifespan(_: Starlette) -> AsyncIterator[None]:

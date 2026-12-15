@@ -71,18 +71,22 @@ def _counts_in(body: bytes | None) -> tuple[str | None, int | None, int | None, 
         payload = None
     if payload is None:
         for line in reversed(body.split(b"\n")):
-            if not line.startswith(b"data:") or b'"usage"' not in line:
+            if not line.startswith(b"data:") or (payload and b'"usage"' not in line):
                 continue
             try:
                 frame = json.loads(line[5:].strip())
             except (ValueError, UnicodeDecodeError):
                 continue
-            if isinstance(frame, dict) and isinstance(frame.get("usage"), dict):
+            if not isinstance(frame, dict):
+                continue
+            payload = payload or frame  # a reply that counted nothing still names its model
+            if isinstance(frame.get("usage"), dict):
                 payload = frame
                 break
-    usage = payload.get("usage") if isinstance(payload, dict) else None
-    if not isinstance(usage, dict):
+    if not isinstance(payload, dict):
         return None, None, None, 0
+    usage = payload.get("usage")
+    usage = usage if isinstance(usage, dict) else {}
     prompt, completion, total = (
         value if isinstance(value := usage.get(key), int) else None
         for key in ("prompt_tokens", "completion_tokens", "total_tokens")
