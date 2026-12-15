@@ -66,7 +66,10 @@ LOGIN_HEADER = "tailscale-user-login"
 # What the owner's phone may send to surface through `/talk`; surface's `phone`
 # principal enforces the same list, and the door drops the rest before they leave.
 TALK_KINDS = frozenset(
-    {"approval", "chat", "chat.stop", "resync", "talk.delete", "talk.list", "talk.new", "talk.open"}
+    {
+        "approval", "chat", "chat.regenerate", "chat.stop", "resync",
+        "talk.delete", "talk.list", "talk.new", "talk.open",
+    }  # fmt: skip
 )
 TALK_FRAME_BYTES = 256 * 1024
 POLICY_FINISH = "finish"
@@ -1072,7 +1075,7 @@ def create_guest_app(
                         except ValueError:
                             frame = None
                         kind = frame.get("type") if isinstance(frame, dict) else None
-                        if kind in TALK_KINDS:
+                        if isinstance(kind, str) and kind in TALK_KINDS:
                             await surface.send(raw)
                         else:
                             logger.debug("talk: dropped a phone frame of kind %r", str(kind)[:40])
