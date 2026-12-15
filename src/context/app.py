@@ -22,9 +22,10 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response, Strea
 from starlette.routing import Route
 
 from context import pronis, thinking, toolcalls
-from context.auth import CREDENTIAL_HEADERS, GATEWAY, SURFACE, principal, redact
+from context.auth import GATEWAY, MASKED_HEADERS, SCHEDULER, SURFACE, principal, redact
 from context.boxes import ANY_LOCAL, BoxLane, box_target, read_boxes, read_last
 from context.cloud import (
+    PASSTHROUGH_ONLY,
     PASSTHROUGH_PURPOSE,
     PASSTHROUGH_RESERVE_USD,
     PRINCIPAL_PURPOSES,
@@ -86,7 +87,7 @@ from context.ledger import (
     Ledger,
     local_today,
 )
-from context.modeltier import CARD_ALIASES, cleared
+from context.modeltier import CARD_ALIASES, cleared, params_b, ranking
 from context.own import FALL_THROUGH, OwnLane, Tailnet, any_local, card_name
 from context.policy import HISTORY, RETRIEVED
 from context.refine import CloudRefiner, Refiner
@@ -100,14 +101,15 @@ from context.remotes import (
 )
 from context.retry import CONTEXT_LENGTH_STATUSES, compact_body, is_context_length_error
 from context.reviews import Reviews
+from context.route import Candidate, choose, sorted_as
 from context.scroll import ScrollStore, Turn, message_text, session_key
 from context.slots import SlotClient, slot_filename
+from context.sorter import sort
 from context.store import TranscriptStore
 from context.tokenjuice import JuiceStash, parse_range, squeeze
 from context.tokens import TokenCounter, estimate
 from context.toolschemas import compact_tools
 from context.window import WindowProbe
-from context.wire import has_header, header
 
 logger = logging.getLogger(__name__)
 
@@ -117,11 +119,11 @@ BUSY_MAX_S = 48 * 3600
 BUSY_MAX_MODELS = 50
 #: Where the declared ends are kept, so a restart of this service (a sync, the cockpit's restart
 #: button) does not forget a long job that is still running.
-DEFAULT_BUSY_FILE = "~/.local/state/hai/busy.json"
+DEFAULT_BUSY_FILE = "~/.local/state/pronis/busy.json"
 
 
 def busy_path() -> Path:
-    return Path(pronis.env("HAI_BUSY_FILE", DEFAULT_BUSY_FILE)).expanduser()
+    return Path(pronis.env("PRONIS_BUSY_FILE", DEFAULT_BUSY_FILE)).expanduser()
 
 
 def _until_or_refusal(raw: object) -> float | None | Response:
@@ -180,11 +182,11 @@ def write_busy(name: str, until: float | None, label: str,
 
 # R4 decides to escalate and says so on these headers; this port only carries the verdict
 # (RULES, "one escalation contract"). No header, no cloud call — ever.
-ESCALATE_HEADER = "x-hai-escalate"
-REASON_HEADER = "x-hai-escalate-reason"
-TASK_HEADER = "x-hai-task"
+ESCALATE_HEADER = "x-pronis-escalate"
+REASON_HEADER = "x-pronis-escalate-reason"
+TASK_HEADER = "x-pronis-task"
 #: On every completion this proxy serves: the upstream model id that answered (D.150).
-ANSWERED_BY_HEADER = "x-hai-answered-by"
+ANSWERED_BY_HEADER = "x-pronis-answered-by"
 
 # Headers that describe this hop only; the ones below are re-derived by the next hop.
 HOP_BY_HOP = {
@@ -397,7 +399,7 @@ def assistant_reply(body: bytes, content_type: str) -> str:
 def local_day_bounds() -> tuple[str, str]:
     """Today, in the machine's own local timezone, as the UTC ISO strings
     `TranscriptStore.tokens_spent` compares `started_at` against. A daily token budget
-    (hai-os R9) means the owner's day, not UTC's, so the boundary is drawn here rather
+    (the composition R9) means the owner's day, not UTC's, so the boundary is drawn here rather
     than left implicit in whatever timezone the caller happens to be in. Always "now",
     never an arbitrary named day: a fixed offset taken from the current moment is only
     correct for today — a day picked across a DST change would need the offset that
@@ -424,7 +426,7 @@ async def _with_any_local(answer: StreamingResponse) -> Response:
     if not isinstance(rows, list):
         return Response(raw, status_code=200, media_type=answer.media_type)
     if ANY_LOCAL not in [r.get("id") for r in rows if isinstance(r, dict)]:
-        rows.append({"id": ANY_LOCAL, "object": "model", "owned_by": "hai-context"})
+        rows.append({"id": ANY_LOCAL, "object": "model", "owned_by": "pronis-context"})
     return JSONResponse(listed)
 
 
@@ -463,7 +465,7 @@ def _forwarded_request_headers(request: Request) -> list[tuple[str, str]]:
     return [
         (k, v)
         for k, v in request.headers.items()
-        if k.lower() not in HOP_BY_HOP and k.lower() not in CREDENTIAL_HEADERS
+        if k.lower() not in HOP_BY_HOP and k.lower() not in MASKED_HEADERS
     ]
 
 
@@ -476,7 +478,7 @@ def _returned_response_headers(response: httpx.Response) -> dict[str, str]:
 # against the upstream (window.py now does, where /props exists) — so this never refuses or
 # edits the forwarded body over budget. It only tells whoever reads response headers that the
 # local tracking already disagreed with what shipped.
-BUDGET_HEADER = "X-HAI-Context-Over-Budget"
+BUDGET_HEADER = "x-pronis-context-over-budget"
 
 
 def _with_budget_header(
@@ -496,9 +498,10 @@ def create_app(
 ) -> Starlette:
     # Privacy mode refuses to construct, never merely to call: both upstreams are checked
     # here, at boot, and the error names the service and the config line that enables it.
-    if not is_local(config.upstream):
+    # Cloud only fences the cloud: a model box on the LAN or tailnet is the owner's own.
+    if config.privacy.strict and not is_local(config.upstream):
         config.privacy.refuse(
-            service_of(config.upstream), f"HAI_CONTEXT_UPSTREAM={config.upstream}"
+            service_of(config.upstream), f"PRONIS_CONTEXT_UPSTREAM={config.upstream}"
         )
     store = TranscriptStore(config.db_path)
     scroll = ScrollStore(config.db_path, window_tokens=config.window_tokens)
@@ -509,21 +512,28 @@ def create_app(
     # Shared with the guest door (guests.py): it is how the door sees the owner's requests.
     gate = gate or Gate()
     client.auth = BackendKey(config.upstream)
-    counter = TokenCounter(client, config.upstream)
+    counter = TokenCounter(client, config.upstream, config.llama_backend)
     window_probe = WindowProbe(client, config.upstream, config.window_tokens)
     slots = SlotClient(client, config.upstream, n_parallel=config.slot_parallel)
-    # The proxy-wide privacy mode governs; `CloudUpstream.__init__` is where it refuses. The
-    # cloud upstream is built only when there is a key, so a private box with no cloud
-    # configured has nothing to refuse and boots.
+    # The proxy-wide privacy mode governs. A key under privacy mode leaves the cloud off and
+    # the box answering locally (privacy mode ships on, and a key may be added later, pronis
+    # D.199); both cloud lanes then answer 503 `privacy_mode` with `cloud_held`.
+    # `CloudUpstream.__init__` still refuses, should anything else try to build one.
     cloud_config = replace(config.cloud, privacy=config.privacy)
-    cloud = CloudUpstream(client, cloud_config) if cloud_config.configured else None
+    cloud_held = cloud_config.configured and config.privacy.held(
+        cloud_config.service,
+        "the cloud key in CREDENTIALS_DIRECTORY/openrouter or OPENROUTER_API_KEY")
+    if cloud_held:
+        logger.warning("the cloud is off: %s", cloud_held)
+    cloud = CloudUpstream(client, cloud_config) if cloud_config.configured and not cloud_held \
+        else None
     def caps_now() -> Caps:
         """The caps in force for this call: the owner's published numbers over
         the configured ones, field by field.
 
         Resolved per call, not at startup. The dial is where he sets them
         (`background/trust.py` presets a set per level and the cockpit edits
-        any of the three), `hai-surface` writes `cloud.CAPS_FILE`, and this
+        any of the three), `surface` writes `cloud.CAPS_FILE`, and this
         reads it — so moving the dial moves the cap without a restart, which
         it could not do until 2026-09-17.
         """
@@ -553,7 +563,7 @@ def create_app(
     # or the policy is on and cloud is configured; either way it only ever runs when
     # `config.doubleshot_when` says to fire for this turn.
     doubleshot = doubleshot_refiner
-    if doubleshot is None and config.doubleshot_when != DOUBLESHOT_OFF and cloud_config.configured:
+    if doubleshot is None and config.doubleshot_when != DOUBLESHOT_OFF and cloud is not None:
         doubleshot = CloudRefiner(cloud_config)
     # concepts.py's composition seam: which sources are enabled is config, the concepts
     # themselves are data a caller supplies (no corpus reader lives in this sidecar).
@@ -739,6 +749,8 @@ def create_app(
                     {"purpose": r.purpose, "model": r.model} for r in config.cloud.routes
                 ],
                 "local_only": config.privacy.local_only,
+                # Strict privacy refuses friends' boxes too; `cloud` mode lets them through.
+                "strict": config.privacy.local_only and config.privacy.strict,
                 "calls": ledger.entries(),
                 "egress": ledger.egress_entries(),
                 "chain": {
@@ -770,6 +782,11 @@ def create_app(
         who = principal(request.headers, config.tokens)
         if who is None:
             return _error(401, "local token missing or wrong", "invalid_api_key")
+        if who == SCHEDULER:
+            # The job runner's model-box check: one flag per model, never a login.
+            return JSONResponse({"card": {"owner_holds": gate.owner_holds()},
+                                 "boxes": {name: {"owner_holds": box_lane.gate(name).owner_holds()}
+                                           for name in read_boxes()}})  # fmt: skip
         if who != SURFACE:
             return _error(
                 403, f"principal {who!r} may not read the guest queue: that is the {SURFACE}'s",
@@ -1007,16 +1024,19 @@ def create_app(
         principal may use the proxy, but a leaked token cannot buy cloud tokens for
         anything wider than its own job. The refusal is here, at the one door into the
         lane, rather than at the call sites that reach it."""
-        if who != GATEWAY and purpose not in PRINCIPAL_PURPOSES.get(who, ()):
+        if who != GATEWAY and (who in PASSTHROUGH_ONLY
+                               or purpose not in PRINCIPAL_PURPOSES.get(who, ())):
             return _error(
                 403,
                 f"principal {who!r} may not escalate to the cloud for {purpose!r}: that lane"
                 f" is the {GATEWAY}'s, and cloud.PRINCIPAL_PURPOSES names what else may use it",
                 "principal_forbidden",
             )
-        reason = header(request.headers, REASON_HEADER, "").strip() or "unstated"
-        task = header(request.headers, TASK_HEADER, "").strip() or key
-        if not config.cloud.configured:
+        reason = request.headers.get(REASON_HEADER, "").strip() or "unstated"
+        task = request.headers.get(TASK_HEADER, "").strip() or key
+        if cloud_held:
+            return _error(503, cloud_held, "privacy_mode")
+        if cloud is None:
             return _error(
                 503,
                 "no cloud upstream configured: the key is read at start from systemd-creds"
@@ -1029,7 +1049,7 @@ def create_app(
             return _error(
                 400,
                 f"no pinned model for purpose {purpose!r} (known: {known};"
-                " 'auto' needs HAI_CLOUD_ALLOW_AUTO=1) — a call whose model we cannot name"
+                " 'auto' needs PRONIS_CLOUD_ALLOW_AUTO=1) — a call whose model we cannot name"
                 " in advance does not leave",
                 "unknown_purpose",
             )
@@ -1174,7 +1194,7 @@ def create_app(
         model is one of a named few, the secrets pass runs over what actually goes on the
         wire, the descriptor is written before the send and resolved against the model that
         answered, the caps refuse the call rather than notice it afterwards, and the ledger
-        gets a row whether it left or not (hai-os D.43).
+        gets a row whether it left or not (the composition D.43).
 
         What does not survive is provenance: these messages never went through
         `scroll.retrieve`, so nothing here can say a tool result did not read the private
@@ -1188,6 +1208,8 @@ def create_app(
                 f" {GATEWAY}'s, and cloud.PRINCIPAL_PURPOSES names what else may use it",
                 "principal_forbidden",
             )
+        if cloud_held:
+            return _error(503, cloud_held, "privacy_mode")
         if cloud is None:
             return _error(
                 503,
@@ -1196,8 +1218,8 @@ def create_app(
                 "cloud_unconfigured",
             )
         model = str(payload.get("model") or "")
-        task = header(request.headers, TASK_HEADER, "").strip() or key
-        reason = header(request.headers, REASON_HEADER, "").strip() or "an agent's own request"
+        task = request.headers.get(TASK_HEADER, "").strip() or key
+        reason = request.headers.get(REASON_HEADER, "").strip() or "an agent's own request"
 
         # The exit half of the fence, over the body that actually goes on the wire.
         redactions, prompt_tokens = redact_messages(payload)
@@ -1336,18 +1358,15 @@ def create_app(
         and a background request sent meanwhile went first (2026-11-11)."""
         release = None
         # A background request waits its own turn in the lane; a mark here would hold it.
-        if principal(request.headers, config.tokens) is not None and not is_background(
-            request.headers
-        ):
+        who = principal(request.headers, config.tokens)
+        if who is not None and not is_background(request.headers, who):
             model = request_model(await request.body())
             if (target := box_target(model)) is not None:
-                # A bench's request waits its own turn in the lane too (`BACKGROUND_PRINCIPALS`).
-                if not is_background(request.headers, principal(request.headers, config.tokens)):
-                    release = box_lane.gate(target[0]).owner_start(counted=False)
+                release = box_lane.gate(target[0]).owner_start(counted=False)
             elif (
                 request.method == "POST"
                 and request.url.path.endswith("/chat/completions")
-                and not has_header(request.headers, ESCALATE_HEADER)
+                and ESCALATE_HEADER not in request.headers
                 and model != ANY_LOCAL  # resolved later, to a box or to this card
                 and model != ANY_SHARED  # resolved later, to a friend's door
                 and shared_target(model) is None
@@ -1367,7 +1386,7 @@ def create_app(
             answer.headers[ANSWERED_BY_HEADER] = served
         if isinstance(answer, StreamingResponse) and thinking.lane_of(
             principal(request.headers, config.tokens) or "",
-            header(request.headers, TASK_HEADER, "").strip(),
+            request.headers.get(TASK_HEADER, "").strip(),
         ) == thinking.CHAT:
             answer.body_iterator = cut_off(answer.body_iterator)
         return answer
@@ -1405,7 +1424,7 @@ def create_app(
             return _error(401, "local token missing or wrong", "invalid_api_key")
 
         messages = chat_messages(request, body)
-        background = is_background(request.headers)
+        background = is_background(request.headers, who)
         key = None
         tracked_tokens = None
         model = None
@@ -1424,7 +1443,7 @@ def create_app(
             # What we are about to forward, by our own count — the header below compares
             # this against the configured window, never against what the upstream actually has.
             tracked_tokens = scroll.live_tokens(key)
-            purpose = header(request.headers, ESCALATE_HEADER, "").strip()
+            purpose = request.headers.get(ESCALATE_HEADER, "").strip()
             if purpose:
                 return await escalate(request, key, purpose, who)
             # Four additive rewrites of the same parsed payload, none touching the scroll
@@ -1457,8 +1476,8 @@ def create_app(
             # loop already carries its persona from the builder, and a caller
             # that names no audience keeps exactly today's behaviour.
             if isinstance(payload, dict) and isinstance(payload.get("messages"), list):
-                audience = resolve_audience(header(request.headers, AUDIENCE_HEADER), who)
-                kind = (header(request.headers, KIND_HEADER) or "").strip().lower() or None
+                audience = resolve_audience(request.headers.get(AUDIENCE_HEADER, ""), who)
+                kind = (request.headers.get(KIND_HEADER, "") or "").strip().lower() or None
                 identified = inject_identity(payload["messages"], audience, kind=kind)
                 if identified is not payload["messages"]:
                     payload["messages"] = identified
@@ -1495,15 +1514,15 @@ def create_app(
                     events,
                     caps_now(),
                     key,
-                    header(request.headers, TASK_HEADER, "").strip() or key,
+                    request.headers.get(TASK_HEADER, "").strip() or key,
                 )
             ):
                 payload_changed = True
             # The owner's chat is told which model answers and where (objective 3, 2026-11-12):
             # the engine cannot know, since the lane is picked here, after it asked.
             # A caller naming an audience is composed a persona here, so it is not the engine.
-            chat_lane = thinking.lane_of(who, header(request.headers, TASK_HEADER, "").strip()) \
-                == thinking.CHAT and not header(request.headers, AUDIENCE_HEADER)
+            chat_lane = thinking.lane_of(who, request.headers.get(TASK_HEADER, "").strip()) \
+                == thinking.CHAT and not request.headers.get(AUDIENCE_HEADER, "")
 
             def where(answering: str, place: str) -> Any:
                 # The engine's chat always opens on its system prompt; a bare body is a script's.
@@ -1516,7 +1535,7 @@ def create_app(
 
             # A request that names its kind of work is served only by a model cleared for it
             # (D.150); a header outside `KINDS` is no kind, so it is not checked.
-            need = (header(request.headers, KIND_HEADER) or "").strip().lower()
+            need = (request.headers.get(KIND_HEADER, "") or "").strip().lower()
             need = need if need in KINDS else None
 
             def not_cleared(name: str | None, named: bool = False) -> JSONResponse | None:
@@ -1535,8 +1554,10 @@ def create_app(
                 return refused
 
             # A conversation holding the owner's notes, messages or mail leaves the owner's
-            # computers only with a yes, which the engine asks for on this refusal.
+            # computers only with a yes, which the engine asks for on this refusal. "friends
+            # too" in the Sharing panel is that yes given once for friends' models.
             private = private_unapproved(request.headers)
+            friend_private = "" if private and read_sharing().private_to_friends else private
 
             def kept_home(where_to: str) -> JSONResponse:
                 return _error(403, f"this conversation holds the owner's private material"
@@ -1557,7 +1578,7 @@ def create_app(
             # `any-shared` is whichever model a remote lends right now, so a tier can carry it
             # without a friend's name (a bench-only tier, D.141).
             if model == ANY_SHARED and isinstance(payload, dict):
-                if private:
+                if friend_private:
                     return kept_home("a friend's model")
                 if (lent := await remote_lane.first()) is None:
                     return _error(503, "no remote lends a model right now", "model_not_found")
@@ -1567,10 +1588,11 @@ def create_app(
             # The menu's "any shared": one of the owner's boxes or a friend's, free first.
             if model == ANY_LENT and isinstance(payload, dict):
                 listing = await lent_listing()
-                if private:
+                if friend_private:
                     # Only the owner's own boxes: a friend's is never picked for it unasked.
-                    listing = [e for e in listing if isinstance(e.get("hai_shared"), dict)
-                               and e["hai_shared"].get("own")]
+                    listing = [e for e in listing
+                               if isinstance(e.get("pronis_shared"), dict)
+                               and e.get("pronis_shared").get("own")]
                     if lent_first(listing) is None:
                         return kept_home("a friend's model (none of the owner's own boxes is free)")
                 if (found := lent_first(listing)) is None:
@@ -1590,7 +1612,7 @@ def create_app(
                         payload=where(target[1], f"{target[0]}, another of the owner's computers"),
                         background=background,
                     )
-                if private:
+                if friend_private:
                     return kept_home(f"{target[0]}, a computer a friend lends the owner")
                 return await remote_lane.chat(
                     name=target[0],
@@ -1598,8 +1620,8 @@ def create_app(
                     payload=where(target[1], f"{target[0]}, a computer a friend lends the owner"),
                     path=path,
                     key=key,
-                    task=header(request.headers, TASK_HEADER, "").strip() or key,
-                    reason=header(request.headers, REASON_HEADER, "").strip()
+                    task=request.headers.get(TASK_HEADER, "").strip() or key,
+                    reason=request.headers.get(REASON_HEADER, "").strip()
                     or "an agent's own request on a shared model",
                     who=who,
                 )
@@ -1649,13 +1671,13 @@ def create_app(
                 payload = where(card, "the owner's own computer, this one")
                 payload_changed = True
             if isinstance(payload, dict) and thinking.turn_on(
-                payload, who, header(request.headers, TASK_HEADER, "").strip()
+                payload, who, request.headers.get(TASK_HEADER, "").strip()
             ):
                 thinking_on = payload_changed = True
             # The engine's chat asks for a whole reply. Read as a stream it is the same
             # reply, and the reasoning can be shown while it is written.
             if (messages is not None and isinstance(payload, dict) and not payload.get("stream")
-                    and thinking.lane_of(who, header(request.headers, TASK_HEADER, "").strip())
+                    and thinking.lane_of(who, request.headers.get(TASK_HEADER, "").strip())
                     == thinking.CHAT):
                 payload["stream"] = True
                 payload["stream_options"] = {"include_usage": True}
@@ -2019,11 +2041,12 @@ def create_app(
         if shared not in ("only", "boxes", "installed"):
             answer = await proxy(request)
             # This box's llama-server off (a box that loads no model of its own) with a box
-            # plugged in: `any-local` still answers there, so the engine's probe must not fail.
-            if (answer.status_code >= 500 and read_boxes()
-                    and principal(request.headers, config.tokens) is not None):
+            # plugged in, or another box lending one: `any-local` or a `shared/` model still
+            # answers, so the engine's probe must not fail and hold every message as offline.
+            if (answer.status_code >= 500 and principal(request.headers, config.tokens) is not None
+                    and (read_boxes() or read_remotes() or await own_lane.nodes())):
                 return JSONResponse({"object": "list", "data": [
-                    {"id": ANY_LOCAL, "object": "model", "owned_by": "hai-context"}]})
+                    {"id": ANY_LOCAL, "object": "model", "owned_by": "pronis-context"}]})
             if answer.status_code == 200 and isinstance(answer, StreamingResponse) \
                     and principal(request.headers, config.tokens) is not None:  # fmt: skip
                 return await _with_any_local(answer)
@@ -2035,9 +2058,9 @@ def create_app(
             return JSONResponse({"object": "list", "data": boxed})
         listed = await lent_listing()
         if (found := lent_first(listed)) is not None:
-            shown = found["hai_shared"].get("label") or shared_target(found["id"])[1]
+            shown = found.get("pronis_shared").get("label") or shared_target(found["id"])[1]
             listed.append({"id": ANY_LENT, "object": "model", "owned_by": found["owned_by"],
-                           "hai_shared": {"remote": found["owned_by"], "available": True,
+                           "pronis_shared": {"remote": found["owned_by"], "available": True,
                                           "any": True, "label": shown}})  # fmt: skip
         listed += await box_lane.models() if read_boxes() else []
         return JSONResponse({"object": "list", "data": listed})
@@ -2079,23 +2102,27 @@ def create_app(
 
     async def speech(request: Request) -> Response:
         """The owner's box speaks or transcribes for a local service (`speech_box`)."""
-        if principal(request.headers, config.tokens) is None:
+        who = principal(request.headers, config.tokens)
+        if who is None:
             return _error(401, "local token missing or wrong", "invalid_api_key")
+        person = not is_background(request.headers, who)
         if request.url.path.endswith("/speech"):
-            return await box_lane.speak(request, name=config.speech_box,
-                                        model=config.speech_model, voice=config.speech_voice)
+            return await box_lane.speak(request, name=config.speech_box, model=config.speech_model,
+                                        voice=config.speech_voice, person=person)  # fmt: skip
         return await box_lane.transcribe(request, name=config.speech_box,
-                                         model=config.transcribe_model,
+                                         model=config.transcribe_model, person=person,
                                          gpu=config.transcribe_box == "gpu")  # fmt: skip
 
     async def image(request: Request) -> Response:
         """A picture for a local service (the owner's engine): the box plugged in here
         (`image_box`), else one another of his nodes holds, as `any-local` finds a chat model."""
-        if principal(request.headers, config.tokens) is None:
+        who = principal(request.headers, config.tokens)
+        if who is None:
             return _error(401, "local token missing or wrong", "invalid_api_key")
         if config.image_box in read_boxes():
-            answer = await box_lane.image(request, name=config.image_box,
-                                          model=config.image_model)  # fmt: skip
+            person = not is_background(request.headers, who)
+            answer = await box_lane.image(request, name=config.image_box, model=config.image_model,
+                                          person=person)  # fmt: skip
             if answer.status_code not in FALL_THROUGH:
                 return answer
         return await own_lane.image(request, config.image_box)
@@ -2119,6 +2146,57 @@ def create_app(
             return _error(400, "expected a JSON body naming the model to load", "invalid_request")
         return await own_lane.load(request.path_params["name"], model)
 
+    async def route(request: Request) -> Response:
+        """`{"kind", "weight", "local_only"?, "last"?}` -> the model "best" sends this turn to,
+        with the reason line (pronis D.200). With no kind, `{"text", "image"?}` is sorted by the
+        rules (`sorter.sort`). `last` is the talk's previous answer (`model`, `kind`, `weight`),
+        which the turn keeps when it can (route.choose). Read only: nothing is loaded, restored
+        or woken."""
+        if principal(request.headers, config.tokens) is None:
+            return _error(401, "local token missing or wrong", "invalid_api_key")
+        try:
+            asked = await request.json()
+        except ValueError:
+            asked = None
+        if not isinstance(asked, dict):
+            return _error(400, "expected a JSON object with kind and weight", "invalid_request")
+        local_only = asked.get("local_only")
+        if config.privacy.local_only:
+            local_only = "privacy mode"
+        elif not (isinstance(local_only, str) and local_only.strip()):
+            local_only = None
+        candidates = []
+        for row in await box_lane.models():
+            info = row.get("pronis_box") or {}
+            if info.get("available") and info.get("chat", True):
+                candidates.append(Candidate(row["id"], bool(info.get("loaded")), info["box"]))
+        for row in await own_lane.models():
+            info = row.get("pronis_shared") or {}
+            # A box another of the owner's computers holds; its card names no model to judge.
+            if info.get("available") and "/box/" in row["id"]:
+                candidates.append(Candidate(row["id"], bool(info.get("loaded")), info["remote"]))
+        stem = await card_name(client, config)
+        candidates.append(Candidate(CARD_ALIASES[0], bool(stem), "this computer",
+                                    size=params_b(stem or "nemotron-3-nano-4b"), stem=stem or None))
+        prefer, policy = ranking()
+        sorted_by = "caller"
+        if asked.get("kind") is None and isinstance(asked.get("text"), str):
+            found = sort(asked["text"], image=asked.get("image") is True)
+            asked = {**asked, "kind": found[0], "weight": found[1]}
+            sorted_by = "rules"
+        kind, weight = sorted_as(asked.get("kind"), asked.get("weight"))
+        cell = f"{kind}/{weight}"
+        last = asked.get("last")
+        last = (last.get("model"), last.get("kind"), last.get("weight")) \
+            if isinstance(last, dict) else None
+        lane = cloud_config.passthrough if cloud is not None else ()
+        picked = choose(kind, weight, candidates, prefer=prefer.get(cell),
+                        policy=policy, local_only=local_only, last=last,
+                        cloud_model=lane[0] if lane else None, cloud_slugs=lane)
+        return JSONResponse({"model": picked.model, "kind": picked.kind, "weight": picked.weight,
+                             "reason": picked.reason, "cloud": picked.cloud,
+                             "sorted_by": sorted_by})
+
     @asynccontextmanager
     async def lifespan(_: Starlette) -> AsyncIterator[None]:
         try:
@@ -2141,6 +2219,7 @@ def create_app(
             Route("/v1/context/sessions/{session}", session_view),
             Route("/v1/context/juice/{digest}", juice_retrieve),
             Route("/v1/cloud/ledger", cloud_ledger),
+            Route("/v1/route", route, methods=["POST"]),
             Route("/v1/cloud/egress", egress_stream),
             Route("/v1/chat/reasoning", reasoning_stream),
             Route("/v1/chat/stop", chat_stop, methods=["POST"]),

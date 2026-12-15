@@ -1,4 +1,4 @@
-"""The token meter (hai-os R9): `usage.total_tokens` summed out of recorded exchanges,
+"""The token meter (the composition R9): `usage.total_tokens` summed out of recorded exchanges,
 never estimated. `TranscriptStore.tokens_spent` is the primitive; `/v1/tokens/spent` is
 how this repo already exposes a read-only view of its own recorded state.
 """

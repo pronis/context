@@ -52,6 +52,19 @@ async def test_a_guest_gets_the_manifest_and_the_installer_and_the_check_is_logg
     assert "guest app check: friend@github runs 1.0.5" in caplog.text
 
 
+async def test_a_manifest_is_never_answered_from_a_cache(door, folder):
+    # The app asks the same URL each time: a cached manifest hid a release on the FP5 for days.
+    (folder / "android.json").write_text(json.dumps({"version": "1.0.6", "url": "u"}))
+    async with talk(door) as guest:
+        names = ("latest.json", "android.json")
+        manifests = [await guest.get(f"/updates/{n}", headers=LOGIN) for n in names]
+        installer = await guest.get("/updates/OpenJarvis_1.0.6_x64-setup.exe", headers=LOGIN)
+
+    assert [m.status_code for m in manifests] == [200, 200]
+    assert [m.headers.get("cache-control") for m in manifests] == ["no-cache", "no-cache"]
+    assert installer.headers.get("cache-control") is None
+
+
 @pytest.mark.parametrize(
     "path",
     ["/updates/", "/updates/missing.exe", "/updates/../secret.txt", "/updates/%2E%2E/secret.txt",

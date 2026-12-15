@@ -34,7 +34,7 @@ async def test_unauthenticated_request_is_refused(client, upstream, app):
         {"authorization": f"Bearer {TOKEN}x"},
         {"authorization": TOKEN},
         {"api-key": ""},
-        {"x-hai-token": "guessed"},
+        {"x-pronis-token": "guessed"},
         {},
     ],
 )
@@ -51,7 +51,7 @@ async def test_wrong_or_missing_credential_is_refused(client, upstream, headers)
         {"authorization": f"Bearer {TOKEN}"},
         {"api-key": TOKEN},
         {"x-api-key": TOKEN},
-        {"x-hai-token": TOKEN},
+        {"x-pronis-token": TOKEN},
     ],
 )
 async def test_shared_local_token_accepted_as_api_key_or_bearer(client, upstream, headers):
@@ -79,7 +79,7 @@ async def test_request_is_forwarded_verbatim_without_the_local_credential(client
 async def test_the_backend_key_replaces_the_callers_credential_upstream(
     client, upstream, backend_key_file
 ):
-    # llama-server asks this key of every caller (hai-os machine/boot/llama-key.sh); the
+    # llama-server asks this key of every caller (the composition machine/boot/llama-key.sh); the
     # proxy presents it, never the caller's own token.
     backend_key_file.parent.mkdir()
     backend_key_file.write_text("backend-secret\n")
@@ -107,7 +107,7 @@ async def test_the_backend_key_never_reaches_another_host(config, upstream, back
 async def test_upstream_response_is_returned_unchanged(client, upstream):
     upstream.chunks = [b'data: {"a":1}\n\n', b"data: [DONE]\n\n"]
 
-    response = await client.post(CHAT, json=PAYLOAD, headers={"x-hai-token": TOKEN})
+    response = await client.post(CHAT, json=PAYLOAD, headers={"x-pronis-token": TOKEN})
 
     assert response.status_code == 200
     assert response.headers["content-type"] == "text/event-stream"
@@ -129,7 +129,7 @@ async def test_stream_is_passed_through_chunk_by_chunk(app, upstream):
         "query_string": b"",
         "root_path": "",
         "scheme": "http",
-        "headers": [(b"x-hai-token", TOKEN.encode()), (b"content-type", b"application/json")],
+        "headers": [(b"x-pronis-token", TOKEN.encode()), (b"content-type", b"application/json")],
         "client": ("127.0.0.1", 40000),
         "server": ("127.0.0.1", 18701),
     }
@@ -175,7 +175,7 @@ async def test_exchange_is_recorded_verbatim_with_the_credential_redacted(client
 async def test_upstream_failure_is_reported_and_recorded(client, upstream, app):
     upstream.error = httpx.ConnectError("connection refused")
 
-    response = await client.post(CHAT, json=PAYLOAD, headers={"x-hai-token": TOKEN})
+    response = await client.post(CHAT, json=PAYLOAD, headers={"x-pronis-token": TOKEN})
 
     assert response.status_code == 502
     (recorded,) = app.state.store.exchanges()
@@ -188,7 +188,7 @@ async def test_upstream_status_and_error_body_are_preserved(client, upstream):
     upstream.headers = {"content-type": "application/json"}
     upstream.chunks = [b'{"error":"bad model"}']
 
-    response = await client.post(CHAT, json=PAYLOAD, headers={"x-hai-token": TOKEN})
+    response = await client.post(CHAT, json=PAYLOAD, headers={"x-pronis-token": TOKEN})
 
     assert response.status_code == 400
     assert response.json() == {"error": "bad model"}
@@ -198,7 +198,7 @@ async def test_any_v1_path_is_proxied_so_a_core_can_just_point_its_base_url_here
     upstream.headers = {"content-type": "application/json"}
     upstream.chunks = [b'{"data":[]}']
 
-    response = await client.get("/v1/models", headers={"x-hai-token": TOKEN})
+    response = await client.get("/v1/models", headers={"x-pronis-token": TOKEN})
 
     assert response.status_code == 200
     assert str(upstream.requests[0].url) == "http://upstream.invalid:8080/v1/models"
@@ -229,7 +229,7 @@ async def test_over_budget_forwarded_response_carries_the_warning_header(config,
         response = await client.post(
             CHAT,
             json={"model": "qwen3", "messages": [{"role": "user", "content": long_content}]},
-            headers={"x-hai-token": TOKEN},
+            headers={"x-pronis-token": TOKEN},
         )
 
     assert response.status_code == 200
@@ -245,7 +245,7 @@ async def test_under_budget_forwarded_response_carries_no_warning_header(config,
         response = await client.post(
             CHAT,
             json={"model": "qwen3", "messages": [{"role": "user", "content": "hi"}]},
-            headers={"x-hai-token": TOKEN},
+            headers={"x-pronis-token": TOKEN},
         )
 
     assert response.status_code == 200

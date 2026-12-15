@@ -77,7 +77,7 @@ def test_a_kind_outside_the_list_is_refused():
         sections.kind_of("../owner")
 
 
-@pytest.mark.skipif(not COMPOSE.is_file(), reason="not inside the hai-os composition")
+@pytest.mark.skipif(not COMPOSE.is_file(), reason="not inside the composition")
 @pytest.mark.parametrize("text", CASES)
 @pytest.mark.parametrize("kind", [None, *sections.KINDS])
 @pytest.mark.parametrize("audience", ["owner", "trusted", "unknown"])

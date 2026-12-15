@@ -31,7 +31,6 @@ from urllib.parse import urlsplit
 from context import pronis
 from context.policy import IDENTITY, RETRIEVED, TASK
 from context.tokens import estimate
-from context.wire import header
 
 LOCAL = "local"
 # Prefixes, matched against a turn's provenance tag. `texting:whatsapp`, `texting:discord`,
@@ -39,7 +38,7 @@ LOCAL = "local"
 # is the last place that still knows which folder a chunk came from, a missed folder sends
 # the owner's own notes to a cloud provider, and the only cost of excluding one that turns
 # out to be shareable is that the cloud sees less context — an asymmetric bet that always
-# favors the wider prefix. `hai_texting.cloud_fence` made the same call for its own tags.
+# favors the wider prefix. `texting`'s cloud fence made the same call for its own tags.
 CLOUD_EXCLUDED_PROVENANCE = ("texting:", "vault:")
 
 # Ordered: the longest, most specific shapes first, so a key is redacted as a key rather
@@ -67,8 +66,11 @@ PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 # counts as egress here, same as the public internet.
 LOCAL_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "0.0.0.0"})
 
-LOCAL_ONLY_ENV = "HAI_CONTEXT_LOCAL_ONLY"
-EXEMPT_ENV = "HAI_CONTEXT_LOCAL_ONLY_EXEMPT"
+LOCAL_ONLY_ENV = "PRONIS_CONTEXT_LOCAL_ONLY"
+CLOUD_ONLY = "cloud"
+EXEMPT_ENV = "PRONIS_CONTEXT_LOCAL_ONLY_EXEMPT"
+#: Privacy mode only refuses, so a box that still sets it under the old name keeps it (F7b rule a).
+OLD_LOCAL_ONLY_ENV = "HAI_CONTEXT_LOCAL_ONLY"
 
 # Ordered, low to high; `raised` never runs off the end.
 RISK_LEVELS = ("low", "medium", "high", "critical")
@@ -100,27 +102,40 @@ class Privacy:
 
     local_only: bool = False
     exempt: tuple[str, ...] = ()
+    #: Whether friends' boxes (`remotes.json`) are refused too. `PRONIS_CONTEXT_LOCAL_ONLY=cloud`
+    #: refuses the cloud only, what a new box ships with (pronis D.199); `1`, the meaning it
+    #: always had, and any other word refuse both.
+    strict: bool = True
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Privacy:
         env = os.environ if env is None else env
         names = pronis.env_in(env, EXEMPT_ENV, "")
+        value = pronis.env_in(env, LOCAL_ONLY_ENV)
+        value = (env.get(OLD_LOCAL_ONLY_ENV, "") if value is None else value).strip().lower()
         return cls(
-            local_only=pronis.env_in(env, LOCAL_ONLY_ENV, "") == "1",
+            local_only=value not in ("", "0"),
             exempt=tuple(name.strip() for name in names.split(",") if name.strip()),
+            strict=value != CLOUD_ONLY,
+        )
+
+    def held(self, service: str, enabled_by: str) -> str | None:
+        """Why this service may not be constructed, naming what to change; None if it may."""
+        if not self.local_only or service in self.exempt:
+            return None
+        mode = "1" if self.strict else CLOUD_ONLY
+        return (
+            f"privacy mode ({LOCAL_ONLY_ENV}={mode}) refuses to construct the non-local upstream"
+            f" {service!r}, enabled by {enabled_by}. Remove that line, unset {LOCAL_ONLY_ENV},"
+            f" or name the service in {EXEMPT_ENV} (exemptions now:"
+            f" {', '.join(self.exempt) or 'none'})."
         )
 
     def refuse(self, service: str, enabled_by: str) -> None:
         """Raise unless this service may be constructed. Called from the constructor of the
         upstream itself, so the refusal happens at boot and names what to change."""
-        if not self.local_only or service in self.exempt:
-            return
-        raise LocalOnlyError(
-            f"privacy mode ({LOCAL_ONLY_ENV}=1) refuses to construct the non-local upstream"
-            f" {service!r}, enabled by {enabled_by}. Remove that line, unset {LOCAL_ONLY_ENV},"
-            f" or name the service in {EXEMPT_ENV} (exemptions now:"
-            f" {', '.join(self.exempt) or 'none'})."
-        )
+        if (why := self.held(service, enabled_by)) is not None:
+            raise LocalOnlyError(why)
 
 
 @dataclass(frozen=True)
@@ -262,19 +277,21 @@ def provenance_of(message: dict) -> str:
 # The engine names what a conversation holds of the owner's: notes, messages, mail, or what
 # looks like PII or a secret. Such a conversation never leaves the owner's own computers, to a
 # friend's box or a cloud model, unless the engine asked and the owner said yes.
-# Spelled the old way for wire.header, which also reads (and prefers) x-pronis-taint and
-# x-pronis-private-ok, the spelling the engine sends.
-TAINT_HEADER = "x-hai-taint"
-PRIVATE_OK_HEADER = "x-hai-private-ok"
+# The label is read in its old spelling too: an engine process still on the code from before the
+# rename sends only that one, and missing it would let private text out. The owner's yes is not.
+TAINT_HEADER = "x-pronis-taint"
+OLD_TAINT_HEADER = "x-hai-taint"
+PRIVATE_OK_HEADER = "x-pronis-private-ok"
 PRIVATE_LABELS = frozenset({"user_private", "pii", "secret"})
 PRIVATE_REFUSAL = "private_context"
 
 
 def private_unapproved(headers: Mapping[str, str]) -> str:
     """The private labels a request carries without the owner's yes, joined; "" when none."""
-    said = {label.strip().lower() for label in header(headers, TAINT_HEADER).split(",")}
+    sent = f"{headers.get(TAINT_HEADER, '')},{headers.get(OLD_TAINT_HEADER, '')}"
+    said = {label.strip().lower() for label in sent.split(",")}
     labels = said & PRIVATE_LABELS
-    if not labels or header(headers, PRIVATE_OK_HEADER).strip() == "1":
+    if not labels or headers.get(PRIVATE_OK_HEADER, "").strip() == "1":
         return ""
     return ", ".join(sorted(labels))
 

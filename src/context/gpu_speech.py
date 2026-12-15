@@ -1,4 +1,4 @@
-"""Transcription on this machine's GPU: the hai-whisper worker, socket-activated on 18714.
+"""Transcription on this machine's GPU: the pronis-whisper worker, socket-activated on 18714.
 
 The worker keeps one Whisper model on the card. A small model fits beside the chat model; one
 that does not makes the door take a lease on the card gate (`Gate.lease`): requests in flight
@@ -30,7 +30,7 @@ DEFAULT_NEED_MIB = 5000
 # Covers a cold start and a long clip; the worker answers one request at a time.
 TIMEOUT = httpx.Timeout(120.0, connect=5.0)
 # Stopped after a swap, so the chat model can load again into the room the worker held.
-WHISPER_UNITS = ("hai-whisper-proxy.service", "hai-whisper.service")
+WHISPER_UNITS = ("pronis-whisper-proxy.service", "pronis-whisper.service")
 
 
 async def free_mib() -> int | None:

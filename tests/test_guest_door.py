@@ -331,10 +331,10 @@ async def test_the_window_is_listed_awake_and_still_known_asleep(config, sharing
 
     assert awake.json()["data"] == [
         {"id": "model-a", "object": "model", "context_length": 65536,
-         "hai_load": {"loaded": True, "waiting": 0}}]
+         "pronis_load": {"loaded": True, "waiting": 0}}]
     assert asleep.json()["data"] == [
         {"id": "model-a", "object": "model", "context_length": 65536,
-         "hai_load": {"loaded": False, "waiting": 0}}]  # asleep: listed, not loaded
+         "pronis_load": {"loaded": False, "waiting": 0}}]  # asleep: listed, not loaded
     assert asked == []
 
 
@@ -858,12 +858,12 @@ def test_a_program_the_owner_names_as_fine_does_not_count(tmp_path, sharing):
     (tmp_path / "proc" / "10" / "comm").write_text("game\n")
     (tmp_path / "proc" / "10" / "fd" / "0").symlink_to("/dev/nvidia0")
     (tmp_path / "proc" / "11" / "fd").mkdir(parents=True)
-    (tmp_path / "proc" / "11" / "comm").write_text("hai_voice\n")
+    (tmp_path / "proc" / "11" / "comm").write_text("pronis_voice\n")
     (tmp_path / "proc" / "11" / "fd" / "0").symlink_to("/dev/nvidia0")
-    sharing(gpu_ignore=["hai_voice", 7])
+    sharing(gpu_ignore=["pronis_voice", 7])
 
-    assert read_sharing().gpu_ignore == ("hai_voice",)
-    assert gpu_users(tmp_path / "proc") == ["game", "hai_voice"]
+    assert read_sharing().gpu_ignore == ("pronis_voice",)
+    assert gpu_users(tmp_path / "proc") == ["game", "pronis_voice"]
     assert gpu_users(tmp_path / "proc", ignore=read_sharing().gpu_ignore) == ["game"]
 
 

@@ -74,7 +74,7 @@ def test_from_env_reads_the_directory(tmp_path):
     store(tmp_path, gateway="g", senses="n")
 
     config = Config.from_env(
-        {"HAI_TOKEN_DIR": str(tmp_path / "tokens"), "HAI_CONTEXT_DB": str(tmp_path / "db")}
+        {"PRONIS_TOKEN_DIR": str(tmp_path / "tokens"), "PRONIS_CONTEXT_DB": str(tmp_path / "db")}
     )
 
     assert config.tokens == {"gateway": "g", "senses": "n"}
@@ -87,7 +87,7 @@ def test_the_presented_token_names_its_principal():
     tokens = {"gateway": "g", "surface": "s"}
 
     assert principal({"authorization": "Bearer s"}, tokens) == "surface"
-    assert principal({"x-hai-token": "g"}, tokens) == "gateway"
+    assert principal({"x-pronis-token": "g"}, tokens) == "gateway"
 
 
 def test_an_unknown_token_names_nobody():
@@ -115,8 +115,8 @@ async def peers(two_principals):
 def escalation(token: str, purpose: str = "reason") -> dict:
     return {
         "authorization": f"Bearer {token}",
-        "x-hai-session": "s1",
-        "x-hai-escalate": purpose,
+        "x-pronis-session": "s1",
+        "x-pronis-escalate": purpose,
     }
 
 
@@ -222,3 +222,35 @@ async def test_the_omp_agents_spend_on_the_code_lane_and_nothing_wider(config, u
     assert coded.status_code == 200
     assert escalated.status_code == 403
     assert [row["purpose"] for row in app.state.ledger.entries()] == ["code"]
+
+
+async def test_the_bench_token_measures_cloud_models_on_the_pass_through_lane(config, upstream):
+    """`evals` (the routing battery, pronis D.200) reaches a pass-through model under the same
+    caps and ledger, and still may not escalate: its spend is a measured arm, nothing wider."""
+    from context.cloud import PASSTHROUGH_MODELS
+
+    app = create_app(replace(config, tokens={GATEWAY: TOKEN, "evals": "evals-only-secret"}),
+                     httpx.AsyncClient(transport=upstream))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://ctx") as bench:
+        measured = await bench.post(CHAT, json={**PAYLOAD, "model": PASSTHROUGH_MODELS[0]},
+                                    headers={"authorization": "Bearer evals-only-secret"})
+        escalated = await bench.post(CHAT, json=PAYLOAD, headers=escalation("evals-only-secret"))
+
+    assert measured.status_code == 200
+    assert escalated.status_code == 403
+    assert [row["purpose"] for row in app.state.ledger.entries()] == ["code"]
+
+
+async def test_the_bench_token_cannot_escalate_even_for_the_pass_through_purpose(config, upstream):
+    """`evals` is for measured pass-through calls only: `code` is the lane's purpose, and the
+    escalation lane (the gateway's) refuses it for this token whatever purpose it names."""
+    app = create_app(replace(config, tokens={GATEWAY: TOKEN, "evals": "evals-only-secret"}),
+                     httpx.AsyncClient(transport=upstream))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://ctx") as bench:
+        for purpose in ("code", "wrap", "cheap"):
+            sent = await bench.post(CHAT, json=PAYLOAD,
+                                    headers=escalation("evals-only-secret", purpose))
+            assert sent.status_code == 403
+    assert not app.state.ledger.entries()

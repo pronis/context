@@ -62,7 +62,7 @@ def test_retrieve_offers_no_page_below_the_relevance_floor(backend, field, monke
     # The search under it still ranks every page; only the prompt path is cut.
     assert len(field.search("pancake recipe with blueberries", top_k=5)) == 2
 
-    monkeypatch.setenv("HAI_MEMORYFIELD_MIN_SCORE", "0.2")
+    monkeypatch.setenv("PRONIS_MEMORYFIELD_MIN_SCORE", "0.2")
     assert len(backend.retrieve("terse morning replies decided by the owner", top_k=5)) == 2
 
 
@@ -168,14 +168,15 @@ def test_register_adds_only_the_memoryfield_key(memory_registry, field):
 
 
 def test_register_from_env_is_a_no_op_without_a_root(memory_registry, monkeypatch):
-    monkeypatch.delenv("HAI_MEMORYFIELD_ROOT", raising=False)
+    monkeypatch.delenv("PRONIS_MEMORYFIELD_ROOT", raising=False)
+    monkeypatch.delenv("PRONIS_MEMORYFIELD_ROOT", raising=False)
 
     assert memoryfield.register_from_env() is None
     assert memory_registry.keys() == ()
 
 
 def test_register_from_env_registers_the_configured_root(memory_registry, monkeypatch, tmp_path):
-    monkeypatch.setenv("HAI_MEMORYFIELD_ROOT", str(tmp_path / "field"))
+    monkeypatch.setenv("PRONIS_MEMORYFIELD_ROOT", str(tmp_path / "field"))
 
     # No embedding happens on registration, so no Ollama is contacted here.
     field = memoryfield.register_from_env()
@@ -293,7 +294,7 @@ def test_llamacpp_embedder_posts_v1_embeddings_and_sorts_by_index(monkeypatch):
 
 
 def test_llamacpp_embedder_presents_the_backend_key(monkeypatch, backend_key_file):
-    """hai-llama-embed.service asks the key llama-key.sh mints; no key minted, no header."""
+    """pronis-llama-embed.service asks the key llama-key.sh mints; no key minted, no header."""
     import httpx as httpx_module
 
     seen = []
@@ -384,3 +385,22 @@ def test_heal_false_skips_the_open_time_catch_up(tmp_path):
         assert page.body == "a page nobody has embedded with never_call"
     finally:
         healed_off.close()
+
+
+def test_a_write_lands_while_another_process_reads_the_index(tmp_path):
+    """`pronis-memory seed` (install's last step) failed with "database is locked": every Claude
+    session's `pronis-memory serve` and the gateway hold the same index, and a search reads it
+    row by row. A writer must wait out a reader, never fail on it."""
+    import sqlite3
+
+    index = memoryfield.MemoryFieldIndex(tmp_path / "index.sqlite3", embed)
+    index.add("a", tmp_path / "a.md", "alpha")
+    reader = sqlite3.connect(tmp_path / "index.sqlite3", isolation_level=None)
+    reader.execute("BEGIN")
+    assert reader.execute("SELECT page_id FROM pages").fetchone() == ("a",)
+    try:
+        index.add("b", tmp_path / "b.md", "beta")  # the reader still holds its snapshot
+    finally:
+        reader.execute("ROLLBACK")
+        reader.close()
+    assert index.page_ids() == {"a", "b"}

@@ -3,7 +3,7 @@ proxy's own compaction, so undoing a compaction does not replay the prompt.
 
 Nothing on the OpenAI-compatible wire says which llama-server slot served a
 request, so the mapping here (hash of the session key) is correct only when the
-server runs a single slot (`-np 1` — HAI OS's one-owner, one-active-session
+server runs a single slot (`-np 1` — the composition's one-owner, one-active-session
 premise): every session then lands on slot 0. A multi-slot deployment needs a
 caller that pins `id_slot` per request; not wired here.
 """

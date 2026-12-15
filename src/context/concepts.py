@@ -13,12 +13,12 @@ Three independent sources of evidence can name a concept, and they compose — a
 concept loads if any ENABLED source names it, each source behind its own flag
 defaulting off (do NOT build one fused mechanism; do NOT pick one strategy):
 
-1. CALLER declares it — hai-research's dispatcher already decides which single
+1. CALLER declares it — research's dispatcher already decides which single
    skill a task needs; that seam is its own task. Not built here.
 2. LEXICAL match of the incoming task text against concept names — verdict.py's
    own shape for skill matching: cheap, no model, blind to a concept the caller
    did not name. Built here, as `lexical_source`.
-3. The senses-bus `triggers:` frontmatter field, parsed by hai-research's
+3. The senses-bus `triggers:` frontmatter field, parsed by research's
    `skills.py` and executed by no lane today. Not built here.
 
 `SOURCES` is the registration point: source 1 and 3 add an entry each, elsewhere,

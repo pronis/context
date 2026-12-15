@@ -35,7 +35,7 @@ from context.guests import (
 )
 from context.modeltier import cleared
 from context.remotes import NAME, PREFIX, TAILNET_HOST, _refusal_of, valid_load
-from context.wire import wire_field
+from context.wire import both
 
 if TYPE_CHECKING:
     from context.boxes import BoxLane
@@ -275,12 +275,12 @@ class OwnerDoor:
         on_box = (await self._boxes.running() or await self._boxes.idle()) \
             if self._boxes is not None and read_boxes() else None  # fmt: skip
         name = guest_name(on_box[1]) if on_box else await self._card_name()
-        listed: list[dict] = [{"id": LOCAL, "object": "model", "hai_own": {"name": name},
-                               "hai_load": self._gate.load()}]  # fmt: skip
+        listed: list[dict] = [{"id": LOCAL, "object": "model", "pronis_own": {"name": name},
+                               "pronis_load": self._gate.load()}]  # fmt: skip
         if self._boxes is not None and read_boxes():
             for row in await self._boxes.models():
-                box = wire_field(row, "hai_box")
-                listed.append({**row, "hai_load": self._boxes.gate(box["box"]).load()}
+                box = row.get("pronis_box")
+                listed.append({**row, "pronis_load": self._boxes.gate(box["box"]).load()}
                               if isinstance(box, dict) else row)  # fmt: skip
         return JSONResponse({"object": "list", "data": listed})
 
@@ -292,7 +292,7 @@ class OwnerDoor:
         if isinstance(body, Response):
             return body
         who = f"tailnet:{login}"
-        background = is_background(request.headers)  # the owner's own jobs, from his other box
+        background = is_background(request.headers, who)  # his jobs, from his other box
         if (target := box_target(body.get("model"))) is not None:
             if self._boxes is None:
                 return _error(404, "no box is plugged in here", "box_unknown")
@@ -383,12 +383,12 @@ class OwnerDoor:
         if self._boxes is None:
             return _error(404, "no box is plugged in here", "box_unknown")
         return await self._boxes.transcribe(request, name=self._config.speech_box,
-                                            model=self._config.transcribe_model,
+                                            model=self._config.transcribe_model, person=True,
                                             gpu=self._config.transcribe_box == "gpu")  # fmt: skip
 
 
 def _friend_words(raw: object, loaded: bool) -> dict | None:
-    """The owner door's `hai_load` (`running`, `queued`, `busy_until` in epoch seconds) in the
+    """The owner door's `pronis_load` (`running`, `queued`, `busy_until` in epoch seconds) in the
     words a friend's door uses (`guests.door_load`), so one panel line reads both: `waiting`
     is everyone at that gate, the request running included. None when the door sent none."""
     if not isinstance(raw, dict):
@@ -449,7 +449,7 @@ class OwnLane:
         found: list[tuple[str, str]] = []
         idle: list[tuple[str, str]] = []
         for entry in await self.models():
-            shared = entry["hai_shared"]
+            shared = entry.get("pronis_shared")
             ident = entry["id"].removeprefix(f"{PREFIX}{shared['remote']}/")
             if box_target(ident) is None:
                 continue
@@ -482,7 +482,7 @@ class OwnLane:
             )
             rows = response.json().get("data") if response.status_code == 200 else None
             row = next(r for r in rows if isinstance(r, dict) and r.get("id") == model)
-            seen = wire_field(row, "hai_load")
+            seen = row.get("pronis_load")
             return int(seen["running"]) + int(seen["queued"])
         except (httpx.HTTPError, TimeoutError, ValueError, AttributeError, TypeError,
                 StopIteration, KeyError):  # fmt: skip
@@ -501,7 +501,7 @@ class OwnLane:
 
     async def models(self) -> list[dict]:
         """Each own node's models as `shared/<node>/<model>`; a node whose door does not answer
-        the owner (a phone, a box without HAI OS) is left out rather than greyed."""
+        the owner (a phone, a box without the composition) is left out rather than greyed."""
         nodes = await self.nodes()
         groups = await asyncio.gather(*(self._listing(n, u) for n, u in nodes.items()))
         return [entry for group in groups for entry in group]
@@ -520,7 +520,7 @@ class OwnLane:
             ident = row.get("id") if isinstance(row, dict) else None
             if not isinstance(ident, str):
                 continue
-            box, own = wire_field(row, "hai_box"), wire_field(row, "hai_own")
+            box, own = row.get("pronis_box"), row.get("pronis_own")
             if isinstance(box, dict):
                 info: dict[str, object] = {
                     "available": bool(box.get("available")),
@@ -540,10 +540,10 @@ class OwnLane:
                 }
             else:
                 continue  # a door that lists for a guest: not the owner's answer
-            load = valid_load(_friend_words(wire_field(row, "hai_load"), bool(info["loaded"])))
+            load = valid_load(_friend_words(row.get("pronis_load"), bool(info["loaded"])))
             out.append({"id": f"{PREFIX}{name}/{ident}", "object": "model", "owned_by": name,
-                        "hai_shared": {"remote": name, "own": True, **info},
-                        **({"hai_load": load} if load else {})})  # fmt: skip
+                        "pronis_shared": {"remote": name, "own": True, **info},
+                        **({"pronis_load": load} if load else {})})  # fmt: skip
         return out
 
     async def chat(self, *, name: str, model: str, payload: dict, path: str, who: str,
@@ -560,7 +560,7 @@ class OwnLane:
         request = self._client.build_request(
             "POST", url + CHAT, content=wire,
             headers={"content-type": "application/json",
-                     **({PRIORITY_HEADER: BACKGROUND} if background else {})},
+                     **(both(PRIORITY_HEADER, BACKGROUND) if background else {})},
             timeout=CALL_TIMEOUT,
         )  # fmt: skip
         try:
@@ -630,7 +630,7 @@ class OwnLane:
         if len(raw) > MAX_IMAGE_BODY:
             return _error(413, f"the request is over {MAX_IMAGE_BODY} bytes", "too_large")
         holder = next((e["owned_by"] for e in await self.models()
-                       if e["hai_shared"].get("available") and e["id"].startswith(
+                       if e.get("pronis_shared").get("available") and e["id"].startswith(
                            f"{PREFIX}{e['owned_by']}/box/{box}/")), None)  # fmt: skip
         url = (await self.nodes()).get(holder) if holder else None
         if url is None:

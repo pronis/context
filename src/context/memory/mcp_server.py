@@ -2,7 +2,7 @@
 
 The engine reaches memoryfield through the `composite` backend. Claude Code has no
 engine in its loop, so this serves the same `MemoryField` as a stdio MCP server
-(`hai-memory serve`), beside the one command that fills it (`hai-memory seed`).
+(`pronis-memory serve`), beside the one command that fills it (`pronis-memory seed`).
 
 It speaks only what a tool server needs — `initialize`, `ping`, `tools/list`,
 `tools/call` — as newline-delimited JSON-RPC with the standard library, rather
@@ -212,7 +212,7 @@ def _body(page: Any, kind: str | None) -> str:
 def write_page(field: MemoryField, args: dict[str, Any]) -> tuple[Any, str]:
     """The plain write: validation, provenance refusal, commit. Returns (page, replaced id).
 
-    `hai-memory write -` is this, so an approval never loops back into a proposal."""
+    `pronis-memory write -` is this, so an approval never loops back into a proposal."""
     content = str(args.get("content", "")).strip()
     title = str(args.get("title", "")).strip()
     if not content or not title:
@@ -234,6 +234,14 @@ def write_page(field: MemoryField, args: dict[str, Any]) -> tuple[Any, str]:
     return page, ""
 
 
+def _text_of(field: MemoryField, page_id: str) -> str | None:
+    """A replaced page as the review's diff reads it, so a correction shows as a change."""
+    page = field.read(page_id) if page_id and PAGE_ID.fullmatch(page_id) else None
+    if page is None:
+        return None
+    return f"# {page.frontmatter.get('title', '')}\n\n{page.body.strip()}\n"
+
+
 def _write(field: MemoryField, args: dict[str, Any]) -> str:
     """An agent's write: every one shows in the owner's evening review (D.83)."""
     # The review judges a page against the reason it was written; a schema's `required`
@@ -249,11 +257,12 @@ def _write(field: MemoryField, args: dict[str, Any]) -> str:
         replaces = str(args.get("replaces", ""))
         if replaces and (not PAGE_ID.fullmatch(replaces) or field.read(replaces) is None):
             raise ValueError(f"no page {replaces!r} to replace")
-        rec = proposals.record(args, "pending")
+        rec = proposals.record(args, "pending", before=_text_of(field, replaces))
         return (f"not written yet: a code/ page waits for the owner's approval "
                 f"(proposal {rec['id']})")
+    before = _text_of(field, str(args.get("replaces", "")))
     page, replaced = write_page(field, args)
-    rec = proposals.record(args, "applied", page.page_id)
+    rec = proposals.record(args, "applied", page.page_id, before=before)
     text = f"{'wrote' if page.published else 'written, not published:'} {page.page_id}\n{page.path}"
     if replaced:
         text += f"\nreplaced {replaced}"
@@ -268,10 +277,10 @@ HANDLERS: dict[str, Callable[[MemoryField, dict[str, Any]], str]] = {
 
 
 def offered() -> list[str]:
-    """The tools this server lists and runs: `HAI_MEMORY_TOOLS` (comma-separated)
+    """The tools this server lists and runs: `PRONIS_MEMORY_TOOLS` (comma-separated)
     narrows them for one launcher, so a small model can search and read pages
     without writing any; unset, every tool."""
-    named = pronis.env("HAI_MEMORY_TOOLS")
+    named = pronis.env("PRONIS_MEMORY_TOOLS")
     if named is None:
         return list(HANDLERS)
     wanted = {name.strip() for name in named.split(",")}
@@ -310,7 +319,7 @@ def handle(field: MemoryField, message: Any) -> dict[str, Any] | None:
         result: dict[str, Any] = {
             "protocolVersion": asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "hai-memory", "version": "0.1.0"},
+            "serverInfo": {"name": "pronis-memory", "version": "0.1.0"},
         }
     elif method == "ping":
         result = {}
@@ -376,10 +385,10 @@ def run_search(field: MemoryField, query: str, top_k: int, kind: str | None = No
 
 
 def run_write(field: MemoryField, source: str) -> int:
-    """`hai-memory write -`: one page as JSON on stdin, written directly (an approval's path)."""
+    """`pronis-memory write -`: one page as JSON on stdin, written directly (an approval's path)."""
     try:
         if source != "-":
-            raise ValueError("write reads the page as JSON on stdin: `hai-memory write -`")
+            raise ValueError("write reads the page as JSON on stdin: `pronis-memory write -`")
         args = json.loads(sys.stdin.read())
         if not isinstance(args, dict):
             raise ValueError("stdin must be one JSON object")
@@ -394,7 +403,7 @@ def run_write(field: MemoryField, source: str) -> int:
 
 
 def run_delete(field: MemoryField, page_id: str) -> int:
-    """`hai-memory delete <page_id>`: the removal a cancelled proposal asks for."""
+    """`pronis-memory delete <page_id>`: the removal a cancelled proposal asks for."""
     if not PAGE_ID.fullmatch(page_id) or not field.delete(page_id):
         print(json.dumps({"error": f"no page {page_id!r}"}))
         return 1
@@ -404,7 +413,8 @@ def run_delete(field: MemoryField, page_id: str) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="hai-memory", description="Serve or seed the memoryfield HAI_MEMORYFIELD_ROOT names"
+        prog="pronis-memory",
+        description="Serve or seed the memoryfield PRONIS_MEMORYFIELD_ROOT names",
     )
     parser.add_argument("command", choices=("serve", "seed", "search", "write", "delete"))
     parser.add_argument("query", nargs="?", default="",
@@ -433,7 +443,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         field = field_from_env(heal=False)
     if field is None:
-        print("HAI_MEMORYFIELD_ROOT is unset: it names the only field this may open",
+        print("PRONIS_MEMORYFIELD_ROOT is unset: it names the only field this may open",
               file=sys.stderr)
         return 2
     try:
