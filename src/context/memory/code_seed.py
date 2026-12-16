@@ -34,6 +34,7 @@ marker — is never read for deletion and never overwritten.
 
 from __future__ import annotations
 
+import ast
 import os
 import re
 from dataclasses import dataclass
@@ -76,6 +77,13 @@ KNOWN_TOOL_NOTES = {
     "lyria-music.sh": "Wrapper invoking Google Lyria 3 for local music generation "
     "(clip ~30s / pro full song); billing linked.",
 }
+
+#: A script's docstring carries what, how, why and what running it taught, so it gets more room than
+#: a README paragraph; still well under `memoryfield.PAGE_SOFT_CAP`.
+SCRIPT_DOC_LIMIT = 3000
+
+#: Not scripts a person or agent runs: a test file or a fixture file describes nothing to reuse.
+_NOT_SCRIPTS = re.compile(r"(test_.*|.*_test|conftest|__init__|__main__)\.(py|sh)")
 
 #: Bytes: keep a generated page comfortably under `memoryfield.PAGE_SOFT_CAP`.
 USEFULNESS_LIMIT = 1200
@@ -211,6 +219,71 @@ def discover_local_tools(tool_dirs: tuple[Path, ...] = DEFAULT_TOOL_DIRS) -> lis
     return capabilities
 
 
+def _script_description(path: Path) -> str | None:
+    """A script's own words about itself: a Python docstring or a shell script's opening comment.
+
+    The file is read as text and parsed, never imported or run. None when it says nothing
+    or cannot be read (a syntax error, not UTF-8): the caller records that it is undocumented.
+    """
+    try:
+        text = path.read_bytes().decode("utf-8")
+        if path.suffix == ".py":
+            described = ast.get_docstring(ast.parse(text))
+        else:
+            block = []
+            for line in text.splitlines():
+                if line.startswith("#!") and not block:
+                    continue
+                if not line.startswith("#"):
+                    break
+                if line.lstrip("# ").lower().startswith(("shellcheck", "shfmt", "vim:", "-*-")):
+                    continue  # a linter directive, not a description
+                block.append(line[2:] if line.startswith("# ") else line[1:])
+            described = "\n".join(block).strip()
+    except (OSError, UnicodeDecodeError, SyntaxError, ValueError, RecursionError):
+        return None
+    if not described:
+        return None
+    return described if len(described) <= SCRIPT_DOC_LIMIT else described[:SCRIPT_DOC_LIMIT].rstrip() + " …"
+
+
+def _undocumented(path: Path) -> str:
+    return f"Script at {path}; it has no description in its docstring or opening comment, so no description is recorded."
+
+
+def discover_repo_scripts(root: Path) -> list[CodeCapability]:
+    """The scripts a composition checkout keeps, described by their own docstring or comment.
+
+    One folder deep in `machine/evals`, `background/` and every `<sidecar>/scripts` (that
+    includes `machine/scripts`). It replaces the hand-written page per script, which went
+    stale the day a script changed. Named by the path under `root`, so two sidecars'
+    `build.sh` stay two pages.
+    """
+    folders = [root / "machine" / "evals", root / "background"]
+    if root.is_dir():
+        folders += [d / "scripts" for d in sorted(root.iterdir()) if d.is_dir() and not d.name.startswith(".")]
+    capabilities = []
+    for folder in folders:
+        if not folder.is_dir():
+            continue
+        for entry in sorted(folder.iterdir()):
+            if not entry.is_file() or entry.suffix not in {".sh", ".py"} or _NOT_SCRIPTS.fullmatch(entry.name):
+                continue
+            capabilities.append(
+                CodeCapability(
+                    name=entry.relative_to(root).as_posix(),
+                    kind="local-script",
+                    pointer=str(entry),
+                    usefulness=_script_description(entry) or _undocumented(entry),
+                    origin="authored-by-owner",
+                    provenance=Provenance.TOOL_OBSERVED,
+                    priority="high",
+                    verified=True,
+                )
+            )
+    return capabilities
+
+
 def discover_claude_scripts(
     claude_scripts_dir: Path = DEFAULT_CLAUDE_SCRIPTS_DIR,
 ) -> list[CodeCapability]:
@@ -221,8 +294,10 @@ def discover_claude_scripts(
     for entry in sorted(claude_scripts_dir.iterdir()):
         if not entry.is_file() or entry.suffix not in {".sh", ".py"}:
             continue
-        usefulness = KNOWN_TOOL_NOTES.get(
-            entry.name, f"Owner's own script at {entry}; no description recorded."
+        # The table is hand-checked ground truth and keeps winning; only a script it does
+        # not name is described by its own docstring.
+        usefulness = KNOWN_TOOL_NOTES.get(entry.name) or _script_description(entry) or (
+            f"Owner's own script at {entry}; no description recorded."
         )
         capabilities.append(
             CodeCapability(
@@ -385,6 +460,7 @@ def seed(
         *discover_local_repos(github_dir),
         *discover_local_tools(tool_dirs),
         *discover_claude_scripts(claude_scripts_dir),
+        *discover_repo_scripts(github_dir / "pronis"),
         *discover_shelf_pages(shelf_dir),
     ]
     written = [_write_capability(field, capability) for capability in capabilities]
@@ -423,6 +499,7 @@ __all__ = [
     "discover_claude_scripts",
     "discover_local_repos",
     "discover_local_tools",
+    "discover_repo_scripts",
     "discover_shelf_pages",
     "query",
     "seed",

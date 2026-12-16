@@ -316,3 +316,100 @@ def test_a_synthetic_external_candidate_ranks_below_a_used_local_capability(fiel
     assert hits[used_rank]["priority"] == "high"
     assert hits[candidate_rank]["priority"] == "low"
     assert used_page.frontmatter["priority"] == "high"
+
+
+@pytest.fixture
+def pronis_root(tmp_path):
+    root = tmp_path / "GitHub" / "pronis"
+    (root / "machine" / "scripts").mkdir(parents=True)
+    (root / "machine" / "evals").mkdir(parents=True)
+    (root / "background").mkdir()
+    (root / "surface" / "scripts").mkdir(parents=True)
+    (root / "machine" / "scripts" / "activity.py").write_text(
+        '#!/usr/bin/env python3\n"""Look up one line of the Activity panel.\n\nRun it with the line\'s text; '
+        'it exists because the owner asks about a notification.\n"""\nimport sys\nraise SystemExit("never run")\n'
+    )
+    (root / "machine" / "scripts" / "doctor.sh").write_text(
+        "#!/bin/sh\n# shellcheck disable=SC2034\n# Check the box and print red lines.\n#\n# Run: doctor [--fast]\nset -e\necho never run\n"
+    )
+    (root / "machine" / "scripts" / "bare.py").write_text("import os\n")
+    (root / "machine" / "scripts" / "broken.py").write_text('"""Never parsed."""\ndef (:\n')
+    (root / "machine" / "scripts" / "latin.py").write_bytes(b'"""caf\xe9"""\n')
+    (root / "machine" / "scripts" / "test_activity.py").write_text('"""A test."""\n')
+    (root / "machine" / "scripts" / "conftest.py").write_text('"""A fixture file."""\n')
+    (root / "machine" / "scripts" / "notes.txt").write_text("not a script\n")
+    (root / "machine" / "evals" / "score.py").write_text('"""Score the eval runs."""\n')
+    (root / "background" / "coder.py").write_text('"""The coding lane."""\n')
+    (root / "surface" / "scripts" / "build.sh").write_text("#!/bin/sh\n# Build the cockpit bundle.\n")
+    (root / "surface" / "src").mkdir()
+    (root / "surface" / "src" / "deep.py").write_text('"""Not in a scanned folder."""\n')
+    return root
+
+
+def test_the_repo_scripts_are_described_by_their_own_docstring_or_comment(pronis_root):
+    by_name = {c.name: c for c in code_seed.discover_repo_scripts(pronis_root)}
+
+    assert set(by_name) >= {
+        "machine/scripts/activity.py", "machine/scripts/doctor.sh", "machine/evals/score.py",
+        "background/coder.py", "surface/scripts/build.sh",
+    }
+    assert not any("test_" in n or "conftest" in n or n.endswith(".txt") or "deep" in n for n in by_name)
+    assert by_name["machine/scripts/activity.py"].usefulness.startswith("Look up one line of the Activity panel.")
+    assert "notification" in by_name["machine/scripts/activity.py"].usefulness
+    doctor = by_name["machine/scripts/doctor.sh"].usefulness
+    assert doctor.startswith("Check the box and print red lines.") and "doctor [--fast]" in doctor
+    assert "shellcheck" not in doctor
+    assert by_name["surface/scripts/build.sh"].usefulness == "Build the cockpit bundle."
+    assert by_name["machine/scripts/activity.py"].pointer == str(pronis_root / "machine/scripts/activity.py")
+
+
+def test_a_script_nobody_can_describe_is_listed_as_undocumented_and_the_scan_goes_on(pronis_root):
+    by_name = {c.name: c for c in code_seed.discover_repo_scripts(pronis_root)}
+
+    for name in ("machine/scripts/bare.py", "machine/scripts/broken.py", "machine/scripts/latin.py"):
+        assert "no description" in by_name[name].usefulness, name
+    assert by_name["machine/scripts/broken.py"].usefulness != '"""Never parsed."""'
+    assert "background/coder.py" in by_name, "one bad script does not stop the next"
+
+
+def test_a_missing_checkout_has_no_scripts(tmp_path):
+    assert code_seed.discover_repo_scripts(tmp_path / "absent") == []
+
+
+def test_a_very_long_docstring_is_cut_to_stay_under_the_page_cap(pronis_root):
+    (pronis_root / "background" / "long.py").write_text('"""' + "word " * 5000 + '"""\n')
+    by_name = {c.name: c for c in code_seed.discover_repo_scripts(pronis_root)}
+
+    assert len(by_name["background/long.py"].usefulness) <= code_seed.SCRIPT_DOC_LIMIT + 5
+
+
+def test_the_claude_scripts_table_keeps_winning_over_the_docstring(tmp_path):
+    root = tmp_path / "scripts"
+    root.mkdir()
+    (root / "lyria-music.sh").write_text("#!/bin/sh\n# A comment that must lose.\n")
+    (root / "own.py").write_text('"""What its own docstring says."""\n')
+    (root / "none.sh").write_text("#!/bin/sh\necho hi\n")
+    by_name = {c.name: c for c in code_seed.discover_claude_scripts(root)}
+
+    assert "Lyria" in by_name["lyria-music.sh"].usefulness
+    assert "must lose" not in by_name["lyria-music.sh"].usefulness
+    assert by_name["own.py"].usefulness.startswith("What its own docstring says.")
+    assert "no description" in by_name["none.sh"].usefulness
+
+
+def test_seed_writes_a_page_per_repo_script_and_never_runs_one(field, github_dir, pronis_root, tmp_path):
+    marker = tmp_path / "ran"
+    (pronis_root / "machine" / "scripts" / "boom.py").write_text(
+        f'"""Would write a marker."""\nopen({str(marker)!r}, "w").write("x")\n'
+    )
+    # github_dir and pronis_root are siblings: seed finds the checkout by its name.
+    result = code_seed.seed(field, github_dir=pronis_root.parent, tool_dirs=(),
+                            claude_scripts_dir=tmp_path / "none", shelf_dir=tmp_path / "none")
+
+    assert not marker.exists()
+    hits = code_seed.query(field, "look up one line of the Activity panel", top_k=20)
+    assert any(h["name"] == "machine/scripts/activity.py" and h["kind"] == "local-script" for h in hits)
+    assert all(p.frontmatter["generated_by"] == "code_library_seed" for p in result.written)
+    again = code_seed.seed(field, github_dir=pronis_root.parent, tool_dirs=(),
+                           claude_scripts_dir=tmp_path / "none", shelf_dir=tmp_path / "none")
+    assert len(again.removed_stale) == len(result.written), "a second seed replaces, never doubles"

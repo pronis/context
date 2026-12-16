@@ -29,7 +29,7 @@ import httpx
 from context import pronis
 from context.name import NAME
 
-from . import code_seed, proposals, sections, skill_seed
+from . import code_seed, memoryfield, proposals, sections, skill_seed
 from .memoryfield import (
     REFUSED_PROVENANCE,
     ExternalWriteRefused,
@@ -367,11 +367,19 @@ def run_seed(field: MemoryField) -> str:
     return "\n".join(report)
 
 
-def run_search(field: MemoryField, query: str, top_k: int, kind: str | None = None) -> str:
+def run_search(field: MemoryField, query: str, top_k: int, kind: str | None = None,
+               floored: bool = False) -> str:
     """`memory_search` as JSON, for a caller that is not an MCP client — the coding
-    lane's runner, which lives on the standard library and cannot embed a query."""
+    lane's runner, which lives on the standard library and cannot embed a query.
+
+    `floored` applies the floor the prompt-injection path applies (`memoryfield.MIN_SCORE`),
+    for a caller that shows a page to a person and must not show the nearest page of a
+    query nothing matches."""
+    floor = float(pronis.env("PRONIS_MEMORYFIELD_MIN_SCORE", memoryfield.MIN_SCORE)) if floored else None
     hits = []
     for page, score in field.search(query, max(1, min(top_k, MAX_TOP_K))):
+        if floor is not None and score < floor:
+            continue
         hits.append({
             "id": page.page_id,
             "title": str(page.frontmatter.get("title", "")),
@@ -379,6 +387,7 @@ def run_search(field: MemoryField, query: str, top_k: int, kind: str | None = No
             "skill_name": str(page.frontmatter.get("skill_name", "")),
             "source": str(page.frontmatter.get("source", "")),
             "generated_by": str(page.frontmatter.get("generated_by", "")),
+            "written_at": str(page.frontmatter.get("written_at", "")),
             "excerpt": " ".join(_body(page, kind).split())[:PREVIEW_CHARS],
         })
     return json.dumps(hits)
@@ -402,6 +411,27 @@ def run_write(field: MemoryField, source: str) -> int:
     return 0
 
 
+def run_read(field: MemoryField, page_id: str) -> int:
+    """`pronis-memory read <page_id>`: one page whole as JSON, for a caller that is not an
+    MCP client. The id is validated like `memory_read`'s, so a path never leaves the pages."""
+    if not PAGE_ID.fullmatch(page_id):
+        print(json.dumps({"error": f"{page_id!r} is not a memoryfield page id"}))
+        return 1
+    page = field.read(page_id)
+    if page is None:
+        print(json.dumps({"error": f"no page {page_id!r}"}))
+        return 1
+    print(json.dumps({
+        "id": page.page_id,
+        "title": str(page.frontmatter.get("title", "")),
+        "skill_name": str(page.frontmatter.get("skill_name", "")),
+        "written_at": str(page.frontmatter.get("written_at", "")),
+        "generated_by": str(page.frontmatter.get("generated_by", "")),
+        "body": page.body,
+    }))
+    return 0
+
+
 def run_delete(field: MemoryField, page_id: str) -> int:
     """`pronis-memory delete <page_id>`: the removal a cancelled proposal asks for."""
     if not PAGE_ID.fullmatch(page_id) or not field.delete(page_id):
@@ -416,12 +446,14 @@ def main(argv: list[str] | None = None) -> int:
         prog="pronis-memory",
         description="Serve or seed the memoryfield PRONIS_MEMORYFIELD_ROOT names",
     )
-    parser.add_argument("command", choices=("serve", "seed", "search", "write", "delete"))
+    parser.add_argument("command", choices=("serve", "seed", "search", "read", "write", "delete"))
     parser.add_argument("query", nargs="?", default="",
-                        help="search: what to look for; write: `-`; delete: the page id")
+                        help="search: what to look for; write: `-`; read, delete: the page id")
     parser.add_argument("--top-k", type=int, default=5, help="search: how many pages")
     parser.add_argument("--kind", choices=sections.KINDS, default=None,
                         help="search: excerpts keep only the sections for this work (D.84)")
+    parser.add_argument("--floored", action="store_true",
+                        help="search: drop pages under the floor a prompt injection applies")
     args = parser.parse_args(argv)
     if args.command == "search" and not args.query.strip():
         parser.error("search needs a query")
@@ -449,12 +481,14 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "write":
             return run_write(field, args.query)
+        if args.command == "read":
+            return run_read(field, args.query)
         if args.command == "delete":
             return run_delete(field, args.query)
         if args.command == "seed":
             print(run_seed(field))
         elif args.command == "search":
-            print(run_search(field, args.query, args.top_k, args.kind))
+            print(run_search(field, args.query, args.top_k, args.kind, args.floored))
         else:
             serve(field, sys.stdin, sys.stdout)
     finally:

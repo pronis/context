@@ -298,8 +298,56 @@ def test_search_from_the_command_line_prints_json_a_stdlib_caller_can_read(
     hits = json.loads(capsys.readouterr().out)
     assert hits and hits[0]["skill_name"] == "frontend-design"
     assert set(hits[0]) == {
-        "id", "title", "score", "skill_name", "source", "generated_by", "excerpt"
+        "id", "title", "score", "skill_name", "source", "generated_by", "excerpt", "written_at"
     }
+    assert hits[0]["written_at"], "the date a note shows the owner and the model"
+
+
+def _cli_field(monkeypatch, tmp_path):
+    root = tmp_path / "field"
+    monkeypatch.setenv("PRONIS_MEMORYFIELD_ROOT", str(root))
+    monkeypatch.setattr(mcp_server, "field_from_env",
+                        lambda *, heal=True: memoryfield.MemoryField(root, embed))
+    return root
+
+
+def test_a_floored_search_drops_what_the_prompt_path_would_never_inject(monkeypatch, tmp_path, capsys):
+    """`--floored` is the memoryfield's own prompt floor, so a note shown in Talk is one
+    that would have been injected; plain search keeps showing every score."""
+    root = _cli_field(monkeypatch, tmp_path)
+    seed = memoryfield.MemoryField(root, embed)
+    seed.write("the cockpit panel keeps its scroll", metadata={"title": "note"})
+    seed.close()
+    monkeypatch.setenv("PRONIS_MEMORYFIELD_MIN_SCORE", "2.0")
+
+    assert mcp_server.main(["search", "cockpit panel", "--floored"]) == 0
+    assert json.loads(capsys.readouterr().out) == []
+    assert mcp_server.main(["search", "cockpit panel"]) == 0
+    assert json.loads(capsys.readouterr().out), "an unfloored search is unchanged"
+
+
+def test_read_from_the_command_line_prints_one_page_as_json(monkeypatch, tmp_path, capsys):
+    root = _cli_field(monkeypatch, tmp_path)
+    seed = memoryfield.MemoryField(root, embed)
+    page = seed.write("the whole note body", metadata={"title": "a note", "skill_name": ""})
+    seed.close()
+
+    assert mcp_server.main(["read", page.page_id]) == 0
+    got = json.loads(capsys.readouterr().out)
+    assert got["id"] == page.page_id and got["title"] == "a note"
+    assert "the whole note body" in got["body"] and got["written_at"]
+    assert got["skill_name"] == ""
+
+
+@pytest.mark.parametrize("page_id", ["../outside", "absent-12345678", ""])
+def test_read_from_the_command_line_refuses_a_path_and_an_absent_id(monkeypatch, tmp_path, capsys, page_id):
+    root = _cli_field(monkeypatch, tmp_path)
+    memoryfield.MemoryField(root, embed).close()
+    (tmp_path / "outside.md").write_text("---\ntitle: \"x\"\n---\n\nPRIVATE\n")
+
+    assert mcp_server.main(["read", page_id or "-"]) == 1
+    out = capsys.readouterr().out
+    assert "error" in json.loads(out) and "PRIVATE" not in out
 
 
 TAGGED = (
