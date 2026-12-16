@@ -26,13 +26,13 @@ from tests.conftest import TOKEN
 from tests.test_guest_door import CHAT, chat, talk, within
 from tests.test_own_boxes import (  # noqa: F401  (fixtures the own-box journey runs on)
     OWNER,
-    only_card,
     laptop,
     net,
-    theirs,
+    only_card,
+    tailnet,
     their_door,
     their_model,
-    tailnet,
+    theirs,
     tiiny,
 )
 from tests.test_shared_lane import PEER, REMOTES, Peer
