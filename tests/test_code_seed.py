@@ -473,6 +473,26 @@ def test_one_box_never_deletes_the_other_boxs_pages(field, pronis_root, tmp_path
     assert "only-a" in gone
 
 
+def test_a_box_with_its_checkout_elsewhere_leaves_the_other_boxs_page_alone(field, monkeypatch):
+    """Two boxes with the composition at different paths: the same words with another source
+    and pointer is the same page, or each seed rewrote the other's and Syncthing carried it back."""
+    def entry(root):
+        return {"content": "Same words.", "source": f"{root}/tool.py",
+                "metadata": {"title": "code: tool.py", "pointer": f"{root}/tool.py"}}
+
+    _as_host(monkeypatch, "box-a")
+    [page], _ = field.replace_generated("m", [entry("/home/a/pronis")])
+    before = page.path.read_bytes()
+
+    _as_host(monkeypatch, "box-b")
+    field.replace_generated("m", [entry("/srv/b/pronis")])
+    assert page.path.read_bytes() == before
+
+    _as_host(monkeypatch, "box-a")
+    [moved], _ = field.replace_generated("m", [entry("/home/a/moved")])
+    assert moved.frontmatter["pointer"] == "/home/a/moved/tool.py", "its own page moves"
+
+
 def test_an_embedder_that_dies_during_a_seed_leaves_the_old_pages(field, pronis_root, tmp_path):
     script = pronis_root / "machine" / "scripts" / "tool.py"
     script.write_text('"""The old words."""\n')

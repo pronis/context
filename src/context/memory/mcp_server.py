@@ -22,6 +22,7 @@ import fcntl
 import json
 import re
 import sys
+import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import IO, Any
@@ -357,15 +358,34 @@ def serve(field: MemoryField, lines: Iterable[str], out: IO[str]) -> None:
             out.flush()
 
 
+SEED_WAIT_S = 600.0
+SEED_POLL_S = 1.0
+
+
+class SeedBusy(RuntimeError):
+    """Another seed on this box held the lock past `SEED_WAIT_S`."""
+
+
 def run_seed(field: MemoryField) -> str:
     """Bring the generated skill and code pages level. Hand-written pages are never touched.
 
     One at a time on a box: install.sh, the daily sync and an approved skill can each start
     one, and two at once wrote the same temporary files. The second waits, then finds its
-    pages already current."""
+    pages already current; behind a seed that never ends it gives up after `SEED_WAIT_S`
+    with `SeedBusy`, so the daily sync tries again next tick rather than hanging."""
     root = Path.home() / ".local" / "share" / "pronis" / "root"
     with open(field.index_root / "seed.lock", "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        deadline = time.monotonic() + SEED_WAIT_S
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise SeedBusy(
+                        f"another seed has held {lock.name} for {SEED_WAIT_S:g} s"
+                    ) from None
+                time.sleep(SEED_POLL_S)
         skills = skill_seed.seed(field)
         code = code_seed.seed(field, composition=root.resolve() if root.is_dir() else None)
     report = [
@@ -498,7 +518,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "delete":
             return run_delete(field, args.query)
         if args.command == "seed":
-            print(run_seed(field))
+            try:
+                print(run_seed(field))
+            except SeedBusy as exc:
+                print(f"{exc}; skipped, the next sync seeds again", file=sys.stderr)
+                return 3
         elif args.command == "search":
             print(run_search(field, args.query, args.top_k, args.kind, args.floored))
         else:

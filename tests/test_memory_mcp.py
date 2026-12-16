@@ -427,3 +427,16 @@ def test_two_seeds_started_together_run_one_after_the_other(monkeypatch, tmp_pat
         run.join()
 
     assert len(most) == 4 and max(most) == 1
+
+
+def test_a_seed_behind_one_that_never_ends_gives_up(monkeypatch, tmp_path, capsys):
+    """A hung seed held the lock, and every later seed (the daily sync's too) waited forever."""
+    import fcntl
+
+    field = memoryfield.MemoryField(tmp_path / "field", embed)
+    monkeypatch.setattr(mcp_server, "SEED_WAIT_S", 0.05)
+    monkeypatch.setattr(mcp_server, "SEED_POLL_S", 0.01)
+    with open(field.index_root / "seed.lock", "a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        with pytest.raises(mcp_server.SeedBusy):
+            mcp_server.run_seed(field)

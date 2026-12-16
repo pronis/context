@@ -665,6 +665,7 @@ class MemoryField:
         deleted, never the other box's. Written before anything is deleted, so a search during
         a seed, or an embedder that dies half way, never finds the pages gone.
         """
+        here = os.uname().nodename
         current: dict[str, Page] = {}
         for entry in entries:
             metadata = {**entry.get("metadata", {}), "generated_by": marker}
@@ -673,10 +674,15 @@ class MemoryField:
             if page_id in current:  # one skill installed in two places is one page, the first
                 continue
             page = self.read(page_id)
+            # Another box's checkout may sit at another path: its page saying the same is the same
+            # page, or the two boxes would rewrite it back and forth over Syncthing.
+            foreign = page is not None and page.frontmatter.get("host", here) != here
+            local = {"source", "pointer"} if foreign else set()
             same = page is not None and page.body.strip() == content.strip() and all(
                 str(page.frontmatter.get(key, "")) == str(value)  # a page reads back as text
                 for key, value in {**metadata, "category": _category(metadata.get("category", "")),
                                    "source": entry.get("source", "")}.items()
+                if key not in local
             )
             if page is None or not same:
                 old = page and page.path
@@ -684,7 +690,6 @@ class MemoryField:
                 if old and old != page.path:  # the same page, filed under another category
                     old.unlink(missing_ok=True)
             current[page_id] = page
-        here = os.uname().nodename
         removed = []
         for page_id in self.page_ids():
             if page_id in current or (page := self.read(page_id)) is None:
