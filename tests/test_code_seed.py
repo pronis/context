@@ -436,6 +436,18 @@ def test_a_sidecar_linked_under_a_second_name_gets_one_page_per_script(tmp_path)
     assert [c.name for c in code_seed.discover_repo_scripts(tmp_path)] == ["Engine/scripts/tool.py"]
 
 
+def test_a_script_is_named_by_its_real_folder_when_an_old_name_links_to_it(tmp_path):
+    """A rename leaves the old name as a link (`old-surface` -> `surface`) that sorts first and
+    goes away later: the page takes the real folder's name."""
+    scripts = tmp_path / "surface" / "scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "tool.py").write_text('"""What it does."""\n')
+    (tmp_path / "old-surface").symlink_to(tmp_path / "surface")
+
+    names = [c.name for c in code_seed.discover_repo_scripts(tmp_path)]
+    assert names == ["surface/scripts/tool.py"]
+
+
 def _write(field, capability):
     entry = code_seed._entry(capability)
     metadata = {**entry["metadata"], "generated_by": code_seed.GENERATED_BY}

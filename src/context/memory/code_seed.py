@@ -266,7 +266,9 @@ def discover_repo_scripts(root: Path) -> list[CodeCapability]:
     """
     folders = [root / "machine" / "evals", root / "background"]
     if root.is_dir():
-        sidecars = [d for d in sorted(root.iterdir()) if d.is_dir() and not d.name.startswith(".")]
+        # A real folder before a link to it, so a script is named by its folder, never an old name.
+        sidecars = sorted((d for d in root.iterdir() if d.is_dir() and not d.name.startswith(".")),
+                          key=lambda d: (d.is_symlink(), d.name))
         folders += [d / "scripts" for d in sidecars]
     capabilities = []
     seen: set[Path] = set()
