@@ -452,7 +452,7 @@ def seed(
     One page per discovered capability, and a removed repo, tool or script leaves no orphan
     (`MemoryField.replace_generated`). Never touches a hand-authored page, and never adds an
     `external-repo` entry: that only ever comes from `add_external_candidate`.
-    `composition` is the Pronis checkout whose scripts get pages, `github_dir/pronis` when unset.
+    `composition` is the composition root whose scripts get pages, `github_dir/pronis` when unset.
     """
     capabilities = [
         *discover_local_repos(github_dir),
