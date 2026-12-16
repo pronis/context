@@ -216,6 +216,10 @@ def _slug(text: str, limit: int = 48) -> str:
     return slug[:limit].strip("-") or "page"
 
 
+def _page_id(title: str, content: str) -> str:
+    return f"{_slug(title)}-{hashlib.sha256(content.encode()).hexdigest()[:8]}"
+
+
 def _category(value: Any) -> str:
     """A page's category as a folder path: `skills/dev`, `code/local-repo`.
 
@@ -527,7 +531,7 @@ class MemoryField:
 
         title = str(metadata.pop("title", "")) or content.strip().splitlines()[0][:80]
         category = _category(metadata.pop("category", ""))
-        page_id = f"{_slug(title)}-{hashlib.sha256(content.encode()).hexdigest()[:8]}"
+        page_id = _page_id(title, content)
         frontmatter: dict[str, Any] = {
             "title": title,
             "provenance": label.value,
@@ -648,6 +652,46 @@ class MemoryField:
             self._commit(path, f"memoryfield: delete {page_id}")
         self.index.remove(page_id)
         return existed
+
+    def replace_generated(
+        self, marker: str, entries: Iterable[dict[str, Any]]
+    ) -> tuple[list[Page], list[str]]:
+        """Make `marker`'s generated pages exactly `entries` (keyword arguments of `write`).
+
+        Returns the current pages and the ids removed. The pages root is shared between one
+        owner's boxes by Syncthing, and a page id is its title and content, so two boxes
+        describing the same script write the same file: a page already saying the same is left
+        alone (no second embedding, no sync conflict), and only this box's own leftovers are
+        deleted, never the other box's. Written before anything is deleted, so a search during
+        a seed, or an embedder that dies half way, never finds the pages gone.
+        """
+        current = []
+        for entry in entries:
+            metadata = {**entry.get("metadata", {}), "generated_by": marker}
+            content = entry["content"]
+            page = self.read(_page_id(str(metadata["title"]), content))
+            same = page is not None and page.body.strip() == content.strip() and all(
+                str(page.frontmatter.get(key, "")) == str(value)  # a page reads back as text
+                for key, value in {**metadata, "category": _category(metadata.get("category", "")),
+                                   "source": entry.get("source", "")}.items()
+            )
+            if page is None or not same:
+                old = page and page.path
+                page = self.write(**{**entry, "metadata": metadata})
+                if old and old != page.path:  # the same page, filed under another category
+                    old.unlink(missing_ok=True)
+            current.append(page)
+        keep = {page.page_id for page in current}
+        here = os.uname().nodename
+        removed = []
+        for page_id in self.page_ids():
+            if page_id in keep or (page := self.read(page_id)) is None:
+                continue
+            found = page.frontmatter
+            if found.get("generated_by") == marker and found.get("host", here) == here:
+                self.delete(page_id)
+                removed.append(page_id)
+        return current, removed
 
     @contextlib.contextmanager
     def _publishing(self, shared: bool):

@@ -18,10 +18,12 @@ staged, never paged, whatever a client sends.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import re
 import sys
 from collections.abc import Callable, Iterable
+from pathlib import Path
 from typing import IO, Any
 
 import httpx
@@ -356,26 +358,36 @@ def serve(field: MemoryField, lines: Iterable[str], out: IO[str]) -> None:
 
 
 def run_seed(field: MemoryField) -> str:
-    """Rewrite every generated skill and code page. Hand-written pages are never touched."""
-    skills = skill_seed.seed(field)
-    code = code_seed.seed(field)
+    """Bring the generated skill and code pages level. Hand-written pages are never touched.
+
+    One at a time on a box: install.sh, the daily sync and an approved skill can each start
+    one, and two at once wrote the same temporary files. The second waits, then finds its
+    pages already current."""
+    root = Path.home() / ".local" / "share" / "pronis" / "root"
+    with open(field.index_root / "seed.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        skills = skill_seed.seed(field)
+        code = code_seed.seed(field, composition=root.resolve() if root.is_dir() else None)
     report = [
-        f"skills: {len(skills.written)} pages written, {len(skills.removed_stale)} replaced",
-        f"code: {len(code.written)} pages written, {len(code.removed_stale)} replaced",
+        f"skills: {len(skills.written)} pages current, {len(skills.removed_stale)} removed",
+        f"code: {len(code.written)} pages current, {len(code.removed_stale)} removed",
     ]
     report += [f"skipped, no name or description: {path}" for path in skills.skipped]
     return "\n".join(report)
 
 
-def run_search(field: MemoryField, query: str, top_k: int, kind: str | None = None,
-               floored: bool = False) -> str:
+def run_search(
+    field: MemoryField, query: str, top_k: int, kind: str | None = None, floored: bool = False
+) -> str:
     """`memory_search` as JSON, for a caller that is not an MCP client — the coding
     lane's runner, which lives on the standard library and cannot embed a query.
 
     `floored` applies the floor the prompt-injection path applies (`memoryfield.MIN_SCORE`),
     for a caller that shows a page to a person and must not show the nearest page of a
     query nothing matches."""
-    floor = float(pronis.env("PRONIS_MEMORYFIELD_MIN_SCORE", memoryfield.MIN_SCORE)) if floored else None
+    floor = None
+    if floored:
+        floor = float(pronis.env("PRONIS_MEMORYFIELD_MIN_SCORE", memoryfield.MIN_SCORE))
     hits = []
     for page, score in field.search(query, max(1, min(top_k, MAX_TOP_K))):
         if floor is not None and score < floor:

@@ -26,9 +26,9 @@ explicit owner add, always `model_inferred` and low priority, and nothing
 here promotes one to a used/owned capability.
 
 Every page this module writes carries `generated_by: code_library_seed` in
-its frontmatter, the idempotency key: re-running `seed()` deletes exactly the
-pages carrying that marker (refreshing `verified` along with everything else)
-and rewrites them from the current inventory. A hand-authored page — no
+its frontmatter, the idempotency key: re-running `seed()` writes what changed
+and deletes this box's pages carrying that marker that the inventory no longer
+names. A hand-authored page — no
 marker — is never read for deletion and never overwritten.
 """
 
@@ -244,11 +244,16 @@ def _script_description(path: Path) -> str | None:
         return None
     if not described:
         return None
-    return described if len(described) <= SCRIPT_DOC_LIMIT else described[:SCRIPT_DOC_LIMIT].rstrip() + " …"
+    if len(described) <= SCRIPT_DOC_LIMIT:
+        return described
+    return described[:SCRIPT_DOC_LIMIT].rstrip() + " …"
 
 
 def _undocumented(path: Path) -> str:
-    return f"Script at {path}; it has no description in its docstring or opening comment, so no description is recorded."
+    return (
+        f"Script at {path}; it has no description in its docstring or opening comment, "
+        "so no description is recorded."
+    )
 
 
 def discover_repo_scripts(root: Path) -> list[CodeCapability]:
@@ -261,7 +266,8 @@ def discover_repo_scripts(root: Path) -> list[CodeCapability]:
     """
     folders = [root / "machine" / "evals", root / "background"]
     if root.is_dir():
-        folders += [d / "scripts" for d in sorted(root.iterdir()) if d.is_dir() and not d.name.startswith(".")]
+        sidecars = [d for d in sorted(root.iterdir()) if d.is_dir() and not d.name.startswith(".")]
+        folders += [d / "scripts" for d in sidecars]
     capabilities = []
     seen: set[Path] = set()
     for folder in folders:
@@ -270,7 +276,9 @@ def discover_repo_scripts(root: Path) -> list[CodeCapability]:
             continue
         seen.add(folder.resolve())
         for entry in sorted(folder.iterdir()):
-            if not entry.is_file() or entry.suffix not in {".sh", ".py"} or _NOT_SCRIPTS.fullmatch(entry.name):
+            if not entry.is_file() or entry.suffix not in {".sh", ".py"}:
+                continue
+            if _NOT_SCRIPTS.fullmatch(entry.name):
                 continue
             capabilities.append(
                 CodeCapability(
@@ -409,24 +417,15 @@ def add_external_candidate(
     )
 
 
-def _stale_generated_page_ids(field: MemoryField) -> list[str]:
-    stale = []
-    for page_id in field.page_ids():
-        page = field.read(page_id)
-        if page is not None and page.frontmatter.get("generated_by") == GENERATED_BY:
-            stale.append(page_id)
-    return stale
-
-
-def _write_capability(field: MemoryField, capability: CodeCapability) -> Page:
+def _entry(capability: CodeCapability) -> dict:
     body = capability.usefulness
     if capability.self_check:
         body = f"{body}\n\nSelf-check: {capability.self_check}"
-    return field.write(
-        body,
-        provenance=capability.provenance,
-        source=capability.pointer,
-        metadata={
+    return {
+        "content": body,
+        "provenance": capability.provenance,
+        "source": capability.pointer,
+        "metadata": {
             "title": f"code: {capability.name}",
             "capability_name": capability.name,
             "kind": capability.kind,
@@ -435,9 +434,8 @@ def _write_capability(field: MemoryField, capability: CodeCapability) -> Page:
             "priority": capability.priority,
             "verified": capability.verified,
             "category": f"code/{capability.kind}",
-            "generated_by": GENERATED_BY,
         },
-    )
+    }
 
 
 def seed(
@@ -447,27 +445,23 @@ def seed(
     tool_dirs: tuple[Path, ...] = DEFAULT_TOOL_DIRS,
     claude_scripts_dir: Path = DEFAULT_CLAUDE_SCRIPTS_DIR,
     shelf_dir: Path = DEFAULT_SHELF_DIR,
+    composition: Path | None = None,
 ) -> SeedResult:
-    """Rewrite every generated code-capability page from the current inventory.
+    """Bring the generated code-capability pages level with the current inventory.
 
-    Deletes stale generated pages first so a removed repo or tool leaves no
-    orphan behind, then writes one page per discovered capability. Never
-    touches a hand-authored page, and never adds an `external-repo` entry —
-    that only ever comes from `add_external_candidate`.
+    One page per discovered capability, and a removed repo, tool or script leaves no orphan
+    (`MemoryField.replace_generated`). Never touches a hand-authored page, and never adds an
+    `external-repo` entry: that only ever comes from `add_external_candidate`.
+    `composition` is the Pronis checkout whose scripts get pages, `github_dir/pronis` when unset.
     """
-    removed_stale = _stale_generated_page_ids(field)
-    for page_id in removed_stale:
-        field.delete(page_id)
-
     capabilities = [
         *discover_local_repos(github_dir),
         *discover_local_tools(tool_dirs),
         *discover_claude_scripts(claude_scripts_dir),
-        *discover_repo_scripts(github_dir / "pronis"),
+        *discover_repo_scripts(composition or github_dir / "pronis"),
         *discover_shelf_pages(shelf_dir),
     ]
-    written = [_write_capability(field, capability) for capability in capabilities]
-    return SeedResult(written=written, removed_stale=removed_stale)
+    return SeedResult(*field.replace_generated(GENERATED_BY, map(_entry, capabilities)))
 
 
 def query(field: MemoryField, need: str, top_k: int = 5) -> list[dict]:

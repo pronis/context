@@ -146,7 +146,8 @@ def test_rerunning_seed_overwrites_generated_pages_without_duplicating(field, cl
 
     second = skill_seed.seed(field, claude_dir)
 
-    assert set(second.removed_stale) == first_ids
+    assert {page.page_id for page in second.written} == first_ids
+    assert second.removed_stale == [], "nothing changed, so nothing is written again"
     assert len(field.page_ids()) == 2
     names = {field.read(pid).frontmatter["skill_name"] for pid in field.page_ids()}
     assert names == {"systematic-debugging", "verification-before-completion"}

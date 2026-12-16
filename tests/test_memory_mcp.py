@@ -311,7 +311,9 @@ def _cli_field(monkeypatch, tmp_path):
     return root
 
 
-def test_a_floored_search_drops_what_the_prompt_path_would_never_inject(monkeypatch, tmp_path, capsys):
+def test_a_floored_search_drops_what_the_prompt_path_would_never_inject(
+    monkeypatch, tmp_path, capsys
+):
     """`--floored` is the memoryfield's own prompt floor, so a note shown in Talk is one
     that would have been injected; plain search keeps showing every score."""
     root = _cli_field(monkeypatch, tmp_path)
@@ -340,7 +342,9 @@ def test_read_from_the_command_line_prints_one_page_as_json(monkeypatch, tmp_pat
 
 
 @pytest.mark.parametrize("page_id", ["../outside", "absent-12345678", ""])
-def test_read_from_the_command_line_refuses_a_path_and_an_absent_id(monkeypatch, tmp_path, capsys, page_id):
+def test_read_from_the_command_line_refuses_a_path_and_an_absent_id(
+    monkeypatch, tmp_path, capsys, page_id
+):
     root = _cli_field(monkeypatch, tmp_path)
     memoryfield.MemoryField(root, embed).close()
     (tmp_path / "outside.md").write_text("---\ntitle: \"x\"\n---\n\nPRIVATE\n")
@@ -394,3 +398,32 @@ def test_a_write_whose_commit_failed_says_written_not_published(tmp_path):
     assert out["isError"] is False
     assert text.startswith("written, not published: ")
     assert "wrote " not in text
+
+
+def test_two_seeds_started_together_run_one_after_the_other(monkeypatch, tmp_path):
+    """install.sh and the sync it just ran each start a seed; together they lost a temp file."""
+    import threading
+    import time
+
+    field = memoryfield.MemoryField(tmp_path / "field", embed)
+    inside, most = [], []
+
+    def slow(*_args, **_kwargs):
+        inside.append(1)
+        most.append(len(inside))
+        time.sleep(0.02)
+        inside.pop()
+        return mcp_server.code_seed.SeedResult(written=[], removed_stale=[])
+
+    monkeypatch.setattr(mcp_server.code_seed, "seed", slow)
+    monkeypatch.setattr(
+        mcp_server.skill_seed, "seed",
+        lambda _f: mcp_server.skill_seed.SeedResult(written=[], removed_stale=[], skipped=[]),
+    )
+    runs = [threading.Thread(target=mcp_server.run_seed, args=(field,)) for _ in range(4)]
+    for run in runs:
+        run.start()
+    for run in runs:
+        run.join()
+
+    assert len(most) == 4 and max(most) == 1

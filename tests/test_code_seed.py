@@ -286,7 +286,7 @@ def test_a_synthetic_external_candidate_ranks_below_a_used_local_capability(fiel
         field, github_dir=github_dir, tool_dirs=(), claude_scripts_dir=github_dir.parent,
         shelf_dir=github_dir.parent / "no-shelf",
     )
-    used_page = code_seed._write_capability(
+    used_page = _write(
         field,
         code_seed.CodeCapability(
             name="context",
@@ -305,7 +305,7 @@ def test_a_synthetic_external_candidate_ranks_below_a_used_local_capability(fiel
         "https://github.com/example/unrelated-recording-proxy-clone",
         "An OpenAI-compatible recording proxy, unvetted external candidate, never run here.",
     )
-    code_seed._write_capability(field, candidate)
+    _write(field, candidate)
 
     hits = code_seed.query(field, "OpenAI-compatible recording proxy in front of a model server")
 
@@ -326,11 +326,14 @@ def pronis_root(tmp_path):
     (root / "background").mkdir()
     (root / "surface" / "scripts").mkdir(parents=True)
     (root / "machine" / "scripts" / "activity.py").write_text(
-        '#!/usr/bin/env python3\n"""Look up one line of the Activity panel.\n\nRun it with the line\'s text; '
-        'it exists because the owner asks about a notification.\n"""\nimport sys\nraise SystemExit("never run")\n'
+        '#!/usr/bin/env python3\n"""Look up one line of the Activity panel.\n\n'
+        'Run it with the line\'s text; '
+        'it exists because the owner asks about a notification.\n"""\n'
+        'import sys\nraise SystemExit("never run")\n'
     )
     (root / "machine" / "scripts" / "doctor.sh").write_text(
-        "#!/bin/sh\n# shellcheck disable=SC2034\n# Check the box and print red lines.\n#\n# Run: doctor [--fast]\nset -e\necho never run\n"
+        "#!/bin/sh\n# shellcheck disable=SC2034\n# Check the box and print red lines.\n#\n"
+        "# Run: doctor [--fast]\nset -e\necho never run\n"
     )
     (root / "machine" / "scripts" / "bare.py").write_text("import os\n")
     (root / "machine" / "scripts" / "broken.py").write_text('"""Never parsed."""\ndef (:\n')
@@ -340,7 +343,9 @@ def pronis_root(tmp_path):
     (root / "machine" / "scripts" / "notes.txt").write_text("not a script\n")
     (root / "machine" / "evals" / "score.py").write_text('"""Score the eval runs."""\n')
     (root / "background" / "coder.py").write_text('"""The coding lane."""\n')
-    (root / "surface" / "scripts" / "build.sh").write_text("#!/bin/sh\n# Build the cockpit bundle.\n")
+    (root / "surface" / "scripts" / "build.sh").write_text(
+        "#!/bin/sh\n# Build the cockpit bundle.\n"
+    )
     (root / "surface" / "src").mkdir()
     (root / "surface" / "src" / "deep.py").write_text('"""Not in a scanned folder."""\n')
     return root
@@ -353,20 +358,23 @@ def test_the_repo_scripts_are_described_by_their_own_docstring_or_comment(pronis
         "machine/scripts/activity.py", "machine/scripts/doctor.sh", "machine/evals/score.py",
         "background/coder.py", "surface/scripts/build.sh",
     }
-    assert not any("test_" in n or "conftest" in n or n.endswith(".txt") or "deep" in n for n in by_name)
-    assert by_name["machine/scripts/activity.py"].usefulness.startswith("Look up one line of the Activity panel.")
-    assert "notification" in by_name["machine/scripts/activity.py"].usefulness
+    assert not any(part in n for n in by_name for part in ("test_", "conftest", ".txt", "deep"))
+    activity = by_name["machine/scripts/activity.py"]
+    assert activity.usefulness.startswith("Look up one line of the Activity panel.")
+    assert "notification" in activity.usefulness
     doctor = by_name["machine/scripts/doctor.sh"].usefulness
     assert doctor.startswith("Check the box and print red lines.") and "doctor [--fast]" in doctor
     assert "shellcheck" not in doctor
     assert by_name["surface/scripts/build.sh"].usefulness == "Build the cockpit bundle."
-    assert by_name["machine/scripts/activity.py"].pointer == str(pronis_root / "machine/scripts/activity.py")
+    assert activity.pointer == str(pronis_root / "machine/scripts/activity.py")
 
 
 def test_a_script_nobody_can_describe_is_listed_as_undocumented_and_the_scan_goes_on(pronis_root):
     by_name = {c.name: c for c in code_seed.discover_repo_scripts(pronis_root)}
 
-    for name in ("machine/scripts/bare.py", "machine/scripts/broken.py", "machine/scripts/latin.py"):
+    for name in (
+        "machine/scripts/bare.py", "machine/scripts/broken.py", "machine/scripts/latin.py"
+    ):
         assert "no description" in by_name[name].usefulness, name
     assert by_name["machine/scripts/broken.py"].usefulness != '"""Never parsed."""'
     assert "background/coder.py" in by_name, "one bad script does not stop the next"
@@ -397,7 +405,9 @@ def test_the_claude_scripts_table_keeps_winning_over_the_docstring(tmp_path):
     assert "no description" in by_name["none.sh"].usefulness
 
 
-def test_seed_writes_a_page_per_repo_script_and_never_runs_one(field, github_dir, pronis_root, tmp_path):
+def test_seed_writes_a_page_per_repo_script_and_never_runs_one(
+    field, github_dir, pronis_root, tmp_path
+):
     marker = tmp_path / "ran"
     (pronis_root / "machine" / "scripts" / "boom.py").write_text(
         f'"""Would write a marker."""\nopen({str(marker)!r}, "w").write("x")\n'
@@ -408,11 +418,13 @@ def test_seed_writes_a_page_per_repo_script_and_never_runs_one(field, github_dir
 
     assert not marker.exists()
     hits = code_seed.query(field, "look up one line of the Activity panel", top_k=20)
-    assert any(h["name"] == "machine/scripts/activity.py" and h["kind"] == "local-script" for h in hits)
+    kinds = {h["name"]: h["kind"] for h in hits}
+    assert kinds["machine/scripts/activity.py"] == "local-script"
     assert all(p.frontmatter["generated_by"] == "code_library_seed" for p in result.written)
     again = code_seed.seed(field, github_dir=pronis_root.parent, tool_dirs=(),
                            claude_scripts_dir=tmp_path / "none", shelf_dir=tmp_path / "none")
-    assert len(again.removed_stale) == len(result.written), "a second seed replaces, never doubles"
+    assert again.removed_stale == []
+    assert len(field.page_ids()) == len(result.written), "a second seed never doubles"
 
 
 def test_a_sidecar_linked_under_a_second_name_gets_one_page_per_script(tmp_path):
@@ -422,3 +434,67 @@ def test_a_sidecar_linked_under_a_second_name_gets_one_page_per_script(tmp_path)
     (tmp_path / "alias").symlink_to(tmp_path / "Engine")
 
     assert [c.name for c in code_seed.discover_repo_scripts(tmp_path)] == ["Engine/scripts/tool.py"]
+
+
+def _write(field, capability):
+    entry = code_seed._entry(capability)
+    metadata = {**entry["metadata"], "generated_by": code_seed.GENERATED_BY}
+    return field.write(**{**entry, "metadata": metadata})
+
+
+def _seed(field, composition, tmp_path):
+    none = tmp_path / "none"
+    return code_seed.seed(field, github_dir=none, tool_dirs=(), claude_scripts_dir=none,
+                          shelf_dir=none, composition=composition)
+
+
+def _as_host(monkeypatch, name):
+    monkeypatch.setattr(memoryfield.os, "uname", lambda: type("U", (), {"nodename": name})())
+
+
+def test_one_box_never_deletes_the_other_boxs_pages(field, pronis_root, tmp_path, monkeypatch):
+    """One owner's boxes share the pages folder over Syncthing: a seed on the second box
+    deleted every page the first had generated, and the first's marker still said seeded."""
+    scripts = pronis_root / "machine" / "scripts"
+    _as_host(monkeypatch, "box-a")
+    (scripts / "only_a.py").write_text('"""Only box A has this."""\n')
+    (scripts / "both.py").write_text('"""On both boxes."""\n')
+    first = _seed(field, pronis_root, tmp_path)
+    both = next(p for p in first.written if p.frontmatter["capability_name"].endswith("both.py"))
+    before = both.path.read_bytes()
+
+    _as_host(monkeypatch, "box-b")
+    (scripts / "only_a.py").unlink()
+    assert _seed(field, pronis_root, tmp_path).removed_stale == []
+    assert both.path.read_bytes() == before, "the same page is not written twice: no sync conflict"
+
+    _as_host(monkeypatch, "box-a")
+    [gone] = _seed(field, pronis_root, tmp_path).removed_stale
+    assert "only-a" in gone
+
+
+def test_an_embedder_that_dies_during_a_seed_leaves_the_old_pages(field, pronis_root, tmp_path):
+    script = pronis_root / "machine" / "scripts" / "tool.py"
+    script.write_text('"""The old words."""\n')
+    _seed(field, pronis_root, tmp_path)
+    before = set(field.page_ids())
+    script.write_text('"""The new words."""\n')
+
+    def dead(_texts):
+        raise RuntimeError("embedder gone")
+
+    field.index._embed = dead
+    with pytest.raises(RuntimeError):
+        _seed(field, pronis_root, tmp_path)
+
+    assert before <= set(field.page_ids())
+
+
+def test_a_generated_page_that_changes_category_is_moved_not_copied(field):
+    entry = {"content": "Same words.", "metadata": {"title": "code: x", "category": "code/a"}}
+    [old], _ = field.replace_generated("m", [entry])
+    entry["metadata"] = {**entry["metadata"], "category": "code/b"}
+    [new], removed = field.replace_generated("m", [entry])
+
+    assert new.path.exists() and not old.path.exists()
+    assert removed == [] and field.page_ids() == [new.page_id]
