@@ -247,6 +247,14 @@ def thinking_file(tmp_path, monkeypatch) -> Path:
 
 
 @pytest.fixture(autouse=True)
+def talk_ceiling_file(tmp_path, monkeypatch) -> Path:
+    """No test reads the owner's real `talk-ceiling.json`: absent here, which means no limit."""
+    path = tmp_path / "talk-ceiling.json"
+    monkeypatch.setenv("PRONIS_TALK_CEILING_FILE", str(path))
+    return path
+
+
+@pytest.fixture(autouse=True)
 def remotes_file(tmp_path, monkeypatch) -> Path:
     """No test reads the owner's real `remotes.json`; absent by default, which means none."""
     path = tmp_path / "remotes.json"
