@@ -358,7 +358,7 @@ def serve(field: MemoryField, lines: Iterable[str], out: IO[str]) -> None:
             out.flush()
 
 
-SEED_WAIT_S = 600.0
+SEED_WAIT_S = 1800.0  # the daily sync's seed unit may run this long (RuntimeMaxSec)
 SEED_POLL_S = 1.0
 
 
@@ -521,7 +521,7 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 print(run_seed(field))
             except SeedBusy as exc:
-                print(f"{exc}; skipped, the next sync seeds again", file=sys.stderr)
+                print(f"{exc}; skipped, that seed writes the same pages", file=sys.stderr)
                 return 3
         elif args.command == "search":
             print(run_search(field, args.query, args.top_k, args.kind, args.floored))
