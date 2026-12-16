@@ -1,4 +1,5 @@
-"""The chat log's text has a limited life when the owner sets one: past it a row keeps when, who,
+"""The chat log's text has a limited life when the owner sets one (the Background panel's
+chat-text job): past it a row keeps when, who,
 status, headers, model and token counts, and loses the two bodies."""
 
 from __future__ import annotations
@@ -7,12 +8,15 @@ import asyncio
 import json
 import sqlite3
 from dataclasses import replace
+from datetime import UTC, datetime
 
+import httpx
 import pytest
 
 from context.app import create_app
-from context.config import Config, ConfigError
+from context.auth import SCHEDULER
 from context.store import TranscriptStore
+from tests.conftest import TOKEN
 
 OLD, NEW = "2026-01-02T05:00:00+00:00", "2026-01-09T05:00:00+00:00"
 CUT = "2026-01-05T00:00:00+00:00"
@@ -94,25 +98,68 @@ def test_the_days_total_is_read_off_the_index(path):
     assert "COVERING INDEX exchanges_tokens" in plan[0][3]
 
 
-@pytest.mark.parametrize(("days", "left"), [(0.0, b'{"messages": []}'), (7.0, b"")])
-async def test_the_service_drops_text_only_when_the_box_set_a_limit(config, days, left):
+SCHEDULER_TOKEN = "scheduler-only-secret"
+DROP = "/v1/context/drop-text"
+
+
+@pytest.fixture
+async def ctx(config):
+    app = create_app(replace(config, tokens={**config.tokens, SCHEDULER: SCHEDULER_TOKEN}))
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://ctx") as client:
+            yield client
+
+
+def as_scheduler(days) -> dict:
+    return {"json": {"days": days}, "headers": {"authorization": f"Bearer {SCHEDULER_TOKEN}"}}
+
+
+async def test_the_background_job_empties_text_past_its_days_and_nothing_newer(config, ctx):
     write(config.db_path, OLD)
     write(config.db_path, OLD)
-    app = create_app(replace(config, chat_text_days=days))
+    write(config.db_path, datetime.now(UTC).isoformat())
+
+    answer = await ctx.post(DROP, **as_scheduler(7))
+
+    assert answer.status_code == 200
+    assert answer.json() == {"emptied": 2, "more": False}
+    assert [r["request_body"] for r in rows(config.db_path)] == [b"", b"", b'{"messages": []}']
+    again = await ctx.post(DROP, **as_scheduler(7))
+    assert again.json() == {"emptied": 0, "more": False}, "a row already emptied came up again"
+
+
+async def test_the_service_never_empties_text_by_itself(config):
+    write(config.db_path, OLD)
+    app = create_app(config)
     async with app.router.lifespan_context(app):
         await asyncio.sleep(0.2)
-    assert [r["request_body"] for r in rows(config.db_path)] == [left, left]
+    assert [r["request_body"] for r in rows(config.db_path)] == [b'{"messages": []}']
 
 
-def test_the_limit_is_read_from_the_environment_and_off_by_default(tmp_path):
-    token = tmp_path / "token"
-    token.write_text("t")
-    env = {"PRONIS_TOKEN_FILE": str(token), "PRONIS_TOKEN_DIR": str(tmp_path / "none")}
-    assert Config.from_env(env).chat_text_days == 0
-    assert Config.from_env({**env, "PRONIS_CHAT_TEXT_DAYS": "7"}).chat_text_days == 7
-    for wrong in ("-1", "inf", "nan", "1e9"):
-        with pytest.raises(ConfigError):
-            Config.from_env({**env, "PRONIS_CHAT_TEXT_DAYS": wrong})
+@pytest.mark.parametrize("token", [None, "wrong", TOKEN])
+async def test_only_the_job_runner_may_empty_text(config, ctx, token):
+    write(config.db_path, OLD)
+    headers = {"authorization": f"Bearer {token}"} if token else {}
+
+    answer = await ctx.post(DROP, json={"days": 7}, headers=headers)
+
+    assert answer.status_code == (403 if token == TOKEN else 401)
+    assert [r["request_body"] for r in rows(config.db_path)] == [b'{"messages": []}']
+
+
+@pytest.mark.parametrize("body", [
+    '{"days": 0}', '{"days": -1}', '{"days": "7"}', '{"days": true}', '{"days": null}',
+    '{"days": 1e9}', '{"days": NaN}', "{}", "7", "x",
+])  # fmt: skip
+async def test_a_wrong_number_of_days_empties_nothing(config, ctx, body):
+    write(config.db_path, OLD)
+
+    answer = await ctx.post(DROP, content=body, headers={
+        "authorization": f"Bearer {SCHEDULER_TOKEN}", "content-type": "application/json"})
+
+    assert answer.status_code == 400
+    assert [r["request_body"] for r in rows(config.db_path)] == [b'{"messages": []}']
 
 
 @pytest.mark.parametrize("body", [

@@ -114,6 +114,8 @@ from context.window import WindowProbe
 
 logger = logging.getLogger(__name__)
 
+#: How long one `/v1/context/drop-text` call empties rows before it answers `more`.
+DROP_TEXT_S = 50.0
 #: The furthest a declared busy-until may lie ahead (`/v1/guests/busy`).
 BUSY_MAX_S = 48 * 3600
 #: The most model ids one busy declaration may name.
@@ -2200,26 +2202,40 @@ def create_app(
                              "reason": picked.reason, "cloud": picked.cloud,
                              "sorted_by": sorted_by})
 
-    async def drop_old_text() -> None:
-        """Empty the log's text past its days: one row at a time, as the write runs on the loop
-        every request streams through (a thread would share its connection's transactions)."""
-        while True:
-            before = datetime.now(UTC) - timedelta(days=config.chat_text_days)
+    async def drop_text(request: Request) -> Response:
+        """Empty the log's text past `days`, for the Background panel's chat-text job: one row at a
+        time, as the write runs on the loop every request streams through (a thread would share
+        its connection's transactions), for at most `DROP_TEXT_S`; `more` says rows are left."""
+        who = principal(request.headers, config.tokens)
+        if who is None:
+            return _error(401, "local token missing or wrong", "invalid_api_key")
+        if who != SCHEDULER:
+            return _error(403, f"principal {who!r} may not empty the chat log: that is the "
+                          f"{SCHEDULER}'s", "principal_forbidden")
+        try:
+            days = (await request.json())["days"]
+        except (ValueError, KeyError, TypeError):
+            days = None
+        if isinstance(days, bool) or not isinstance(days, int | float) or not 1 <= days <= 36500:
+            return _error(400, "expected {\"days\": a number from 1 to 36500}", "invalid_request")
+        before = (datetime.now(UTC) - timedelta(days=days)).isoformat()
+        emptied, deadline = 0, time.monotonic() + DROP_TEXT_S
+        while time.monotonic() < deadline:
             try:
-                dropped = store.drop_text(before=before.isoformat(), limit=1)
-            except sqlite3.Error as exc:  # another process holds the file, say: next hour
-                logger.warning("chat log text not dropped: %s", exc)
-                dropped = 0
-            await asyncio.sleep(0.02 if dropped else 3600)
+                dropped = store.drop_text(before=before, limit=1)
+            except sqlite3.Error as exc:  # another process holds the file, say
+                return _error(503, f"chat log not emptied: {exc}", "store_busy")
+            if not dropped:
+                return JSONResponse({"emptied": emptied, "more": False})
+            emptied += dropped
+            await asyncio.sleep(0.02)
+        return JSONResponse({"emptied": emptied, "more": True})
 
     @asynccontextmanager
     async def lifespan(_: Starlette) -> AsyncIterator[None]:
-        dropping = asyncio.create_task(drop_old_text()) if config.chat_text_days else None
         try:
             yield
         finally:
-            if dropping:
-                dropping.cancel()
             await client.aclose()
             store.close()
             scroll.close()
@@ -2234,6 +2250,7 @@ def create_app(
             Route("/v1/context/compactions/{compaction_id:int}", compaction),
             Route("/v1/context/compactions/{compaction_id:int}/restore", restore, methods=["POST"]),
             Route("/v1/context/search", search),
+            Route("/v1/context/drop-text", drop_text, methods=["POST"]),
             Route("/v1/context/sessions/{session}", session_view),
             Route("/v1/context/juice/{digest}", juice_retrieve),
             Route("/v1/cloud/ledger", cloud_ledger),

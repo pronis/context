@@ -28,6 +28,7 @@ Every chat turn crossing the port is kept verbatim in SQLite, indexed by FTS5. W
 | `GET /v1/context/sessions/{session}` | the scroll as the window sees it — live turns, one headline per evicted span, in sequence order |
 | `GET /v1/context/spans/{id}` | that span expanded back: its turns, verbatim, in order |
 | `GET /v1/context/search?q=…&session=…` | FTS5 over every turn, evicted ones included |
+| `POST /v1/context/drop-text` | `scheduler` only: `{"days": N}` empties the chat log's text older than N days, see below |
 
 All three need the shared local token, like everything else on this port.
 
@@ -91,16 +92,9 @@ Every recorded exchange carries its reply's own model and token counts (`model`,
 
 ## How long the chat log keeps its text
 
-Every request and reply is kept word for word in `transcripts.sqlite3`. An agent sends its whole conversation again at each step, so on a box used all day that grows by about half a gigabyte a day. `PRONIS_CHAT_TEXT_DAYS` on the context service limits it: past that many days the two bodies are emptied, and the row keeps when, who, status, headers, model and token counts. It is `0` by default, which keeps everything. The text cannot be brought back.
+Every request and reply is kept word for word in `transcripts.sqlite3`. An agent sends its whole conversation again at each step, so on a box used all day that grows by about half a gigabyte a day. The Background panel's **chat-text** job limits it: once a day it asks this service (`POST /v1/context/drop-text` with `{"days": N}`, the `scheduler` token only) to empty the two bodies of every exchange older than its number of days, and the row keeps when, who, status, headers, model and token counts. The job is off until you switch it on, with 7 days unless you set another number in the panel. The text cannot be brought back.
 
-To set it, run `systemctl --user edit pronis-context`, add these lines, and restart the service:
-
-```ini
-[Service]
-Environment=PRONIS_CHAT_TEXT_DAYS=7
-```
-
-It works through old rows a few at a time while the service runs. The freed space is used again by new rows, but the file itself does not shrink. To give the space back to the disk, once, with room for a second copy of what is left:
+Each call empties old rows one at a time for at most 50 seconds and says whether any are left; the job asks again until none is. The freed space is used again by new rows, but the file itself does not shrink. To give the space back to the disk, once, with room for a second copy of what is left:
 
 ```sh
 systemctl --user stop pronis-context
