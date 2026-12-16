@@ -14,9 +14,8 @@ no page here ever runs as a skill.
 
 Every page this module writes carries `generated_by: skill_library_seed` in
 its frontmatter, which is also the idempotency key: re-running `seed()`
-deletes exactly the pages carrying that marker and rewrites them from the
-current skill set, so a removed skill's page disappears and an edited one's
-page is replaced rather than duplicated. A page without the marker — anything
+writes what changed and deletes this box's pages carrying that marker whose
+skill is gone or edited, so no page is duplicated. A page without the marker — anything
 the owner or the agent wrote by hand — is never touched.
 """
 
@@ -221,45 +220,29 @@ def discover_skills(claude_dir: Path | None = None) -> tuple[list[SkillDoc], lis
     return docs, skipped
 
 
-def _stale_generated_page_ids(field: MemoryField) -> list[str]:
-    stale = []
-    for page_id in field.page_ids():
-        page = field.read(page_id)
-        if page is not None and page.frontmatter.get("generated_by") == GENERATED_BY:
-            stale.append(page_id)
-    return stale
-
-
 def seed(field: MemoryField, claude_dir: Path | None = None) -> SeedResult:
-    """Rewrite every generated skill page from the current skill set.
+    """Bring the generated skill pages level with the current skill set.
 
-    Deletes stale generated pages first so a skill that was removed or
-    renamed leaves no orphan behind, then writes one page per discovered
-    skill. Hand-authored pages (no `generated_by` marker) are never read for
-    deletion and never overwritten.
+    One page per discovered skill, and a skill that was removed or renamed leaves no orphan
+    (`MemoryField.replace_generated`). Hand-authored pages (no `generated_by` marker) are
+    never deleted and never overwritten.
     """
-    removed_stale = _stale_generated_page_ids(field)
-    claude_dir = claude_dir or default_claude_dir()
-    for page_id in removed_stale:
-        field.delete(page_id)
-
-    docs, skipped = discover_skills(claude_dir)
-    written = []
-    for doc in docs:
-        body = f"{doc.description}\n\n{_excerpt(doc.body, doc.name)}".strip()
-        page = field.write(
-            body,
-            provenance=Provenance.OWNER_DECISION,
-            source=doc.source,
-            metadata={
+    docs, skipped = discover_skills(claude_dir or default_claude_dir())
+    entries = [
+        {
+            "content": f"{doc.description}\n\n{_excerpt(doc.body, doc.name)}".strip(),
+            "provenance": Provenance.OWNER_DECISION,
+            "source": doc.source,
+            "metadata": {
                 "title": f"skill: {doc.name}",
                 "description": doc.description,
                 "skill_name": doc.name,
                 "category": f"skills/{doc.package}",
-                "generated_by": GENERATED_BY,
             },
-        )
-        written.append(page)
+        }
+        for doc in docs
+    ]
+    written, removed_stale = field.replace_generated(GENERATED_BY, entries)
     return SeedResult(written=written, removed_stale=removed_stale, skipped=skipped)
 
 
