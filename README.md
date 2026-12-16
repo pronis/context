@@ -92,9 +92,9 @@ Every recorded exchange carries its reply's own model and token counts (`model`,
 
 ## How long the chat log keeps its text
 
-Every request and reply is kept word for word in `transcripts.sqlite3`. An agent sends its whole conversation again at each step, so on a box used all day that grows by about half a gigabyte a day. The Background panel's **chat-text** job limits it: once an hour it asks this service (`POST /v1/context/drop-text` with `{"days": N}`, the `scheduler` token only) to empty the two bodies of every exchange older than its number of days, and the row keeps when, who, status, headers, model and token counts. The job is off until you switch it on, with 7 days unless you set another number in the panel. The text cannot be brought back.
+Every request and reply is kept word for word in `transcripts.sqlite3`. An agent sends its whole conversation again at each step, so on a box used all day that grows by about half a gigabyte a day. The Background panel's **chat-text** job limits it: once a day it asks this service (`POST /v1/context/drop-text` with `{"days": N}`, the `scheduler` token only) to empty the two bodies of every exchange older than its number of days, and the row keeps when, who, status, headers, model and token counts. The job is off until you switch it on, with 7 days unless you set another number in the panel. The text cannot be brought back.
 
-Each call empties old rows one at a time for at most 50 seconds and says whether any are left; the job's next pass takes the rest. The freed space is used again by new rows, but the file itself does not shrink. To give the space back to the disk, once, with room for a second copy of what is left:
+Each call empties old rows one at a time for at most 50 seconds and says whether any are left; the job asks again until none is. The freed space is used again by new rows, but the file itself does not shrink. To give the space back to the disk, once, with room for a second copy of what is left:
 
 ```sh
 systemctl --user stop pronis-context
