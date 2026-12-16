@@ -498,3 +498,15 @@ def test_a_generated_page_that_changes_category_is_moved_not_copied(field):
 
     assert new.path.exists() and not old.path.exists()
     assert removed == [] and field.page_ids() == [new.page_id]
+
+
+def test_two_entries_that_are_one_page_do_not_rewrite_it_on_every_seed(field):
+    """One skill installed in two folders: same words, two sources, one page id."""
+    entries = [{"content": "Same words.", "source": source, "metadata": {"title": "skill: x"}}
+               for source in ("/a", "/b")]
+    [page], _ = field.replace_generated("m", entries)
+    before = page.path.stat().st_mtime_ns
+
+    field.replace_generated("m", entries)
+
+    assert page.path.stat().st_mtime_ns == before

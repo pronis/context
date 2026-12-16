@@ -665,11 +665,14 @@ class MemoryField:
         deleted, never the other box's. Written before anything is deleted, so a search during
         a seed, or an embedder that dies half way, never finds the pages gone.
         """
-        current = []
+        current: dict[str, Page] = {}
         for entry in entries:
             metadata = {**entry.get("metadata", {}), "generated_by": marker}
             content = entry["content"]
-            page = self.read(_page_id(str(metadata["title"]), content))
+            page_id = _page_id(str(metadata["title"]), content)
+            if page_id in current:  # one skill installed in two places is one page, the first
+                continue
+            page = self.read(page_id)
             same = page is not None and page.body.strip() == content.strip() and all(
                 str(page.frontmatter.get(key, "")) == str(value)  # a page reads back as text
                 for key, value in {**metadata, "category": _category(metadata.get("category", "")),
@@ -680,18 +683,17 @@ class MemoryField:
                 page = self.write(**{**entry, "metadata": metadata})
                 if old and old != page.path:  # the same page, filed under another category
                     old.unlink(missing_ok=True)
-            current.append(page)
-        keep = {page.page_id for page in current}
+            current[page_id] = page
         here = os.uname().nodename
         removed = []
         for page_id in self.page_ids():
-            if page_id in keep or (page := self.read(page_id)) is None:
+            if page_id in current or (page := self.read(page_id)) is None:
                 continue
             found = page.frontmatter
             if found.get("generated_by") == marker and found.get("host", here) == here:
                 self.delete(page_id)
                 removed.append(page_id)
-        return current, removed
+        return list(current.values()), removed
 
     @contextlib.contextmanager
     def _publishing(self, shared: bool):
