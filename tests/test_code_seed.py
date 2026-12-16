@@ -413,3 +413,12 @@ def test_seed_writes_a_page_per_repo_script_and_never_runs_one(field, github_dir
     again = code_seed.seed(field, github_dir=pronis_root.parent, tool_dirs=(),
                            claude_scripts_dir=tmp_path / "none", shelf_dir=tmp_path / "none")
     assert len(again.removed_stale) == len(result.written), "a second seed replaces, never doubles"
+
+
+def test_a_sidecar_linked_under_a_second_name_gets_one_page_per_script(tmp_path):
+    scripts = tmp_path / "Engine" / "scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "tool.py").write_text('"""What it does."""\n')
+    (tmp_path / "alias").symlink_to(tmp_path / "Engine")
+
+    assert [c.name for c in code_seed.discover_repo_scripts(tmp_path)] == ["Engine/scripts/tool.py"]

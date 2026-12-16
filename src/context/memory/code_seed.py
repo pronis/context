@@ -263,9 +263,12 @@ def discover_repo_scripts(root: Path) -> list[CodeCapability]:
     if root.is_dir():
         folders += [d / "scripts" for d in sorted(root.iterdir()) if d.is_dir() and not d.name.startswith(".")]
     capabilities = []
+    seen: set[Path] = set()
     for folder in folders:
-        if not folder.is_dir():
+        # A sidecar can sit under two names (`engine` links to `EvolveJarvis`): one page per script.
+        if not folder.is_dir() or folder.resolve() in seen:
             continue
+        seen.add(folder.resolve())
         for entry in sorted(folder.iterdir()):
             if not entry.is_file() or entry.suffix not in {".sh", ".py"} or _NOT_SCRIPTS.fullmatch(entry.name):
                 continue
