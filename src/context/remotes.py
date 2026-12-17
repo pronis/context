@@ -21,8 +21,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import anyio
 import httpx
 from starlette.responses import JSONResponse, Response
+from starlette.types import Receive
 
 from context import pronis
 from context.auth import redact
@@ -34,7 +36,7 @@ from context.egress import (
     service_of,
     settle_egress,
 )
-from context.guests import STRICT_HEADER, ReleasingStream
+from context.guests import STRICT_HEADER, ReleasingStream, cuttable, stop_read
 from context.wire import both
 
 DEFAULT_REMOTES_FILE = "~/.config/pronis/remotes.json"
@@ -49,9 +51,10 @@ SHARED_PURPOSE = "shared"
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 # A remote is a node on a tailnet: a lowercase DNS name under .ts.net, nothing else.
 TAILNET_HOST = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net$")
-# The remote's model may queue behind its owner, so a call has no read timeout; an offline box
-# must still fail fast.
-CALL_TIMEOUT = httpx.Timeout(None, connect=5.0)
+# Leave room inside the engine's 600 s read timeout to report a silent door. Each
+# queue heartbeat starts the read budget afresh. Jobs keep their own timetable.
+TALK_TIMEOUT = httpx.Timeout(570.0, connect=5.0)
+JOB_TIMEOUT = httpx.Timeout(None, connect=5.0)
 LIST_SECONDS = 3.0
 
 
@@ -173,6 +176,32 @@ def _refusal_of(raw: bytes, status: int) -> tuple[str, str]:
         return f"HTTP {status}", "remote_error"
 
 
+def _reported_error(detail: object) -> tuple[int, str]:
+    """An error inside HTTP 200: retain the door's machine reason, not its prose."""
+    if not isinstance(detail, dict):
+        return 502, "remote_error"
+    status = detail.get("status")
+    code = detail.get("code") or detail.get("type")
+    return (
+        status if isinstance(status, int) and 400 <= status <= 599 else 502,
+        code if isinstance(code, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code)
+        else "remote_error",
+    )
+
+
+def _choice(frame: dict) -> dict:
+    choices = frame.get("choices")
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        return choices[0]
+    return {}
+
+
+def _has_answer(message: object) -> bool:
+    return isinstance(message, dict) and any(
+        message.get(key) for key in ("content", "tool_calls", "function_call")
+    )
+
+
 class RemoteLane:
     def __init__(self, client: httpx.AsyncClient, ledger, events, store, privacy: Privacy) -> None:
         self._client = client
@@ -209,6 +238,8 @@ class RemoteLane:
         task: str,
         reason: str,
         who: str,
+        receive: Receive,
+        interactive: bool = False,
     ) -> Response:
         url = read_remotes().get(name)
         if url is None:
@@ -257,68 +288,182 @@ class RemoteLane:
             url + "/v1/chat/completions",
             content=wire,
             headers=headers,
-            timeout=CALL_TIMEOUT,
+            timeout=TALK_TIMEOUT if interactive else JOB_TIMEOUT,
         )
+        opened: httpx.Response | None = None
+        handed_off = False
+        sse = False
+
+        async def open_remote() -> httpx.Response:
+            nonlocal opened, sse
+            # Bound the entire wait for headers, including pool and connect time.
+            # Once the stream starts only the per-read idle timeout applies.
+            with anyio.fail_after(TALK_TIMEOUT.read if interactive else None):
+                opened = await self._client.send(request, stream=True, auth=None)
+            # A door may return JSON even when asked to stream. Read whole replies
+            # before committing the status, still watching for the caller leaving.
+            mime = opened.headers.get("content-type", "").lower()
+            sse = bool(payload.get("stream")) and "json" not in mime
+            if opened.status_code != 200 or not sse:
+                await opened.aread()
+            return opened
+
+        async def close_remote() -> None:
+            if opened is not None and not opened.is_closed:
+                with anyio.CancelScope(shield=True):
+                    await opened.aclose()
+
+        # The request body is consumed. Until StreamingResponse takes over, nobody
+        # else reads the disconnect. Cut the HTTP read through its anyio scope so
+        # httpcore can return the connection even if the caller itself is cancelled.
+        sending, sending_scope = cuttable(open_remote())
+        left, left_scope = cuttable(receive())
         try:
-            response = await self._client.send(request, stream=True, auth=None)
-            if response.status_code != 200:
-                raw = await response.aread()
-                await response.aclose()
+            try:
+                await asyncio.wait({sending, left}, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                await stop_read(left, left_scope)
+                await stop_read(sending, sending_scope)
+            if not left.cancelled() and left.result()["type"] == "http.disconnect":
+                if not sending.cancelled():
+                    sending.exception()  # a refusal or transport error raced the disconnect
+                failed(499, "client disconnected")
+                return Response(status_code=499)
+            response: httpx.Response = sending.result()
+            handed_off = True
+        except asyncio.CancelledError:
+            failed(499, "client cancelled")
+            raise
+        except (httpx.ReadTimeout, TimeoutError):
+            failed(504, "read_timeout")
+            return _error(504, "timed out waiting for the shared model", "read_timeout")
         except httpx.HTTPError as exc:
             failed(None, f"{type(exc).__name__}: {exc}")
             return _error(
                 502, f"{name}: not reachable ({type(exc).__name__})", "remote_unreachable"
             )
+        finally:
+            if not handed_off:
+                await close_remote()  # a response can arrive as our caller is cancelled
         if response.status_code != 200:
-            message, code = _refusal_of(raw, response.status_code)
+            message, code = _refusal_of(response.content, response.status_code)
             failed(response.status_code, f"{code}: {message}")
             return _error(response.status_code, f"{name}: {message}", code)
+        if not sse:
+            try:
+                body = response.json()
+            except ValueError:
+                body = None
+            if isinstance(body, dict) and body.get("error"):
+                status, code = _reported_error(body["error"])
+                failed(status, code)
+                return _error(status, "the shared model reported an error", code)
+            if not isinstance(body, dict) or not _has_answer(_choice(body).get("message")):
+                failed(502, "empty_response")
+                return _error(502, "the shared model returned no answer", "empty_response")
 
         content_type = response.headers.get("content-type", "")
         chunks: list[bytes] = []
-        state = {"error": None, "complete": False, "settled": False}
+        status = 499  # the client left, unless the stream itself reports an outcome
+        error: str | None = "client disconnected"
+        settled = False
 
         def settle() -> None:
             """Idempotent and without an await: it also runs when the stream never started."""
-            if state["settled"]:
+            nonlocal settled
+            if settled:
                 return
-            state["settled"] = True
+            settled = True
             self._store.finish(
                 exchange_id,
-                status=200,
+                status=status,
                 headers={"content-type": content_type},
                 body=b"".join(chunks),
-                error=state["error"],
+                error=error,
             )
             # The door answers in its own upstream's alias, so the reply cannot name the
             # model; a 200 under the strict header is the host's word that it is this one.
-            done = state["complete"] and not state["error"]
             settle_egress(
                 self._ledger,
                 self._events,
                 event_id,
                 requested=asked,
-                answered=asked if done else None,
-                status=200,
+                answered=asked if status == 200 else None,
+                status=status,
             )
 
         def release() -> None:
             settle()
             if not response.is_closed:
-                asyncio.get_running_loop().create_task(response.aclose())
+                asyncio.get_running_loop().create_task(close_remote())
+
+        def stream_error() -> bytes:
+            # HTTP 200 has already gone out. Report the failure like queue_timeout.
+            frame = {"error": {"code": error, "type": error, "status": status}}
+            return f"\n\ndata: {json.dumps(frame)}\n\ndata: [DONE]\n\n".encode()
+
+        async def events():
+            """The door sends one JSON value per data line. A TCP EOF isn't a finish."""
+            nonlocal status, error
+            answered = finished = named_error = False
+            # httpx reassembles split UTF-8 and CRLF, including across reads. Pass
+            # comments through immediately; a queued caller needs every heartbeat.
+            async for line in response.aiter_lines():
+                if line.startswith("event:") and line[6:].strip() == "error":
+                    named_error = True
+                    continue
+                if line.startswith("data:"):
+                    data = line[5:].strip()
+                    if data == "[DONE]" and not named_error:
+                        if not answered:
+                            break  # send an error *before* the client's stop marker
+                        status, error = 200, None
+                        yield b"data: [DONE]\n\n"
+                        return
+                    try:
+                        frame = json.loads(data)
+                    except ValueError:
+                        frame = None
+                    if named_error or (isinstance(frame, dict) and frame.get("error")):
+                        # Stop before a possible text fallback or second DONE.
+                        detail = frame.get("error", frame) if isinstance(frame, dict) else None
+                        status, error = _reported_error(detail)
+                        yield stream_error()
+                        return
+                    if not isinstance(frame, dict):
+                        continue
+                    choice = _choice(frame)
+                    if _has_answer(choice.get("delta")):
+                        answered = True
+                    if choice.get("finish_reason"):
+                        finished = True
+                yield (line + "\n").encode()
+            if answered and finished:  # older servers may omit [DONE]
+                status, error = 200, None
+            else:
+                status, error = 502, "incomplete_response" if answered else "empty_response"
+                yield stream_error()
 
         async def stream():
+            nonlocal status, error
             try:
-                async for chunk in response.aiter_bytes():
-                    chunks.append(chunk)
-                    yield chunk
-                state["complete"] = True
+                if sse:
+                    async for chunk in events():
+                        chunks.append(chunk)
+                        yield chunk
+                    return
+                chunks.append(response.content)
+                yield response.content
+                status, error = 200, None
+            except httpx.ReadTimeout:
+                status, error = 504, "read_timeout"
+                yield stream_error()
             except httpx.HTTPError as exc:
-                state["error"] = f"{type(exc).__name__}: {exc}"
+                status, error = 502, f"{type(exc).__name__}: {exc}"
                 raise
             finally:
                 settle()
-                await response.aclose()
+                await close_remote()
 
         return ReleasingStream(stream(), release=release, media_type=content_type or None)
 

@@ -1461,9 +1461,9 @@ def create_app(
             # (ceiling.py): a limited chat is refused before any cloud or friend lane.
             # Read once per request: a second read could find the limit lifted between the
             # filter it decided and the refusal it returns.
-            limit = ceiling.current() if thinking.lane_of(
-                who, request.headers.get(TASK_HEADER, "").strip()) == thinking.CHAT \
-                else ceiling.NONE  # fmt: skip
+            task = request.headers.get(TASK_HEADER, "").strip()
+            talk = thinking.lane_of(who, task) == thinking.CHAT
+            limit = ceiling.current() if talk else ceiling.NONE
 
             def over_limit(destination: str, where_to: str) -> JSONResponse | None:
                 if not ceiling.forbids(value := limit, destination):
@@ -1664,7 +1664,9 @@ def create_app(
                     payload=where(target[1], f"{target[0]}, a computer a friend lends the owner"),
                     path=path,
                     key=key,
-                    task=request.headers.get(TASK_HEADER, "").strip() or key,
+                    task=task or key,
+                    interactive=talk and not background,
+                    receive=request.receive,
                     reason=request.headers.get(REASON_HEADER, "").strip()
                     or "an agent's own request on a shared model",
                     who=who,
