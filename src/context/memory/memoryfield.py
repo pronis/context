@@ -982,6 +982,19 @@ _EMBEDDERS: dict[str, Callable[[str], Embedder]] = {
 }
 
 
+def _default_index_root(root: Path) -> Path:
+    """The box's index for the box's own pages; any other pages root gets its own.
+
+    Opening a field makes its index match its pages, so a test or a worktree that named
+    another root and shared this index deleted every live row, and the engine's next start
+    embedded hundreds of pages before it answered (2026-12-17).
+    """
+    root = root.expanduser().resolve()
+    if root.is_relative_to(DEFAULT_SHARED_ROOT.parent.resolve()):
+        return DEFAULT_INDEX_ROOT
+    return DEFAULT_INDEX_ROOT / "other-roots" / hashlib.sha256(str(root).encode()).hexdigest()[:12]
+
+
 def field_from_env(*, heal: bool = True) -> MemoryField | None:
     """The field `PRONIS_MEMORYFIELD_ROOT` names, or None when it names none.
 
@@ -991,8 +1004,8 @@ def field_from_env(*, heal: bool = True) -> MemoryField | None:
     index needs catching up) open.
 
     The index root is a separate, optional setting (`PRONIS_MEMORYFIELD_INDEX_ROOT`):
-    unset, it needs no configuration and lands at `DEFAULT_INDEX_ROOT`, per-box,
-    whatever `PRONIS_MEMORYFIELD_ROOT` (the pages root) is set to.
+    unset, it needs no configuration and lands at `DEFAULT_INDEX_ROOT`, per-box, or in
+    a folder of its own under it when the pages root is not this box's own.
     `PRONIS_MEMORYFIELD_SHARED_ROOT` names the git checkout that learned pages
     are written to and committed in (D.52); unset, it is `DEFAULT_SHARED_ROOT`.
 
@@ -1005,7 +1018,7 @@ def field_from_env(*, heal: bool = True) -> MemoryField | None:
     root = pronis.env("PRONIS_MEMORYFIELD_ROOT")
     if not root:
         return None
-    index_root = pronis.env("PRONIS_MEMORYFIELD_INDEX_ROOT") or DEFAULT_INDEX_ROOT
+    index_root = pronis.env("PRONIS_MEMORYFIELD_INDEX_ROOT") or _default_index_root(Path(root))
     shared_root = pronis.env("PRONIS_MEMORYFIELD_SHARED_ROOT") or DEFAULT_SHARED_ROOT
     backend = pronis.env("PRONIS_MEMORYFIELD_EMBED_BACKEND", "llamacpp")
     make_embedder = _EMBEDDERS.get(backend)

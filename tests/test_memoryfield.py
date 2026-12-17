@@ -186,6 +186,35 @@ def test_register_from_env_registers_the_configured_root(memory_registry, monkey
     field.close()
 
 
+def test_opening_another_pages_root_leaves_the_box_s_index_alone(monkeypatch, tmp_path):
+    """A test or worktree run naming its own pages emptied the live index (2026-12-17)."""
+    box = tmp_path / "checkout"
+    (tmp_path / "root").symlink_to(box)  # the box's root is a link to its checkout
+    monkeypatch.setattr(memoryfield, "DEFAULT_INDEX_ROOT", tmp_path / "state")
+    monkeypatch.setattr(memoryfield, "DEFAULT_SHARED_ROOT", tmp_path / "root" / "memoryfield")
+    monkeypatch.delenv("PRONIS_MEMORYFIELD_INDEX_ROOT")
+    monkeypatch.setitem(memoryfield._EMBEDDERS, "llamacpp", lambda model: embed)
+
+    def opened(root):
+        monkeypatch.setenv("PRONIS_MEMORYFIELD_ROOT", str(root))
+        return memoryfield.field_from_env()
+
+    live = opened(box / ".pronis-shared" / "memoryfield")
+    page = live.write("brussels belgium")
+    live.close()
+
+    opened(tmp_path / "elsewhere").close()
+
+    # Read before anything reopens the live pages: reopening would embed them back and hide it.
+    index = memoryfield.MemoryFieldIndex(tmp_path / "state" / "index.sqlite3", embed)
+    assert index.page_ids() == {page.page_id}
+    index.close()
+
+    through_link = opened(tmp_path / "root" / ".pronis-shared" / "memoryfield")
+    assert through_link.index.path == tmp_path / "state" / "index.sqlite3"
+    through_link.close()
+
+
 def test_the_index_can_live_apart_from_the_pages(tmp_path):
     """D.35: pages sync across boxes, the index stays put — proven by giving
     them different directories and checking the sqlite file lands in neither
