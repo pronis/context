@@ -2242,8 +2242,8 @@ def create_app(
                              "sorted_by": sorted_by})
 
     async def drop_text(request: Request) -> Response:
-        """Empty the log's text past `days`, for the Background panel's chat-text job: one row at a
-        time, as the write runs on the loop every request streams through (a thread would share
+        """Empty the log's text past `days`, for the Background panel's trim-model-log job: one row
+        at a time, as the write runs on the loop every request streams through (a thread would share
         its connection's transactions), for at most `DROP_TEXT_S`; `more` says rows are left."""
         who = principal(request.headers, config.tokens)
         if who is None:

@@ -1,5 +1,5 @@
 """The chat log's text has a limited life when the owner sets one (the Background panel's
-chat-text job): past it a row keeps when, who,
+trim-model-log job): past it a row keeps when, who,
 status, headers, model and token counts, and loses the two bodies."""
 
 from __future__ import annotations
