@@ -176,6 +176,20 @@ async def test_any_shared_is_a_friends_model_so_local_refuses_it_before_asking_w
     assert friend == []
 
 
+async def test_the_menus_any_shared_answers_on_an_own_box_at_local_and_never_on_a_friends(
+    talk_ceiling_file, config, net, friend, their_model, tiiny  # noqa: F811
+):
+    limit(talk_ceiling_file, "local")
+    only_card(tiiny)
+    async with talk(laptop(config, net)) as c:
+        response = await within(c.post(CHAT, json={**FRIENDS_MODEL, "model": "shared/any"},
+                                       headers=OWNER))  # fmt: skip
+
+    assert response.status_code == 200, response.text
+    assert len(their_model.chats) == 1
+    assert [r for r in friend if r.method == "POST"] == []
+
+
 @pytest.mark.parametrize("value", VALUES)
 async def test_the_owners_other_computer_answers_at_every_value(
     value, talk_ceiling_file, config, net, their_model, tiiny  # noqa: F811
@@ -248,6 +262,13 @@ async def test_a_change_between_two_calls_applies_with_no_restart(
     limit(talk_ceiling_file, "cloud")
     assert (await post(client, headers=ESCALATE)).status_code == 200
     assert len(upstream.cloud_requests) == 2
+
+
+@pytest.mark.parametrize("value", VALUES)
+async def test_the_ledger_says_which_limit_this_build_reads(value, talk_ceiling_file, client):
+    limit(talk_ceiling_file, value)
+    body = (await client.get("/v1/cloud/ledger", headers=AUTH)).json()
+    assert body["talk_limit"] == value
 
 
 # --- the file's reader ---------------------------------------------------------------------

@@ -761,6 +761,9 @@ def create_app(
                 "local_only": config.privacy.local_only,
                 # Strict privacy refuses friends' boxes too; `cloud` mode lets them through.
                 "strict": config.privacy.local_only and config.privacy.strict,
+                # The Talk limit as this build reads it: its presence tells surface this context
+                # enforces it, so the picker offers the limit only once both halves are here.
+                "talk_limit": ceiling.current(),
                 "calls": ledger.entries(),
                 "egress": ledger.egress_entries(),
                 "chain": {
@@ -1456,11 +1459,14 @@ def create_app(
             purpose = request.headers.get(ESCALATE_HEADER, "").strip()
             # The owner's Talk limit, asked where each choice is resolved and on every use
             # (ceiling.py): a limited chat is refused before any cloud or friend lane.
-            limited = thinking.lane_of(who, request.headers.get(TASK_HEADER, "").strip()) \
-                == thinking.CHAT
+            # Read once per request: a second read could find the limit lifted between the
+            # filter it decided and the refusal it returns.
+            limit = ceiling.current() if thinking.lane_of(
+                who, request.headers.get(TASK_HEADER, "").strip()) == thinking.CHAT \
+                else ceiling.NONE  # fmt: skip
 
             def over_limit(destination: str, where_to: str) -> JSONResponse | None:
-                if not limited or not ceiling.forbids(value := ceiling.current(), destination):
+                if not ceiling.forbids(value := limit, destination):
                     return None
                 return _error(403, f"the owner's Talk is limited to {LIMIT_WORDS[value]}, so it"
                                    f" may not use {where_to}", "talk_ceiling")

@@ -774,6 +774,19 @@ async def test_any_shared_from_the_menu_with_nothing_lent_is_a_503_and_no_menu_r
     assert net.local.chats == [] and owner.state.ledger.egress_entries() == []
 
 
+async def test_any_shared_from_the_menu_at_the_local_talk_limit_never_goes_to_a_friend(
+    owner, remotes_on, net, friend_model, talk_ceiling_file
+):
+    talk_ceiling_file.write_text(json.dumps({"ceiling": "local"}))
+
+    response = await post(owner, asked(model="shared/any"))
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "talk_ceiling"
+    assert "none of the owner's own boxes is free" in response.json()["error"]["message"]
+    assert friend_model.chats == [] and net.local.chats == []
+
+
 # --- a conversation holding the owner's private material ---------------------------------------
 
 PRIVATE = {**OWNER, "x-pronis-taint": "external,user_private"}
