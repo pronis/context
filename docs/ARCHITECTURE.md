@@ -57,6 +57,7 @@ Two ways, one live:
 | `src/context/slots.py` | llama.cpp KV-slot control (`POST /slots/{id}?action=save\|restore`) |
 | `src/context/retry.py` | one compacted retry on an upstream context-length error |
 | `src/context/cloud.py` | the cloud escalation lane — OpenRouter as one more configured upstream |
+| `src/context/ceiling.py` | the owner's Talk limit (`talk-ceiling.json`, `PRONIS_TALK_CEILING_FILE`; values `none`, `local`, `cloud`, `subscription`), read on every request. For the chat lane only (`thinking.lane_of` is `CHAT`) `forward()` answers 403 code `talk_ceiling` before the escalate lane, the pass-through lane or a friend's model (`any-shared`, `any-lent`, `shared/<friend>/…`) when the value forbids that destination, and skips the double shot; it writes no ledger row and makes no upstream call, and never adds an `x-pronis-escalate` header. `local` blocks cloud and friends, `subscription` blocks cloud, `cloud` and `none` block nothing here (the subscription is surface's: it never crosses this proxy). The owner's other boxes are never blocked. A missing file is `none`; an unreadable file or unknown value is `local`, logged |
 | `src/context/ledger.py` | every cloud call logged as an exception, with its budget |
 | `src/context/egress.py` | the egress fence, in Spec 4 rule 2's two halves |
 | `src/context/events.py` | the local event stream |

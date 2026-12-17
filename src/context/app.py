@@ -22,7 +22,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 from starlette.routing import Route
 
-from context import pronis, thinking, toolcalls
+from context import ceiling, pronis, thinking, toolcalls
 from context.auth import GATEWAY, MASKED_HEADERS, SCHEDULER, SURFACE, principal, redact
 from context.boxes import ANY_LOCAL, BoxLane, box_target, read_boxes, read_last
 from context.cloud import (
@@ -188,6 +188,11 @@ def write_busy(name: str, until: float | None, label: str,
 ESCALATE_HEADER = "x-pronis-escalate"
 REASON_HEADER = "x-pronis-escalate-reason"
 TASK_HEADER = "x-pronis-task"
+# How the refusal names each value, in the cockpit's own words.
+LIMIT_WORDS = {
+    ceiling.LOCAL: "the owner's own computers",
+    ceiling.SUBSCRIPTION: "the owner's own computers and his subscription",
+}
 #: On every completion this proxy serves: the upstream model id that answered (D.150).
 ANSWERED_BY_HEADER = "x-pronis-answered-by"
 
@@ -756,6 +761,9 @@ def create_app(
                 "local_only": config.privacy.local_only,
                 # Strict privacy refuses friends' boxes too; `cloud` mode lets them through.
                 "strict": config.privacy.local_only and config.privacy.strict,
+                # The Talk limit as this build reads it: its presence tells surface this context
+                # enforces it, so the picker offers the limit only once both halves are here.
+                "talk_limit": ceiling.current(),
                 "calls": ledger.entries(),
                 "egress": ledger.egress_entries(),
                 "chain": {
@@ -1449,7 +1457,23 @@ def create_app(
             # this against the configured window, never against what the upstream actually has.
             tracked_tokens = scroll.live_tokens(key)
             purpose = request.headers.get(ESCALATE_HEADER, "").strip()
+            # The owner's Talk limit, asked where each choice is resolved and on every use
+            # (ceiling.py): a limited chat is refused before any cloud or friend lane.
+            # Read once per request: a second read could find the limit lifted between the
+            # filter it decided and the refusal it returns.
+            limit = ceiling.current() if thinking.lane_of(
+                who, request.headers.get(TASK_HEADER, "").strip()) == thinking.CHAT \
+                else ceiling.NONE  # fmt: skip
+
+            def over_limit(destination: str, where_to: str) -> JSONResponse | None:
+                if not ceiling.forbids(value := limit, destination):
+                    return None
+                return _error(403, f"the owner's Talk is limited to {LIMIT_WORDS[value]}, so it"
+                                   f" may not use {where_to}", "talk_ceiling")
+
             if purpose:
+                if refused := over_limit(ceiling.METERED, "a cloud model paid per token"):
+                    return refused
                 return await escalate(request, key, purpose, who)
             # Four additive rewrites of the same parsed payload, none touching the scroll
             # above (which already recorded the verbatim original): concept composition
@@ -1510,6 +1534,7 @@ def create_app(
             if (
                 doubleshot is not None
                 and isinstance(payload, dict)
+                and over_limit(ceiling.METERED, "") is None
                 and doubleshot_fires(config.doubleshot_when, prior_turns)
                 and await refine_outgoing_prompt(
                     payload,
@@ -1574,6 +1599,8 @@ def create_app(
             # pass-through models leaves the box from here instead of going to the local
             # upstream, with the caps, the fence, the descriptor and the ledger on it.
             if cloud_config.passes_through(model) and isinstance(payload, dict):
+                if refused := over_limit(ceiling.METERED, "a cloud model paid per token"):
+                    return refused
                 if private:
                     return kept_home("a cloud model")
                 place = (f"a cloud service ({cloud_config.service}): this conversation leaves the"
@@ -1583,6 +1610,8 @@ def create_app(
             # `any-shared` is whichever model a remote lends right now, so a tier can carry it
             # without a friend's name (a bench-only tier, D.141).
             if model == ANY_SHARED and isinstance(payload, dict):
+                if refused := over_limit(ceiling.FRIEND, "a model a friend lends"):
+                    return refused
                 if friend_private:
                     return kept_home("a friend's model")
                 if (lent := await remote_lane.first()) is None:
@@ -1593,6 +1622,14 @@ def create_app(
             # The menu's "any shared": one of the owner's boxes or a friend's, free first.
             if model == ANY_LENT and isinstance(payload, dict):
                 listing = await lent_listing()
+                if over_limit(ceiling.FRIEND, "") is not None:
+                    # Same shape as the private case: the owner's own boxes stay open.
+                    listing = [e for e in listing
+                               if isinstance(e.get("pronis_shared"), dict)
+                               and e.get("pronis_shared").get("own")]
+                    if lent_first(listing) is None:
+                        return over_limit(ceiling.FRIEND, "a model a friend lends"
+                                          " (none of the owner's own boxes is free)")
                 if friend_private:
                     # Only the owner's own boxes: a friend's is never picked for it unasked.
                     listing = [e for e in listing
@@ -1617,6 +1654,8 @@ def create_app(
                         payload=where(target[1], f"{target[0]}, another of the owner's computers"),
                         background=background,
                     )
+                if refused := over_limit(ceiling.FRIEND, "a model a friend lends"):
+                    return refused
                 if friend_private:
                     return kept_home(f"{target[0]}, a computer a friend lends the owner")
                 return await remote_lane.chat(
