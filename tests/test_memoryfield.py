@@ -280,6 +280,32 @@ def test_a_page_that_arrived_without_going_through_write_is_found_after_reopen(t
         reopened.close()
 
 
+def test_a_field_on_another_root_leaves_the_box_s_rows_in_the_shared_index(tmp_path):
+    """One index serves the box. A search run from a git worktree opens it with that worktree's
+    own, nearly empty, pages root; it removed every live row (2026-12-17: 630 down to 159), and
+    the gateway answered nothing for minutes while it embedded them again."""
+    index_root = tmp_path / "index"
+    live = memoryfield.MemoryField(tmp_path / "live", embed, index_root=index_root)
+    other = None
+    try:
+        kept = live.write("brussels is home", metadata={"title": "home"})
+        gone = live.write("a page deleted from disk", metadata={"title": "gone"})
+        gone.path.unlink()
+
+        other = memoryfield.MemoryField(tmp_path / "worktree", embed, index_root=index_root)
+        own = other.write("notes on brussels trams", metadata={"title": "trams"})
+
+        assert live.index.page_ids() == {kept.page_id, own.page_id}
+        # The nearest row is the other root's page: it is skipped, and does not use up the one hit.
+        [(from_other, _)] = other.search("brussels is home", top_k=1)
+        [(from_live, _)] = live.search("notes on brussels trams", top_k=1)
+        assert (from_other.page_id, from_live.page_id) == (own.page_id, kept.page_id)
+    finally:
+        live.close()
+        if other:
+            other.close()
+
+
 def test_llamacpp_embedder_posts_v1_embeddings_and_sorts_by_index(monkeypatch):
     """The real contract, verified against the real binary 2026-09-18: `POST
     /v1/embeddings {"model", "input"}` -> `{"data": [{"embedding", "index",

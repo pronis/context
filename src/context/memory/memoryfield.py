@@ -345,6 +345,11 @@ class MemoryFieldIndex:
     def page_ids(self) -> set[str]:
         return {row[0] for row in self._db.execute("SELECT page_id FROM pages")}
 
+    def page_file_exists(self, page_id: str) -> bool:
+        """Whether the file a row was embedded from is still on disk."""
+        row = self._db.execute("SELECT path FROM pages WHERE page_id = ?", (page_id,)).fetchone()
+        return row is not None and Path(row[0]).exists()
+
     def get_meta(self, key: str) -> str | None:
         row = self._db.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
         return row[0] if row else None
@@ -472,7 +477,11 @@ class MemoryField:
         if on_disk == indexed:
             return
         for page_id in indexed - on_disk:
-            self.index.remove(page_id)
+            # One index serves the box, but a field opened from a git worktree names another pages
+            # root. A row whose file still exists is that other root's page, not a deleted one:
+            # removing it emptied the live index, and the gateway stalled embedding it again.
+            if not self.index.page_file_exists(page_id):
+                self.index.remove(page_id)
         for page_id in on_disk - indexed:
             page = self.read(page_id)
             if page is not None:
@@ -632,7 +641,8 @@ class MemoryField:
         self._heal_stale_index()
         wanted = _category(category)
         hits = []
-        for page_id, _, score in self.index.search(query, None if wanted else top_k):
+        # Uncut: rows of another pages root and other categories are skipped below.
+        for page_id, _, score in self.index.search(query, None):
             page = self.read(page_id)
             if page is None:
                 continue
