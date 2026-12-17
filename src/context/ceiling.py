@@ -4,13 +4,15 @@ One value in `talk-ceiling.json`, which surface writes and this module reads on 
 never at import and never through `Config`, so a change applies to the next call with no restart:
 
     none          no limit (also what a missing file means, so the update changes nothing)
-    local         the owner's own computers only
+    local         no cloud: the owner's own computers, and friends' where privacy mode lets them
     cloud         those, and OpenRouter models paid per token
     subscription  those, and the owner's flat-rate plan; never a model paid per token
 
-A friend's model leaves the owner's computers but costs nothing, so only `local` blocks it. The
-subscription is not reached through this proxy (surface sends it straight to the provider and
-holds its own half of the limit), so here `subscription` and `local` differ only in the friend.
+A friend's model is never this limit's to refuse: whether a friend's computer may answer is the
+owner's privacy setting (privacy mode, `remotes.RemoteLane._barred`; the Sharing panel's consent
+for private material), which holds at every value. The subscription is not reached through this
+proxy (surface sends it straight to the provider and holds its own half of the limit), so here
+`subscription` and `local` refuse the same thing.
 
 The limit only refuses or skips: it never adds an `x-pronis-escalate` header, so a request that
 sent none still reaches no cloud model at any value. Only the owner's chat lane is limited
@@ -32,11 +34,11 @@ NONE, LOCAL, CLOUD, SUBSCRIPTION = "none", "local", "cloud", "subscription"
 VALUES = (NONE, LOCAL, CLOUD, SUBSCRIPTION)
 
 #: Where a request would go. `METERED` is a cloud model paid per token (the escalation lane,
-#: the pass-through lane, the double shot); `FRIEND` is a model another person lends.
-METERED, FRIEND = "metered", "friend"
+#: the pass-through lane, the double shot).
+METERED = "metered"
 _FORBIDDEN = {
     NONE: frozenset(),
-    LOCAL: frozenset({METERED, FRIEND}),
+    LOCAL: frozenset({METERED}),
     CLOUD: frozenset(),
     SUBSCRIPTION: frozenset({METERED}),
 }

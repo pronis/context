@@ -190,8 +190,8 @@ REASON_HEADER = "x-pronis-escalate-reason"
 TASK_HEADER = "x-pronis-task"
 # How the refusal names each value, in the cockpit's own words.
 LIMIT_WORDS = {
-    ceiling.LOCAL: "the owner's own computers",
-    ceiling.SUBSCRIPTION: "the owner's own computers and his subscription",
+    ceiling.LOCAL: "his own and his friends' computers",
+    ceiling.SUBSCRIPTION: "his own and his friends' computers and his subscription",
 }
 #: On every completion this proxy serves: the upstream model id that answered (D.150).
 ANSWERED_BY_HEADER = "x-pronis-answered-by"
@@ -1458,7 +1458,7 @@ def create_app(
             tracked_tokens = scroll.live_tokens(key)
             purpose = request.headers.get(ESCALATE_HEADER, "").strip()
             # The owner's Talk limit, asked where each choice is resolved and on every use
-            # (ceiling.py): a limited chat is refused before any cloud or friend lane.
+            # (ceiling.py): a limited chat is refused before any cloud lane.
             # Read once per request: a second read could find the limit lifted between the
             # filter it decided and the refusal it returns.
             limit = ceiling.current() if thinking.lane_of(
@@ -1610,8 +1610,6 @@ def create_app(
             # `any-shared` is whichever model a remote lends right now, so a tier can carry it
             # without a friend's name (a bench-only tier, D.141).
             if model == ANY_SHARED and isinstance(payload, dict):
-                if refused := over_limit(ceiling.FRIEND, "a model a friend lends"):
-                    return refused
                 if friend_private:
                     return kept_home("a friend's model")
                 if (lent := await remote_lane.first()) is None:
@@ -1622,14 +1620,6 @@ def create_app(
             # The menu's "any shared": one of the owner's boxes or a friend's, free first.
             if model == ANY_LENT and isinstance(payload, dict):
                 listing = await lent_listing()
-                if over_limit(ceiling.FRIEND, "") is not None:
-                    # Same shape as the private case: the owner's own boxes stay open.
-                    listing = [e for e in listing
-                               if isinstance(e.get("pronis_shared"), dict)
-                               and e.get("pronis_shared").get("own")]
-                    if lent_first(listing) is None:
-                        return over_limit(ceiling.FRIEND, "a model a friend lends"
-                                          " (none of the owner's own boxes is free)")
                 if friend_private:
                     # Only the owner's own boxes: a friend's is never picked for it unasked.
                     listing = [e for e in listing
@@ -1654,8 +1644,6 @@ def create_app(
                         payload=where(target[1], f"{target[0]}, another of the owner's computers"),
                         background=background,
                     )
-                if refused := over_limit(ceiling.FRIEND, "a model a friend lends"):
-                    return refused
                 if friend_private:
                     return kept_home(f"{target[0]}, a computer a friend lends the owner")
                 return await remote_lane.chat(
