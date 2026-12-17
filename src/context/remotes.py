@@ -36,7 +36,7 @@ from context.egress import (
     service_of,
     settle_egress,
 )
-from context.guests import STRICT_HEADER, ReleasingStream, cuttable, stop_read
+from context.guests import STRICT_HEADER, ReleasingStream, cuttable
 from context.wire import both
 
 DEFAULT_REMOTES_FILE = "~/.config/pronis/remotes.json"
@@ -52,7 +52,7 @@ NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 # A remote is a node on a tailnet: a lowercase DNS name under .ts.net, nothing else.
 TAILNET_HOST = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net$")
 # Leave room inside the engine's 600 s read timeout to report a silent door. Each
-# queue heartbeat starts the read budget afresh. Jobs keep their own timetable.
+# queue heartbeat starts the read budget afresh on interactive streams.
 TALK_TIMEOUT = httpx.Timeout(570.0, connect=5.0)
 JOB_TIMEOUT = httpx.Timeout(None, connect=5.0)
 LIST_SECONDS = 3.0
@@ -202,6 +202,24 @@ def _has_answer(message: object) -> bool:
     )
 
 
+async def _join_cleanup(*tasks: asyncio.Future) -> None:
+    """Drain even raced errors; the caller checks the results it needs.
+
+    AnyIO shielding alone cannot stop raw Task.cancel() propagating through
+    gather into httpcore's pool release. Rejoin after each such cancellation.
+    """
+    cancelled = None
+    with anyio.CancelScope(shield=True):
+        joined = asyncio.gather(*tasks, return_exceptions=True)
+        while not joined.done():
+            try:
+                await asyncio.shield(joined)
+            except asyncio.CancelledError as exc:
+                cancelled = exc
+    if cancelled is not None:
+        raise cancelled
+
+
 class RemoteLane:
     def __init__(self, client: httpx.AsyncClient, ledger, events, store, privacy: Privacy) -> None:
         self._client = client
@@ -283,12 +301,15 @@ class RemoteLane:
                 status=status or 502,
             )
 
+        # A whole reply can be silent until generation finishes. A header or read
+        # deadline would cap the entire turn; keep watching for disconnects instead.
+        timeout = TALK_TIMEOUT if interactive and payload.get("stream") else JOB_TIMEOUT
         request = self._client.build_request(
             "POST",
             url + "/v1/chat/completions",
             content=wire,
             headers=headers,
-            timeout=TALK_TIMEOUT if interactive else JOB_TIMEOUT,
+            timeout=timeout,
         )
         opened: httpx.Response | None = None
         handed_off = False
@@ -296,9 +317,9 @@ class RemoteLane:
 
         async def open_remote() -> httpx.Response:
             nonlocal opened, sse
-            # Bound the entire wait for headers, including pool and connect time.
+            # For interactive streams, bound the entire wait for headers.
             # Once the stream starts only the per-read idle timeout applies.
-            with anyio.fail_after(TALK_TIMEOUT.read if interactive else None):
+            with anyio.fail_after(timeout.read):
                 opened = await self._client.send(request, stream=True, auth=None)
             # A door may return JSON even when asked to stream. Read whole replies
             # before committing the status, still watching for the caller leaving.
@@ -310,8 +331,9 @@ class RemoteLane:
 
         async def close_remote() -> None:
             if opened is not None and not opened.is_closed:
-                with anyio.CancelScope(shield=True):
-                    await opened.aclose()
+                closing = asyncio.create_task(opened.aclose())
+                await _join_cleanup(closing)
+                closing.result()
 
         # The request body is consumed. Until StreamingResponse takes over, nobody
         # else reads the disconnect. Cut the HTTP read through its anyio scope so
@@ -322,11 +344,10 @@ class RemoteLane:
             try:
                 await asyncio.wait({sending, left}, return_when=asyncio.FIRST_COMPLETED)
             finally:
-                await stop_read(left, left_scope)
-                await stop_read(sending, sending_scope)
+                left_scope.cancel()
+                sending_scope.cancel()
+                await _join_cleanup(left, sending)
             if not left.cancelled() and left.result()["type"] == "http.disconnect":
-                if not sending.cancelled():
-                    sending.exception()  # a refusal or transport error raced the disconnect
                 failed(499, "client disconnected")
                 return Response(status_code=499)
             response: httpx.Response = sending.result()
