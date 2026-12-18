@@ -66,6 +66,10 @@ class Config:
     host: str = "127.0.0.1"
     port: int = DEFAULT_PORT
     guest_port: int = DEFAULT_GUEST_PORT
+    # The guest door for a browser behind oauth2-proxy (guests.web_door, D.209): its loopback
+    # port, 0 for none, and the site's origin (`https://<domain>`), which its page calls from.
+    web_port: int = 0
+    web_origin: str = ""
     # Seconds `OwnLane` waits for another box's door to say how busy it is before it keeps
     # today's order for that pick.
     own_load_s: float = 1.0
@@ -161,6 +165,11 @@ class Config:
                 f"PRONIS_CONCEPT_SOURCES names unknown source(s) {sorted(unknown)}, known:"
                 f" {KNOWN_CONCEPT_SOURCES}"
             )
+        if self.web_port and not self.web_origin.startswith("https://"):
+            raise ConfigError(
+                f"PRONIS_WEB_PORT={self.web_port} needs PRONIS_WEB_ORIGIN=https://<domain>,"
+                f" got {self.web_origin!r}"
+            )
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Config:
@@ -176,6 +185,8 @@ class Config:
             port=int(pronis.env_in(env, "PRONIS_CONTEXT_PORT", DEFAULT_PORT)),
             guest_port=int(pronis.env_in(env, "PRONIS_GUEST_PORT", DEFAULT_GUEST_PORT)),
             own_load_s=float(pronis.env_in(env, "PRONIS_OWN_LOAD_S", "1.0")),
+            web_port=int(pronis.env_in(env, "PRONIS_WEB_PORT", "0")),
+            web_origin=pronis.env_in(env, "PRONIS_WEB_ORIGIN", "").rstrip("/"),
             door_drain_s=float(pronis.env_in(env, "PRONIS_GUEST_DRAIN_S", DEFAULT_DOOR_DRAIN_S)),
             llama_backend=pronis.env_in(env, "PRONIS_LLAMA_BACKEND", "127.0.0.1:18713"),
             searxng=pronis.env_in(env, "PRONIS_SEARXNG_URL", "http://127.0.0.1:18711").rstrip("/"),

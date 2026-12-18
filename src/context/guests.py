@@ -1762,6 +1762,44 @@ def create_guest_app(
     return app
 
 
+#: The verified email oauth2-proxy passes on (`--pass-user-headers`); it replaces a client's copy.
+WEB_LOGIN_HEADER = b"x-forwarded-email"
+
+
+def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor | None):
+    """The guest door for a browser (D.209), on its own loopback port, which only oauth2-proxy
+    calls. There the signed-in email is the login, checked against the same Sharing list and
+    limits as a Tailscale login; the tailnet's header is dropped, and the site's own page counts
+    as the app. The owner is never signed in this way: his door would be one Google password
+    from the internet. Requests on any other port pass through unchanged."""
+
+    async def asgi(scope, receive, send) -> None:
+        if scope["type"] == "lifespan" or (scope.get("server") or (None, None))[1] != web_port:
+            return await app(scope, receive, send)
+        if scope["type"] != "http":  # `/talk` is the owner's phone
+            return await send({"type": "websocket.close", "code": 1008})
+        given = dict(scope["headers"])
+        email = given.get(WEB_LOGIN_HEADER, b"").decode("latin-1").strip().lower()
+        refusal = None
+        if scope["path"].startswith("/as/"):
+            refusal = _error(404, "not found", "not_found")
+        elif owner is not None and email and await owner.is_owner(email):
+            refusal = _error(403, "the owner uses the tailnet, not the website", "owner_on_web")
+        if refusal is not None:
+            return await refusal(scope, receive, send)
+        drop = (LOGIN_HEADER.encode(), WEB_LOGIN_HEADER)
+        headers = [(k, v) for k, v in scope["headers"] if k not in drop]
+        if given.get(b"origin") == site_origin.encode():
+            # The site is the app: same origin, so the door's app-only check would refuse it.
+            headers = [(k, v) for k, v in headers if k != b"origin"]
+        if email:
+            headers.append((LOGIN_HEADER.encode(), email.encode()))
+        await app(dict(scope, headers=headers), receive, send)
+
+    asgi.state = app.state  # type: ignore[attr-defined]
+    return asgi
+
+
 __all__ = [
     "STRICT_HEADER",
     "USAGE_ZERO",
@@ -1775,4 +1813,5 @@ __all__ = [
     "read_sharing",
     "search_params",
     "search_results",
+    "web_door",
 ]

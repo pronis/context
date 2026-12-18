@@ -1,10 +1,12 @@
-"""`pronis-context` — run the proxy on :18701 and the guest door on 127.0.0.1:18710."""
+"""`pronis-context` — run the proxy on :18701 and the guest door on 127.0.0.1:18710, and on
+`PRONIS_WEB_PORT` too when the browser site is set up (D.209)."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
 import signal
+import socket
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -14,7 +16,7 @@ from uvicorn.protocols.http.auto import AutoHTTPProtocol
 
 from context.app import create_app
 from context.config import Config, ConfigError
-from context.guests import create_guest_app
+from context.guests import create_guest_app, web_door
 from context.own import OwnerDoor
 
 
@@ -22,9 +24,15 @@ class _QuietServer(uvicorn.Server):
     """Signals are `run_both`'s. uvicorn's own capture re-raises SIGTERM once a server ends,
     which killed the process before the door could drain its chats."""
 
+    #: Sockets bound before serving: the door listens on its tailnet port and the web port.
+    sockets: list[socket.socket] | None = None
+
     @contextmanager
     def capture_signals(self) -> Iterator[None]:
         yield
+
+    async def serve(self, sockets: list[socket.socket] | None = None) -> None:
+        await super().serve(sockets or self.sockets)
 
 
 class _UnloggedProtocol(AutoHTTPProtocol):  # type: ignore[misc, valid-type]
@@ -79,17 +87,17 @@ async def serve(config: Config) -> None:
     app = create_app(config)
     # Same gate and client as the owner's app: the door sees the owner's requests through
     # the one, and reaches the model, with the llama key, through the other.
-    door = _QuietServer(
-        door_config(
-            create_guest_app(
-                config, app.state.gate, app.state.client, boxes=app.state.boxes,
-                owner=OwnerDoor(config, app.state.gate, app.state.client, app.state.boxes,
-                                app.state.tailnet, app.state.own),
-            ),
-            config.guest_port,
-            config.door_drain_s,
-        )
-    )
+    owner = OwnerDoor(config, app.state.gate, app.state.client, app.state.boxes,
+                      app.state.tailnet, app.state.own)
+    guests = create_guest_app(config, app.state.gate, app.state.client, boxes=app.state.boxes,
+                              owner=owner)  # fmt: skip
+    if config.web_port:
+        guests = web_door(guests, config.web_port, config.web_origin, owner)
+    door = _QuietServer(door_config(guests, config.guest_port, config.door_drain_s))
+    if config.web_port:
+        # One server, so one drain and one lifespan, on both ports; web_door tells them apart.
+        door.sockets = [door.config.bind_socket(),
+                        socket.create_server(("127.0.0.1", config.web_port))]  # fmt: skip
     await run_both(app, _QuietServer(owner_config(app, config.host, config.port)), door,
                    busy=lambda: calls_in_flight(app))
 
