@@ -312,16 +312,17 @@ class GuestEngines:
     async def _stop(self, engine: Engine) -> None:
         proc = engine.proc
         try:
-            if proc is None or proc.returncode is not None:
+            if proc is None:
                 return
-            # pasta, bwrap and the engine's children share this group, and go with it.
+            # pasta, bwrap and the engine's children share this group, and go with it. The
+            # SIGKILL goes even once pasta has exited: bwrap ignores SIGTERM, and an older pasta
+            # (Debian's 2025-05) leaves it running; bwrap's own child goes with it
+            # (--die-with-parent), and the engine's port with them.
             for sig, wait in ((signal.SIGTERM, STOP_GRACE_S), (signal.SIGKILL, 5.0)):
                 with contextlib.suppress(ProcessLookupError):
                     os.killpg(proc.pid, sig)
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(proc.wait(), wait)
-                if proc.returncode is not None:
-                    return
         finally:
             if engine.confined is not None:
                 engine.confined.close()

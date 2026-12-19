@@ -330,6 +330,9 @@ async def test_a_confined_program_reaches_the_internet_and_the_door_and_nothing_
     (theirs / "secret.txt").write_text("another login's conversation")
     ssh = Path.home() / ".ssh"
     vault = guest_confine._load(guest_confine.pronis_root()).vault_paths.private()
+    if not Path(vault).exists():  # a CI runner has none; any folder outside the sandbox stands in
+        vault = tmp_path / "vault"
+        vault.mkdir()
     assert ssh.exists() and Path(vault).exists(), "the box must have what the guest must not reach"
     try:
         urllib.request.urlopen(OUTSIDE, timeout=10).close()
