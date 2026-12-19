@@ -443,11 +443,13 @@ async def test_a_start_cancelled_while_the_sandbox_is_made_still_closes_its_brid
     assert await asyncio.to_thread(closed.wait, 5), "the cancelled start's bridge stayed open"
 
 
-async def test_a_guest_program_runs_under_memory_process_and_cpu_ceilings(usable):
+async def test_a_guest_program_runs_under_memory_process_and_cpu_ceilings(usable, monkeypatch):
     # A fork bomb or a runaway allocation in a friend's program must hit its own ceiling, never
     # the owner's box: the user manager's scope caps it whatever runs inside the sandbox.
     if not guest_confine.limits_usable():
         pytest.skip("no systemd user manager here")
+    # A slice of the test's own: the live one keeps the ceilings the owner's door set.
+    monkeypatch.setattr(guest_confine, "GUEST_SLICE", "pronis-guests-test.slice")
     proc, cleanup = await guest_confine.spawn(["/usr/bin/sleep", "30"], env={})
     try:
         # systemd-run moves itself into its scope, then execs the sandbox: wait for the move.
@@ -471,11 +473,26 @@ async def test_a_guest_program_runs_under_memory_process_and_cpu_ceilings(usable
         cleanup()
 
 
-def test_the_owners_own_engine_stays_outside_the_friends_shared_ceiling():
-    if not guest_confine.limits_usable():
-        pytest.skip("no systemd user manager here")
-    friend, _ = guest_confine.Confined(["/usr/bin/true"], {}).limited()
-    owner, _ = guest_confine.Confined(["/usr/bin/true"], {}).limited(shared=False)
+async def test_a_user_manager_that_does_not_answer_leaves_the_program_as_it_is(monkeypatch):
+    # A wedged or absent manager would fail systemd-run itself: the friend's program then
+    # starts without limits, as before them, rather than not at all.
+    confined = guest_confine.Confined(["/usr/bin/true"], {"PATH": "/x"})
+    if guest_confine.limits_usable():  # the real manager, refusing a slice it cannot make
+        monkeypatch.setattr(guest_confine, "GUEST_SLICE", "no slice here")
+        assert await confined.limited() == (["/usr/bin/true"], {"PATH": "/x"})
+    monkeypatch.setenv("PATH", "/nonexistent")  # no systemd-run at all
+    assert await confined.limited() == (["/usr/bin/true"], {"PATH": "/x"})
 
-    assert f"--slice={guest_confine.GUEST_SLICE}" in friend
-    assert not [a for a in owner if a.startswith("--slice")] and "--property=MemoryMax=1G" in owner
+
+def test_a_pth_naming_the_checkout_never_mounts_it(tmp_path):
+    checkout = tmp_path / "engine"
+    site = checkout / ".venv/lib/python3.12/site-packages"
+    site.mkdir(parents=True)
+    (checkout / ".venv/bin").mkdir()
+    (checkout / ".venv/pyvenv.cfg").write_text("home = /usr/bin\n")
+    (checkout / "src").mkdir()
+    (site / "a.pth").write_bytes(f"{checkout}\n{checkout / 'src'}\n\xff\n".encode("latin-1"))
+
+    binds = guest_confine.runtime_binds(str(checkout / ".venv/bin/python"))
+
+    assert checkout not in binds and checkout / "src" in binds

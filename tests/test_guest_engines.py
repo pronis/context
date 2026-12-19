@@ -14,7 +14,7 @@ import httpx
 import pytest
 from starlette.responses import JSONResponse
 
-from context import guest_engines
+from context import guest_confine, guest_engines
 from context.guest_engines import APP_ORIGINS, guest_may, login_dir
 from context.guests import create_guest_app
 from tests.test_guest_door import LOGIN, ModelServer, talk  # noqa: F401  (fixtures below)
@@ -331,6 +331,8 @@ async def test_friends_filling_every_slot_never_keep_the_owner_from_his_assistan
     await asyncio.gather(*held)
 
     assert owner.status_code == 200, owner.text
+    # Only the friends' engines went through the limits; his own never does.
+    assert len(guest_confine.Confined.limited.friends) == 2
 
 
 async def test_an_upload_past_the_cap_is_refused_whether_or_not_it_says_its_length(

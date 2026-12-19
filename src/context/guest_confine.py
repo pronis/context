@@ -130,30 +130,31 @@ def problem() -> str | None:
 #: limit, never the owner's box: a systemd scope of the user manager around the sandbox.
 LIMITS = ("MemoryMax=1G", "MemorySwapMax=0", "TasksMax=512", "CPUQuota=200%")
 #: Every friend's program together sits in this slice, so a few friends at once take at most
-#: PRONIS_GUEST_MEMORY_MAX of the box; the owner's own engine stays outside it.
+#: PRONIS_GUEST_MEMORY_MAX of the box. The owner's own engine runs outside every limit.
 GUEST_SLICE = "pronis-guests.slice"
-
-
-@functools.cache
-def _shared_slice() -> str | None:
-    """The guests' slice, its ceilings set for the user manager's life; None if it refused."""
-    memory = os.environ.get("PRONIS_GUEST_MEMORY_MAX", "2G")
-    import subprocess
-
-    done = subprocess.run(
-        ["systemctl", "--user", "set-property", "--runtime", GUEST_SLICE, f"MemoryMax={memory}",
-         "MemorySwapMax=0", "TasksMax=1024", "CPUQuota=300%"],
-        capture_output=True, text=True, timeout=10, check=False,
-    )  # fmt: skip
-    if done.returncode != 0:
-        logger.warning("guest slice not limited: %s", done.stderr.strip()[-200:])
-        return None
-    return GUEST_SLICE
 
 
 def limits_usable() -> bool:
     runtime = os.environ.get("XDG_RUNTIME_DIR", "")
     return bool(shutil.which("systemd-run") and runtime and os.path.exists(f"{runtime}/bus"))
+
+
+async def _set_shared_slice() -> bool:
+    """Set the guests' slice ceilings, at every start: `--runtime` values last only as long as
+    the user manager, and a manager that does not answer here would not start a scope either."""
+    memory = os.environ.get("PRONIS_GUEST_MEMORY_MAX", "2G")
+    argv = ["systemctl", "--user", "set-property", "--runtime", GUEST_SLICE,
+            f"MemoryMax={memory}", "MemorySwapMax=0", "TasksMax=1024", "CPUQuota=300%"]  # fmt: skip
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *argv, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+        _, err = await asyncio.wait_for(proc.communicate(), 10)
+    except (OSError, TimeoutError) as exc:
+        logger.warning("guest slice not limited: %s", exc)
+        return False
+    if proc.returncode != 0:
+        logger.warning("guest slice not limited: %s", err.decode(errors="replace").strip()[-200:])
+    return proc.returncode == 0
 
 
 @dataclass(eq=False)
@@ -168,21 +169,20 @@ class Confined:
     def close(self) -> None:
         self._scope.close()
 
-    def limited(self, shared: bool = True) -> tuple[list[str], dict[str, str]]:
-        """The argv and environment to start, under LIMITS where the box has a user manager,
-        and in the guests' shared slice unless `shared` is off (the owner's own engine).
+    async def limited(self) -> tuple[list[str], dict[str, str]]:
+        """A friend's program to start: under LIMITS, inside the guests' shared slice, where the
+        box has a user manager that answers; otherwise as it is, with a warning.
         `systemd-run --scope` execs the sandbox itself: the pid and session stay the caller's."""
-        if not limits_usable():
-            logger.warning("no systemd user manager: a guest program runs without its limits")
+        env_program = shutil.which("env")
+        if not (limits_usable() and env_program and await _set_shared_slice()):
+            logger.warning("no systemd user manager answers: a guest program runs without limits")
             return self.argv, self.env
-        runtime = os.environ["XDG_RUNTIME_DIR"]
         run = [shutil.which("systemd-run") or "systemd-run", "--user", "--scope", "--quiet",
-               "--collect", *(f"--property={p}" for p in LIMITS)]  # fmt: skip
-        if shared and (pool := _shared_slice()):
-            run.append(f"--slice={pool}")
+               "--collect", f"--slice={GUEST_SLICE}",
+               *(f"--property={p}" for p in LIMITS)]  # fmt: skip
         # systemd-run finds the user manager through XDG_RUNTIME_DIR; the program never sees it.
-        run += ["--", "/usr/bin/env", "-u", "XDG_RUNTIME_DIR"]
-        return run + self.argv, {**self.env, "XDG_RUNTIME_DIR": runtime}
+        run += ["--", env_program, "-u", "XDG_RUNTIME_DIR"]
+        return run + self.argv, {**self.env, "XDG_RUNTIME_DIR": os.environ["XDG_RUNTIME_DIR"]}
 
 
 def runtime_binds(program: str) -> list[Path]:
@@ -195,11 +195,12 @@ def runtime_binds(program: str) -> list[Path]:
         venv = exe.parent.parent
         binds.append(venv)
         for pth in sorted(venv.glob("lib/python*/site-packages/*.pth")):
-            for line in pth.read_text(encoding="utf-8").splitlines():
+            for line in pth.read_text(encoding="utf-8", errors="replace").splitlines():
                 line = line.strip()
                 if line and not line.startswith(("#", "import ", "import\t")):
                     folder = (pth.parent / line).resolve()
-                    if folder.is_dir() and not folder.is_relative_to(venv):
+                    # never a folder holding the venv: that is the checkout, `.git` and all
+                    if folder.is_dir() and not venv.is_relative_to(folder):
                         binds.append(folder)
         cfg = (venv / "pyvenv.cfg").read_text(encoding="utf-8").splitlines()
         home = next((v.strip() for k, _, v in (line.partition("=") for line in cfg)
@@ -275,7 +276,7 @@ async def spawn(
         confined = await confine_off_loop(
             cmd, writable=scratch, env=env, ports=ports, ro_binds=runtime_binds(cmd[0])
         )  # fmt: skip
-        argv, run_env = confined.limited()
+        argv, run_env = await confined.limited()
         proc = await asyncio.create_subprocess_exec(
             *argv, env=run_env, start_new_session=True, **popen
         )  # fmt: skip

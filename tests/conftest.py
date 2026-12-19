@@ -320,3 +320,10 @@ def guest_programs_unconfined(request, monkeypatch) -> None:
         "context.guest_confine.confine",
         lambda cmd, *, env, **_: guest_confine.Confined(list(cmd), dict(env)),
     )
+
+    async def as_is(self):
+        as_is.friends.append(self.argv)
+        return self.argv, self.env
+
+    as_is.friends = []
+    monkeypatch.setattr("context.guest_confine.Confined.limited", as_is)
