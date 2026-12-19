@@ -147,18 +147,44 @@ NEW_ARGV = "def bwrap_argv(cmd, repo_copy, egress_allowlist=(), listen=()):\n   
         (NEW_ARGV, "older than this door"),
         # A root caught halfway through an update: the module fails while it runs.
         ("undefined_name\n" + NEW_ARGV, "did not load"),
+        ("def pasta_problem():\n    return None\n", "older than this door"),
+        ("def pasta_problem():\n    raise RuntimeError('boom')\n\n" + NEW_ARGV, "boom"),
     ],
-    ids=["no-listen", "no-pasta-check", "half-updated"],
+    ids=["no-listen", "no-pasta-check", "half-updated", "no-bwrap-argv", "check-raises"],
 )
 def test_a_root_this_door_cannot_use_is_refused_not_half_used(tmp_path, monkeypatch, source, says):
     bench = tmp_path / "machine" / "bench"
     bench.mkdir(parents=True)
     (bench / "sandbox.py").write_text(source)
     monkeypatch.setenv("PRONIS_ROOT", str(tmp_path))
+    monkeypatch.setattr(guest_confine.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(guest_confine, "door_missing", None)
     guest_confine._load.cache_clear()
     try:
         assert says in (guest_confine.problem() or "")
-        assert "pronis_sandbox" not in sys.modules
+        # A root that loaded but whose check raised stays loaded; one refused at load does not.
+        assert ("pronis_sandbox" in sys.modules) == (says == "boom")
+    finally:
+        sys.modules.pop("pronis_sandbox", None)
+        guest_confine._load.cache_clear()
+
+
+def test_loads_at_once_from_two_threads_leave_sys_path_as_it_was(tmp_path, monkeypatch):
+    bench = tmp_path / "machine" / "bench"
+    bench.mkdir(parents=True)
+    (bench / "sandbox.py").write_text("import time\ntime.sleep(0.05)\nundefined_name\n")
+    monkeypatch.setenv("PRONIS_ROOT", str(tmp_path))
+    monkeypatch.setattr(guest_confine.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(guest_confine, "door_missing", None)
+    before = list(sys.path)
+    guest_confine._load.cache_clear()
+    try:
+        threads = [threading.Thread(target=guest_confine.problem) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert sys.path == before
     finally:
         guest_confine._load.cache_clear()
 

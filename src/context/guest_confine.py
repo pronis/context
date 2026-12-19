@@ -29,6 +29,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -59,30 +60,45 @@ def pronis_root() -> Path:
     return Path(given).expanduser() if given else Path(__file__).resolve().parents[3]
 
 
+#: Queue polls load from worker threads; sys.path and sys.modules are process-wide.
+_LOAD_LOCK = threading.Lock()
+
+
+def _usable(module: ModuleType) -> bool:
+    argv = getattr(module, "bwrap_argv", None)
+    try:
+        return (
+            callable(argv)
+            and hasattr(module, "pasta_problem")
+            and ("listen" in inspect.signature(argv).parameters)
+        )
+    except (TypeError, ValueError):
+        return False
+
+
 @functools.cache
 def _load(root: Path) -> ModuleType:
     path = root / "machine" / "bench" / "sandbox.py"
     if not path.is_file():
         raise Refused(f"the composition's sandbox ({path.name}) is not at {path.parent}")
-    spec = importlib.util.spec_from_file_location("pronis_sandbox", path)
-    module = importlib.util.module_from_spec(spec)
-    saved = list(sys.path)
-    sys.path.append(str(path.parent))
-    sys.path.append(str(root / "background"))
-    try:
-        sys.modules["pronis_sandbox"] = module
-        spec.loader.exec_module(module)
-    except Exception as exc:  # noqa: BLE001 - another repo's module, maybe caught mid-update: any error refuses
-        sys.modules.pop("pronis_sandbox", None)
-        raise Refused(f"the composition's sandbox did not load ({exc})") from exc
-    finally:
-        sys.path[:] = saved
-    if not hasattr(module, "pasta_problem") or "listen" not in inspect.signature(
-        module.bwrap_argv
-    ).parameters:
-        # The root and this repo update separately; until the root's own update lands, refuse.
-        sys.modules.pop("pronis_sandbox", None)
-        raise Refused("the composition's sandbox is older than this door; update the box")
+    with _LOAD_LOCK:
+        spec = importlib.util.spec_from_file_location("pronis_sandbox", path)
+        module = importlib.util.module_from_spec(spec)
+        saved = list(sys.path)
+        sys.path.append(str(path.parent))
+        sys.path.append(str(root / "background"))
+        try:
+            sys.modules["pronis_sandbox"] = module
+            spec.loader.exec_module(module)
+        except Exception as exc:  # noqa: BLE001 - another repo's module, maybe caught mid-update: any error refuses
+            sys.modules.pop("pronis_sandbox", None)
+            raise Refused(f"the composition's sandbox did not load ({exc})") from exc
+        finally:
+            sys.path[:] = saved
+        if not _usable(module):
+            # The root and this repo update separately; until the root's own update lands, refuse.
+            sys.modules.pop("pronis_sandbox", None)
+            raise Refused("the composition's sandbox is older than this door; update the box")
     return module
 
 
@@ -102,6 +118,8 @@ def problem() -> str | None:
         return _load(pronis_root()).pasta_problem()
     except Refused as exc:
         return str(exc).removeprefix(REFUSAL.format(reason=""))
+    except Exception as exc:  # noqa: BLE001 - the answer is read on every queue poll: never a 500
+        return f"the composition's sandbox check failed ({exc})"
 
 
 @dataclass(eq=False)
