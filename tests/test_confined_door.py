@@ -116,3 +116,18 @@ def test_a_taken_port_costs_that_listener_and_not_context(caplog):
     [warning] = [r for r in caplog.records if r.levelno == logging.WARNING]
     text = warning.getMessage()
     assert "the web door is not served" in text and str(port) in text
+
+
+@pytest.mark.confined
+def test_a_taken_confined_port_refuses_guest_programs_instead_of_bridging_it(monkeypatch):
+    # Another program on that port would receive each engine's /as/<key> and its api key.
+    import socket
+
+    from context.__main__ import confined_listener
+
+    monkeypatch.setattr(guest_confine, "door_missing", None)
+    with socket.create_server(("127.0.0.1", 0)) as held:
+        port = held.getsockname()[1]
+        assert confined_listener(port) is None
+        reason = guest_confine.problem()
+    assert reason and str(port) in reason and "another program" in reason

@@ -14,6 +14,7 @@ from contextlib import contextmanager
 import uvicorn
 from uvicorn.protocols.http.auto import AutoHTTPProtocol
 
+from context import guest_confine
 from context.app import create_app
 from context.config import Config, ConfigError
 from context.guests import confined_door, create_guest_app, web_door
@@ -93,6 +94,16 @@ def listen(port: int, what: str) -> socket.socket | None:
         return None
 
 
+def confined_listener(port: int) -> socket.socket | None:
+    """The listener guest programs reach, or None; then every guest program is refused, since
+    whatever holds the port would get each engine's key."""
+    sock = listen(port, "the guest programs' door")
+    if sock is None:
+        guest_confine.door_missing = f"port {port}, the guest programs' door, is held by another" \
+                                     " program"
+    return sock
+
+
 async def serve(config: Config) -> None:
     app = create_app(config)
     # Same gate and client as the owner's app: the door sees the owner's requests through
@@ -104,7 +115,7 @@ async def serve(config: Config) -> None:
     # Each extra listener is optional to the service: a port someone else holds costs that
     # listener, never the model proxy.
     web = listen(config.web_port, "the web door") if config.web_port else None
-    confined = listen(config.confined_port, "the guest programs' door")
+    confined = confined_listener(config.confined_port)
     if web:
         guests = web_door(guests, config.web_port, config.web_origin, owner)
     if confined:

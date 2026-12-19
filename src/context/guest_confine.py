@@ -84,9 +84,16 @@ def _load(root: Path) -> ModuleType:
     return module
 
 
+#: Set at start-up when context could not open the confined listener: a confined program
+#: would bridge a port another program holds, handing it the engine's key.
+door_missing: str | None = None
+
+
 def problem() -> str | None:
     """Why this box cannot confine a guest's program, or None when it can. Read at every
     start: a pasta upgraded or removed since the last one changes the answer."""
+    if door_missing:
+        return door_missing
     if shutil.which("bwrap") is None:
         return "bwrap is not installed"
     try:
