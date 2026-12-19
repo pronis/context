@@ -382,7 +382,7 @@ def assistant_reply(body: bytes, content_type: str) -> str:
     text = body.decode("utf-8", "replace")
     if "text/event-stream" in content_type:
         parts = []
-        for line in text.splitlines():
+        for line in thinking.LINE_BREAK.split(text):  # not splitlines: JSON may hold U+2028
             if not line.startswith("data:"):
                 continue
             data = line[len("data:") :].strip()
@@ -1461,9 +1461,9 @@ def create_app(
             # (ceiling.py): a limited chat is refused before any cloud lane.
             # Read once per request: a second read could find the limit lifted between the
             # filter it decided and the refusal it returns.
-            limit = ceiling.current() if thinking.lane_of(
-                who, request.headers.get(TASK_HEADER, "").strip()) == thinking.CHAT \
-                else ceiling.NONE  # fmt: skip
+            task = request.headers.get(TASK_HEADER, "").strip()
+            talk = thinking.lane_of(who, task) == thinking.CHAT
+            limit = ceiling.current() if talk else ceiling.NONE
 
             def over_limit(destination: str, where_to: str) -> JSONResponse | None:
                 if not ceiling.forbids(value := limit, destination):
@@ -1652,7 +1652,9 @@ def create_app(
                     payload=where(target[1], f"{target[0]}, a computer a friend lends the owner"),
                     path=path,
                     key=key,
-                    task=request.headers.get(TASK_HEADER, "").strip() or key,
+                    task=task or key,
+                    interactive=talk and not background,
+                    receive=request.receive,
                     reason=request.headers.get(REASON_HEADER, "").strip()
                     or "an agent's own request on a shared model",
                     who=who,
@@ -1903,7 +1905,7 @@ def create_app(
                 if gathered:
                     try:
                         answer = await cuttable(thinking.gather(
-                            response.aiter_lines(),
+                            thinking.sse_lines(response),
                             lambda delta: reasoning.publish(
                                 "reasoning", {"exchange": exchange_id, "delta": delta}
                             ),
@@ -1966,7 +1968,7 @@ def create_app(
                     else:
                         watch = thinking.StreamWatch()
                         held: list[bytes] = []
-                        async for line in response.aiter_lines():
+                        async for line in thinking.sse_lines(response):
                             piece = (line + "\n").encode()
                             original.append(piece)
                             watch.feed(line)

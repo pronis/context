@@ -512,3 +512,44 @@ async def test_stop_leaves_the_other_lanes_running(client, upstream):
     assert (await stop(client)).json() == {"stopped": 0}
     release.set()
     assert (await asyncio.wait_for(call, 2)).status_code == 200
+
+
+async def test_event_stream_lines_split_only_where_the_wire_format_allows():
+    """JSON may hold U+2028 and U+0085 raw; a line break inside a frame cuts a token off."""
+    wire = 'data: {"c":"a b\u0085c"}\r\nx\ry\n\nlast'.encode()
+
+    class Body:
+        async def aiter_bytes(self):
+            for byte in wire:  # one byte at a time: CRLF and UTF-8 split across reads
+                yield bytes([byte])
+
+    lines = [line async for line in thinking.sse_lines(Body())]
+    assert lines == ['data: {"c":"a b\u0085c"}', "x", "y", "", "last"]
+
+
+@pytest.mark.parametrize("pieces, expected", [
+    ([b"a\r", b"\n", b"\nb"], ["a", "", "b"]),  # CRLF across reads, then an empty line
+    ([b"a\r", b"", b"b\r"], ["a", "b"]),  # a lone CR ends a line, also last of all
+    ([b"\xc3", b"\xa9\n\xff"], ["é", "�"]),  # split and broken UTF-8
+])
+async def test_event_stream_lines_across_reads_match_the_wire_format(pieces, expected):
+    class Body:
+        async def aiter_bytes(self):
+            for piece in pieces:
+                yield piece
+
+    assert [line async for line in thinking.sse_lines(Body())] == expected
+
+
+async def test_a_long_line_read_in_small_pieces_costs_linear_time():
+    """A whole JSON reply is one line; splitting it again on every read was quadratic."""
+    body = b"x" * 1_000_000 + b"\n"
+
+    class Body:
+        async def aiter_bytes(self):
+            for start in range(0, len(body), 16):
+                yield body[start : start + 16]
+
+    began = asyncio.get_running_loop().time()
+    assert [len(line) async for line in thinking.sse_lines(Body())] == [1_000_000]
+    assert asyncio.get_running_loop().time() - began < 2  # the quadratic split took 209 s

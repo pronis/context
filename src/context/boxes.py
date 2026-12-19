@@ -56,7 +56,7 @@ from context.guests import (
     stop_read,
 )
 from context.remotes import tailnet_url
-from context.thinking import StreamFailed, gather
+from context.thinking import StreamFailed, gather, sse_lines
 
 logger = logging.getLogger(__name__)
 DEFAULT_BOXES_FILE = "~/.config/pronis/boxes.json"
@@ -775,7 +775,7 @@ class BoxLane:
                                 media_type=content_type)  # fmt: skip
             if whole:
                 try:
-                    raw = await _unless_cut(gather(response.aiter_lines(), lambda piece: None),
+                    raw = await _unless_cut(gather(sse_lines(response), lambda piece: None),
                                             cut)  # fmt: skip
                 except (StreamFailed, ValueError) as exc:
                     self._store.finish(exchange_id, status=502,

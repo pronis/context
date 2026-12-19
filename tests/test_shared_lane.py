@@ -12,7 +12,9 @@ import json
 import sqlite3
 import time
 from dataclasses import replace
+from unittest.mock import Mock
 
+import anyio
 import httpx
 import pytest
 from starlette.requests import ClientDisconnect
@@ -252,7 +254,189 @@ async def test_a_caller_gone_before_the_first_byte_still_resolves_the_row_as_unr
 
     (row,) = owner.state.ledger.egress_entries()
     assert row["model_answered"] is None and row["model_match"] == "unreported"
-    assert exchanges(owner.state.config)[-1]["status"] == 200
+    assert exchanges(owner.state.config)[-1]["status"] == 499
+
+
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize("end", ["disconnect", "cancel", "cancel_race", "race", "refusal", "body"])
+async def test_caller_leaves_during_remote_send(
+    owner, remotes_file, net, config, monkeypatch, end, stream
+):
+    remotes_file.write_text(json.dumps(REMOTES))
+    waiting, gone, closed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    results, finishes = [], []
+    readers = []
+    settle, finish = remotes.settle_egress, owner.state.store.finish
+
+    def resolved(*args, **kwargs):
+        results.append(kwargs)
+        settle(*args, **kwargs)
+
+    def finished(*args, **kwargs):
+        finishes.append(kwargs)
+        finish(*args, **kwargs)
+
+    monkeypatch.setattr(remotes, "settle_egress", resolved)
+    monkeypatch.setattr(owner.state.store, "finish", finished)
+
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            waiting.set()
+            await asyncio.Event().wait()
+            yield b"never"
+
+        async def aclose(self):
+            closed.set()
+
+    async def peer(request):
+        readers.append(asyncio.current_task())
+        if end == "body":
+            return httpx.Response(200, headers={"content-type": "application/json"}, stream=Body())
+        if end == "refusal":
+            return httpx.Response(503, stream=Body())
+        waiting.set()
+        if end == "race":
+            await gone.wait()
+            return httpx.Response(200, stream=Body())
+        if end == "cancel_race":
+            caller.cancel()
+            return httpx.Response(200, stream=Body())
+        try:
+            await asyncio.Event().wait()
+            raise AssertionError("the peer should have been cancelled")
+        finally:
+            closed.set()
+
+    net.peers[PEER] = httpx.MockTransport(peer)
+    scope, first, _ = _gone_before_the_first_byte(CHAT, asked(stream=stream), OWNER)
+    statuses = []
+    body = await first()
+
+    async def receive():
+        nonlocal body
+        if body:
+            request, body = body, None
+            return request
+        readers.append(asyncio.current_task())
+        await gone.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            statuses.append(message["status"])
+
+    caller = asyncio.create_task(owner(scope, receive, send))
+    await within(waiting.wait())
+    if end.startswith("cancel"):
+        if end == "cancel":
+            caller.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+    else:
+        gone.set()
+        await asyncio.wait_for(caller, 1)
+        assert statuses == [499]
+    assert closed.is_set()
+    assert len(readers) == 2 and all(reader.done() for reader in readers)
+    assert [f["status"] for f in finishes] == [499]
+    assert [(r["status"], r["answered"]) for r in results] == [(499, None)]
+    assert exchanges(config)[-1]["status"] == 499
+    assert owner.state.ledger.egress_entries()[0]["model_match"] == "unreported"
+
+
+@pytest.mark.parametrize("phase", ["disconnect", "body", "cancel", "receive", "error", "close"])
+async def test_raw_cancellation_joins_remote_cleanup(
+    owner, remotes_file, net, config, monkeypatch, phase
+):
+    remotes_file.write_text(json.dumps(REMOTES))
+    waiting, gone = asyncio.Event(), asyncio.Event()
+    cleanup_started, release, released = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    readers = []
+    closed = asyncio.Event()
+    finish = Mock(wraps=owner.state.store.finish)
+    settle = Mock(wraps=remotes.settle_egress)
+    monkeypatch.setattr(owner.state.store, "finish", finish)
+    monkeypatch.setattr(remotes, "settle_egress", settle)
+
+    async def cleanup():
+        # Like httpcore, shield the return of a connection to its pool.
+        with anyio.CancelScope(shield=True):
+            cleanup_started.set()
+            await release.wait()
+            released.set()
+
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            waiting.set()
+            try:
+                await asyncio.Event().wait()
+                yield b"never"
+            finally:
+                if phase == "body":
+                    await cleanup()
+
+        async def aclose(self):
+            if phase == "close":
+                await cleanup()
+            closed.set()
+
+    async def peer(request):
+        readers.append(asyncio.current_task())
+        if phase in ("body", "close"):
+            return httpx.Response(200, stream=Body())
+        waiting.set()
+        if phase == "receive":
+            return httpx.Response(200, stream=Body())
+        if phase == "error":
+            raise httpx.ReadTimeout("no headers")
+        try:
+            await asyncio.Event().wait()
+            raise AssertionError("the peer should have been cancelled")
+        finally:
+            await cleanup()
+
+    net.peers[PEER] = httpx.MockTransport(peer)
+    scope, first, send = _gone_before_the_first_byte(CHAT, asked(stream=phase == "receive"), OWNER)
+    body = await first()
+
+    async def receive():
+        nonlocal body
+        if body:
+            request, body = body, None
+            return request
+        readers.append(asyncio.current_task())
+        try:
+            await gone.wait()
+            return {"type": "http.disconnect"}
+        finally:
+            if phase in ("receive", "error"):
+                await cleanup()
+
+    caller = asyncio.create_task(owner(scope, receive, send))
+    await within(waiting.wait())
+    if phase == "cancel":
+        caller.cancel()
+    elif phase in ("disconnect", "body", "close"):
+        gone.set()
+    await within(cleanup_started.wait())
+    caller.cancel()
+    await asyncio.sleep(0)
+    caller.cancel()
+    await asyncio.sleep(0)
+    joined = not caller.done()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(caller, 1)
+    assert released.is_set() and joined
+    assert len(readers) == 2 and all(reader.done() for reader in readers)
+    if phase in ("receive", "body", "close"):
+        assert closed.is_set()
+    finish.assert_called_once()
+    settle.assert_called_once()
+    assert finish.call_args.kwargs["status"] == settle.call_args.kwargs["status"] == 499
+    assert settle.call_args.kwargs["answered"] is None
+    (exchange,) = exchanges(config)
+    assert exchange["status"] == 499
 
 
 async def test_the_exchange_is_recorded_without_the_credential(owner, remotes_on, config):
@@ -325,8 +509,45 @@ async def test_an_unreachable_remote_is_a_502_that_names_it_and_closes_its_row(
     assert row["model_match"] == "unreported"
 
 
-async def test_a_call_waits_five_seconds_to_connect_and_never_times_out_reading(
-    owner, remotes_file, net
+async def test_read_timeout_is_not_a_connection_failure(owner, remotes_file, net, config):
+    remotes_file.write_text(json.dumps(REMOTES))
+    net.peers[PEER] = Peer(error=httpx.ReadTimeout("no headers"))
+    response = await post(owner, asked())
+    assert response.status_code == 504
+    assert response.json()["error"]["code"] == "read_timeout"
+    assert exchanges(config)[-1]["status"] == 504
+    (row,) = owner.state.ledger.egress_entries()
+    assert row["model_answered"] is None and row["model_match"] == "unreported"
+
+
+@pytest.mark.parametrize("omit_stream", [False, True], ids=["false", "omitted"])
+async def test_slow_whole_reply_can_outlast_stream_header_budget(
+    owner, remotes_file, net, config, monkeypatch, omit_stream
+):
+    remotes_file.write_text(json.dumps(REMOTES))
+    monkeypatch.setattr(remotes.TALK_TIMEOUT, "read", 0.0)
+    answer = {"choices": [{"message": {"content": "hi"}}]}
+
+    async def peer(request):
+        await asyncio.sleep(0)  # Cross the stream deadline before returning headers.
+        return httpx.Response(200, json=answer)
+
+    net.peers[PEER] = httpx.MockTransport(peer)
+    body = asked(stream=False)
+    if omit_stream:
+        del body["stream"]
+    response = await post(owner, body)
+    assert response.status_code == 200
+    assert response.json() == answer
+    (exchange,) = exchanges(config)
+    (row,) = owner.state.ledger.egress_entries()
+    assert exchange["status"] == 200 and row["model_match"] == "match"
+
+
+@pytest.mark.parametrize("background", [True, False])
+@pytest.mark.parametrize("stream", [True, False, None], ids=["stream", "whole", "omitted"])
+async def test_only_interactive_streams_have_a_read_deadline(
+    owner, remotes_file, net, background, stream
 ):
     remotes_file.write_text(json.dumps(REMOTES))
     seen: list[dict] = []
@@ -334,10 +555,17 @@ async def test_a_call_waits_five_seconds_to_connect_and_never_times_out_reading(
         body={}, on_request=lambda request: seen.append(request.extensions["timeout"])
     )
 
-    await post(owner, asked())
+    headers = {**OWNER, "x-pronis-priority": "background"} if background else OWNER
+    body = asked(stream=stream)
+    if stream is None:
+        del body["stream"]
+    await post(owner, body, headers)
 
     assert seen[0]["connect"] == 5.0
-    assert seen[0]["read"] is None
+    if background or not stream:
+        assert seen[0]["read"] is None
+    else:
+        assert seen[0]["read"] == 570.0
 
 
 @pytest.mark.parametrize(
@@ -842,3 +1070,155 @@ async def test_a_private_conversation_still_runs_on_this_box(owner, remotes_on, 
 
     assert response.status_code == 200
     assert len(net.local.chats) == 1 and net.seen == []
+
+
+@pytest.mark.parametrize("body,code", [
+    (None, "empty_response"),
+    ({"choices": []}, "empty_response"),
+    ({"choices": [{"message": {"content": ""}}]}, "empty_response"),
+    (refusal("private detail", "owner_busy"), "owner_busy"),
+    ({"error": {"type": "queue_timeout"}}, "queue_timeout"),
+    ({"choices": [{"message": {"tool_calls": [{"id": "call1"}]}}]}, None),
+])
+async def test_whole_remote_answer_is_checked_before_headers(
+    owner, remotes_file, net, config, body, code
+):
+    remotes_file.write_text(json.dumps(REMOTES))
+    net.peers[PEER] = Peer(body=body)
+    response = await post(owner, asked(stream=False))
+    (row,) = owner.state.ledger.egress_entries()
+    assert exchanges(config)[-1]["status"] == response.status_code
+    if code:
+        assert response.is_error and response.json()["error"]["code"] == code
+        assert b"private detail" not in response.content
+        assert row["model_match"] == "unreported"
+    else:
+        assert response.status_code == 200 and response.json() == body
+        assert row["model_match"] == "match"
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["background", "requested-sse"])
+@pytest.mark.parametrize("wire,code", [
+    (b"", "empty_response"),
+    (b'{"error":{"code":"owner_busy","message":"private detail"}}', "owner_busy"),
+    (b'{"choices":[{"message":{"content":"hi"}}]}', None),
+])
+async def test_unread_json_reply_is_checked_before_handoff(
+    owner, remotes_file, net, config, stream, wire, code
+):
+    remotes_file.write_text(json.dumps(REMOTES))
+
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for start in range(0, len(wire), 3):
+                yield wire[start:start + 3]
+
+    def peer(request):
+        if not stream:
+            assert request.extensions["timeout"]["read"] is None
+        return httpx.Response(200, headers={"content-type": "application/json"}, stream=Body())
+
+    net.peers[PEER] = httpx.MockTransport(peer)
+    headers = OWNER if stream else {**OWNER, "x-pronis-priority": "background"}
+    response = await post(owner, asked(stream=stream), headers)
+    (row,) = owner.state.ledger.egress_entries()
+    (exchange,) = exchanges(config)
+    if code:
+        assert response.status_code == exchange["status"] == 502
+        assert response.json()["error"]["code"] == code
+        assert b"private detail" not in response.content
+        assert row["model_answered"] is None and row["model_match"] == "unreported"
+    else:
+        assert response.status_code == exchange["status"] == 200
+        assert response.json() == json.loads(wire) and row["model_match"] == "match"
+
+
+async def test_empty_200_does_not_claim_an_answer(owner, remotes_file, net, config):
+    remotes_file.write_text(json.dumps(REMOTES))
+    net.peers[PEER] = httpx.MockTransport(lambda _: httpx.Response(200, content=b""))
+    response = await post(owner, asked())
+    assert b"empty_response" in response.content
+    assert exchanges(config)[-1]["status"] == 502
+    (row,) = owner.state.ledger.egress_entries()
+    assert row["model_answered"] is None and row["model_match"] == "unreported"
+
+
+@pytest.mark.parametrize("phase", ["headers", "body", "whole", "active"])
+async def test_stream_deadline_and_transport_timeouts_but_not_heartbeats_fail(
+    owner, remotes_file, net, config, monkeypatch, phase
+):
+    remotes_file.write_text(json.dumps(REMOTES))
+    monkeypatch.setattr(remotes.TALK_TIMEOUT, "read", 0.0)
+
+    async def stream():
+        yield b": queued 1\n\n"
+        if phase in ("body", "whole"):
+            # A transport can still report a timeout independently of our policy.
+            raise httpx.ReadTimeout("no more tokens")
+        for _ in range(6):
+            await asyncio.sleep(0)
+            yield b": queued 0\n\n"
+        yield b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n'
+
+    async def answer(request):
+        if phase == "headers":
+            await asyncio.sleep(0)
+        content_type = "application/json" if phase == "whole" else "text/event-stream"
+        return httpx.Response(200, headers={"content-type": content_type}, content=stream())
+
+    net.peers[PEER] = httpx.MockTransport(answer)
+    response = await post(owner, asked(stream=phase != "whole"))
+    (row,) = owner.state.ledger.egress_entries()
+    (exchange,) = exchanges(config)
+    if phase == "active":
+        assert b'"ok"' in response.content and row["model_match"] == "match"
+        assert exchange["status"] == 200
+    else:
+        assert response.status_code == (200 if phase == "body" else 504)
+        assert b"read_timeout" in response.content
+        assert row["model_answered"] is None and row["model_match"] == "unreported"
+        assert exchange["status"] == 504
+
+
+@pytest.mark.parametrize("case", [
+    "queued", "partial", "error", "only_done", "legacy", "tool", "finish", "named", "plain",
+    "separators",
+])
+async def test_remote_stream_requires_an_answer_and_terminal_signal(
+    owner, remotes_file, net, config, case
+):
+    remotes_file.write_text(json.dumps(REMOTES))
+    text = 'data: {"choices":[{"delta":{"content":"hé"}}]}\r\n\r\n'
+    done = "data: [DONE]\r\n\r\n"
+    failure = 'data: {"error":{"type":"queue_timeout"}}\r\n\r\n'
+    tool = 'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a"}]}}]}\r\n\r\n'
+    finish = 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\r\n\r\n'
+    frames = {"queued": "", "partial": text, "only_done": done, "plain": text,
+              "named": text + 'event: error\r\ndata: {"code":"owner_busy"}\r\n\r\n' + done,
+              "error": text + failure + done, "legacy": text + done,
+              "tool": tool + done, "finish": text + finish,
+              "separators": text.replace("hé", "h\u2028é\u0085") + done}
+    wire = (": queued 1\r\n\r\n" + frames[case]).encode()
+
+    async def pieces():
+        for byte in wire:
+            yield bytes([byte])
+
+    mime = "text/plain" if case == "plain" else "text/event-stream; charset=utf-8"
+    net.peers[PEER] = httpx.MockTransport(lambda _: httpx.Response(
+        200, headers={"content-type": mime}, content=pieces()))
+    response = await post(owner, asked())
+    assert response.status_code == 200 and response.content.startswith(b": queued 1")
+    (row,) = owner.state.ledger.egress_entries()
+    if case in ("legacy", "tool", "finish", "separators"):
+        assert row["model_match"] == "match"
+        assert response.text.split("\n") == wire.decode().replace("\r\n", "\n").split("\n")
+    else:
+        assert row["model_answered"] is None and row["model_match"] == "unreported"
+        assert exchanges(config)[-1]["status"] >= 400
+        assert response.content.count(b'"error"') == response.content.count(b"[DONE]") == 1
+        assert response.content.index(b'"error"') < response.content.index(b"[DONE]")
+        if case == "error":
+            assert b"queue_timeout" in response.content
+        if case == "named":
+            assert b"owner_busy" in response.content
