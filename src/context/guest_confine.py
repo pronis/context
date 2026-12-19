@@ -45,6 +45,15 @@ REFUSAL = "this box cannot run guest assistants safely: {reason}"
 #: (`sandbox.py` says why); only a non-empty list puts the sandbox on pasta's network.
 INTERNET = ("*",)
 
+#: The entries of `/etc` a friend's program sees (read-only); the rest of the host's `/etc`
+#: (machine-id, hostname, service configs, shadow-adjacent files) is not mounted. What the
+#: engine and its research need: TLS roots, name resolution, the dynamic loader, user names.
+GUEST_ETC = (
+    "ssl", "ca-certificates", "pki", "resolv.conf", "hosts", "nsswitch.conf", "host.conf",
+    "gai.conf", "localtime", "ld.so.cache", "ld.so.conf", "ld.so.conf.d", "alternatives",
+    "passwd", "group", "mime.types", "os-release",
+)
+
 
 class Refused(Exception):
     """The box cannot confine this program; `str` is what the guest is told."""
@@ -268,6 +277,13 @@ def runtime_binds(program: str) -> list[Path]:
     return binds
 
 
+@functools.cache
+def _warn_whole_etc() -> None:
+    logger.warning(
+        "the composition root's sandbox cannot limit /etc yet: a friend's program sees all of it"
+    )
+
+
 def confine(
     cmd: Sequence[str],
     *,
@@ -277,10 +293,13 @@ def confine(
     ro_binds: Iterable[Path] = (),
     ports: Sequence[int] = (),
     listen: int | None = None,
+    etc: Iterable[str] | None = None,
 ) -> Confined:
     """`cmd` under the sandbox over `writable`: `ports` are the host loopback ports it may
     call, `listen` the one port it serves, forwarded to the host's loopback alone (it must
-    bind 0.0.0.0, since pasta delivers from its own address, never 127.0.0.1)."""
+    bind 0.0.0.0, since pasta delivers from its own address, never 127.0.0.1). `etc` is the list
+    of `/etc` entries it sees; `None` is the whole of `/etc`, which only the owner's own
+    programs get. A root older than that keyword mounts the whole of `/etc`, said once."""
     reason = problem()
     if reason:
         raise Refused(reason)
@@ -289,10 +308,17 @@ def confine(
     scope = contextlib.ExitStack()
     try:
         from_bridge = scope.enter_context(sb.port_bridge(list(ports)))
+        more = {}
+        if etc is not None:
+            if "etc" in inspect.signature(sb.bwrap_argv).parameters:
+                more["etc"] = list(etc)
+            else:
+                _warn_whole_etc()
         argv = sb.bwrap_argv(
             list(cmd), writable, INTERNET, env=dict(env), ro_binds=binds,
             bridge=(from_bridge, list(ports)),
             mount_at=mount_at or sb.SANDBOX_ROOT, home=mount_at or "/tmp", listen=listen,
+            **more,
         )  # fmt: skip
     except BaseException as exc:
         scope.close()
@@ -330,7 +356,8 @@ async def spawn(
 
     try:
         confined = await confine_off_loop(
-            cmd, writable=scratch, env=env, ports=ports, ro_binds=runtime_binds(cmd[0])
+            cmd, writable=scratch, env=env, ports=ports, ro_binds=runtime_binds(cmd[0]),
+            etc=GUEST_ETC,
         )  # fmt: skip
         argv, run_env = await confined.limited()
         proc = await asyncio.create_subprocess_exec(

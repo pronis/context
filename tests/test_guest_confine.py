@@ -112,6 +112,69 @@ def test_the_mount_set_is_the_login_folder_the_program_and_nothing_of_the_home(
         confined.close()
 
 
+def etc_of(tmp_path, monkeypatch, **kw) -> list[str]:
+    monkeypatch.setattr(guest_confine, "problem", lambda: None)
+    confined = guest_confine.confine(
+        ["/usr/bin/true"], writable=tmp_path, env={}, ports=[18710], **kw
+    )
+    try:
+        return [dst for src, dst in mounts(confined.argv)["--ro-bind"] if dst.startswith("/etc")]
+    finally:
+        confined.close()
+
+
+def test_a_friend_gets_named_etc_entries_and_the_owner_the_whole_of_etc(tmp_path, monkeypatch):
+    friend = etc_of(tmp_path, monkeypatch, etc=guest_confine.GUEST_ETC)
+    owner = etc_of(tmp_path, monkeypatch)
+
+    assert "/etc" in owner
+    assert "/etc" not in friend and friend, friend
+    assert not {"/etc/machine-id", "/etc/hostname", "/etc/shadow"} & set(friend)
+    assert set(friend) <= {f"/etc/{name}" for name in guest_confine.GUEST_ETC}
+
+
+def test_a_root_without_the_etc_keyword_gives_the_whole_of_etc_and_one_warning(
+    tmp_path, monkeypatch, caplog
+):
+    sb = guest_confine._load(guest_confine.pronis_root())
+    real = sb.bwrap_argv
+
+    def old(cmd, repo_copy, egress_allowlist=(), *, env=None, ro_binds=(), bridge=None,
+            mount_at="/sandbox", home="/tmp", listen=None):
+        return real(cmd, repo_copy, egress_allowlist, env=env, ro_binds=ro_binds, bridge=bridge,
+                    mount_at=mount_at, home=home, listen=listen)
+
+    monkeypatch.setattr(sb, "bwrap_argv", old)
+    monkeypatch.setattr(guest_confine._warn_whole_etc, "cache_clear", lambda: None, raising=False)
+    guest_confine._warn_whole_etc.cache_clear()
+    with caplog.at_level("WARNING"):
+        first = etc_of(tmp_path, monkeypatch, etc=guest_confine.GUEST_ETC)
+        etc_of(tmp_path, monkeypatch, etc=guest_confine.GUEST_ETC)
+
+    assert "/etc" in first
+    assert len([r for r in caplog.records if "cannot limit /etc" in r.getMessage()]) == 1
+
+
+async def test_a_friends_engine_asks_for_the_named_etc_and_the_owners_does_not(
+    make_door, sharing, monkeypatch
+):
+    seen: list[dict] = []
+
+    async def fake(argv, **kwargs):
+        seen.append(kwargs)
+        raise guest_confine.Refused("stop here")
+
+    monkeypatch.setattr(guest_confine, "confine_off_loop", fake)
+    monkeypatch.setattr(guest_confine, "friend_problem", lambda: None)
+    monkeypatch.setattr(guest_confine, "problem", lambda: None)
+    app = make_door(guest_engine_command=str(FAKE))
+    for owner in (False, True):
+        with contextlib.suppress(Exception):
+            await app.state.engines._start(FRIEND, owner)
+
+    assert [k.get("etc") for k in seen] == [guest_confine.GUEST_ETC, None]
+
+
 def test_a_folder_that_covers_a_denied_root_is_refused(tmp_path, monkeypatch):
     monkeypatch.setattr(guest_confine, "problem", lambda: None)
     with pytest.raises(guest_confine.Refused, match="never mounted"):
@@ -382,6 +445,30 @@ def group_members(pgid: int) -> list[int]:
                 if os.getpgid(int(entry.name)) == pgid:
                     found.append(int(entry.name))
     return found
+
+
+def test_a_friends_sandbox_has_no_machine_id_or_hostname_inside(usable, tmp_path):
+    present = [n for n in ("machine-id", "hostname") if Path("/etc", n).exists()]
+    if not present:
+        pytest.skip("this box has neither /etc/machine-id nor /etc/hostname")
+    script = "ls /etc; ls /etc/ssl >/dev/null && echo SSL-OK; true"
+    results = {}
+    for who, etc in (("friend", guest_confine.GUEST_ETC), ("owner", None)):
+        confined = guest_confine.confine(
+            ["sh", "-c", script], writable=tmp_path, env={}, ports=[18710], etc=etc
+        )
+        try:
+            results[who] = subprocess.run(
+                confined.argv, capture_output=True, text=True, timeout=60,
+                stdin=subprocess.DEVNULL,
+            )
+        finally:
+            confined.close()
+
+    friend, owner = results["friend"].stdout.split(), results["owner"].stdout.split()
+    assert set(present) <= set(owner), results["owner"].stderr
+    assert not set(present) & set(friend), friend
+    assert "SSL-OK" in friend and "os-release" in friend, results["friend"].stderr
 
 
 async def test_an_engine_runs_confined_for_a_login_and_is_reached_from_the_door(
