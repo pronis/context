@@ -406,3 +406,26 @@ async def test_an_engine_runs_confined_for_a_login_and_is_reached_from_the_door(
         held = subprocess.run(["ss", "-ltnpH", f"sport = :{engine.port}"],
                               capture_output=True, text=True).stdout  # fmt: skip
     pytest.fail(f"port {engine.port} still answers after the door stopped: {held}")
+
+
+async def test_a_start_cancelled_while_the_sandbox_is_made_still_closes_its_bridge(monkeypatch):
+    """A guest who leaves while `confine` runs in its thread: the bridge it returns later is
+    closed, never left holding its ports."""
+    made, closed = threading.Event(), threading.Event()
+
+    class Held:
+        def close(self) -> None:
+            closed.set()
+
+    def slow_confine(*args, **kwargs):
+        made.wait(5)
+        return Held()
+
+    monkeypatch.setattr(guest_confine, "confine", slow_confine)
+    task = asyncio.ensure_future(guest_confine.confine_off_loop(["x"]))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    made.set()
+    assert await asyncio.to_thread(closed.wait, 5), "the cancelled start's bridge stayed open"

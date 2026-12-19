@@ -191,6 +191,18 @@ def confine(
     return Confined(argv, {"PATH": os.environ.get("PATH", "")}, scope)
 
 
+async def confine_off_loop(*args, **kwargs) -> Confined:
+    """`confine` in a thread. A thread cannot be stopped: when the caller is cancelled meanwhile
+    (the guest left), the bridge it makes is closed as soon as it exists."""
+    made = asyncio.ensure_future(asyncio.to_thread(confine, *args, **kwargs))
+    try:
+        return await asyncio.shield(made)
+    except asyncio.CancelledError:
+        made.add_done_callback(
+            lambda done: done.cancelled() or done.exception() or done.result().close())
+        raise
+
+
 async def spawn(
     cmd: Sequence[str], *, env: Mapping[str, str], ports: Sequence[int] = (), **popen
 ) -> tuple[asyncio.subprocess.Process, Callable[[], None]]:
@@ -206,8 +218,8 @@ async def spawn(
         shutil.rmtree(scratch, ignore_errors=True)
 
     try:
-        confined = await asyncio.to_thread(
-            confine, cmd, writable=scratch, env=env, ports=ports, ro_binds=runtime_binds(cmd[0])
+        confined = await confine_off_loop(
+            cmd, writable=scratch, env=env, ports=ports, ro_binds=runtime_binds(cmd[0])
         )  # fmt: skip
         proc = await asyncio.create_subprocess_exec(
             *confined.argv, env=confined.env, start_new_session=True, **popen

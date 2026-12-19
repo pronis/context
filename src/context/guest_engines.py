@@ -255,27 +255,29 @@ class GuestEngines:
             argv = self._argv(engine.port)
             try:
                 # The same path inside as out, so the config the door wrote reads as written.
-                engine.confined = await asyncio.to_thread(
-                    guest_confine.confine, argv, writable=home, mount_at=str(home), env=env,
+                engine.confined = await guest_confine.confine_off_loop(
+                    argv, writable=home, mount_at=str(home), env=env,
                     ro_binds=guest_confine.runtime_binds(argv[0]),
                     ports=[self._config.confined_port], listen=engine.port,
                 )  # fmt: skip
             except guest_confine.Refused as exc:
                 logger.warning("guest engine for %s not started: %s", login, exc)
                 raise EngineError(503, "unsafe_box", str(exc)) from exc
-            # Truncated at each start: the log is for the last run's failure, not a history.
-            with open(home / "engine.log", "wb") as log:
-                try:
+            try:
+                # Truncated at each start: the log is for the last run's failure, not a history.
+                with open(home / "engine.log", "wb") as log:
                     engine.proc = await asyncio.create_subprocess_exec(
                         *engine.confined.argv, env=engine.confined.env, cwd=home,
                         stdin=asyncio.subprocess.DEVNULL, stdout=log, stderr=log,
                         start_new_session=True,
                     )  # fmt: skip
-                except OSError as exc:
-                    engine.confined.close()
-                    logger.warning("guest engine for %s did not start: %s", login, exc)
-                    raise EngineError(503, "engine_failed",
-                                      "the assistant could not start") from exc  # fmt: skip
+            except BaseException as exc:  # a cancelled start too: the bridge goes with it
+                engine.confined.close()
+                if not isinstance(exc, OSError):
+                    raise
+                logger.warning("guest engine for %s did not start: %s", login, exc)
+                raise EngineError(503, "engine_failed",
+                                  "the assistant could not start") from exc  # fmt: skip
             self._engines[login] = engine
             self._by_key[engine.key] = login
             return engine
