@@ -989,7 +989,7 @@ def create_guest_app(
             return _error(404, "no such update", "not_found")
         if path.name == "latest.json":
             # The app sends its own version, so this line is how the owner sees an update land.
-            logger.info("guest app check: %s runs %s", login,
+            logger.info("guest app check: %s runs %s", guest_engines.login_tag(login),
                         request.query_params.get("current", "unknown")[:32])  # fmt: skip
         if path.suffix == ".json":
             # A manifest's URL never changes: without this, an app's cache hides a new release.

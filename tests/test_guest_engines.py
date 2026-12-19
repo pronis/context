@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shlex
 import sys
 from dataclasses import replace
@@ -240,6 +241,33 @@ async def test_a_wrong_key_is_404_and_the_right_key_is_its_login_whatever_the_he
     assert keyed.status_code == 200 and keyed.json()["object"] == "list"
     # The login is judged live: off the guest list, the key opens nothing.
     assert dropped.status_code == 403
+
+
+def test_a_login_in_a_log_is_a_short_stable_hash():
+    tag = guest_engines.login_tag("Friend@Github")
+
+    assert tag == guest_engines.login_tag("friend@github")  # the same person, however typed
+    assert re.fullmatch(r"[0-9a-f]{10}", tag)
+    assert tag != guest_engines.login_tag(OTHER)
+    assert "friend" not in tag
+
+
+async def test_a_friends_email_is_in_no_engine_log_line(make_door, sharing, monkeypatch, caplog):
+    caplog.set_level("DEBUG")
+    app = make_door(
+        guest_engine_command=f"{shlex.quote(sys.executable)} -c 'import sys; sys.exit(3)'"
+    )
+    failed = await agent(app)  # the engine exits: the failure is logged with its log tail
+    monkeypatch.setattr("context.guest_confine.limits_problem", lambda: "no pids")
+    sharing(guests={OTHER: {"daily_tokens": 100}})
+    refused = await agent(app, login=OTHER)
+
+    assert (failed.status_code, refused.status_code) == (503, 503)
+    lines = [r.getMessage() for r in caplog.records if "guest engine for" in r.getMessage()]
+    assert len(lines) >= 2, "the capture saw nothing, so its silence proves nothing"
+    assert not [line for line in lines if FRIEND in line or OTHER in line], lines
+    assert any(guest_engines.login_tag(FRIEND) in line for line in lines)
+    assert any(guest_engines.login_tag(OTHER) in line for line in lines)
 
 
 async def test_a_failed_start_is_503_engine_failed(make_door, sharing, tmp_path):
