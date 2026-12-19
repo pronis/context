@@ -182,8 +182,20 @@ async def test_the_cockpit_reads_the_queue_and_nobody_else_does(config, model, s
     assert seen.status_code == 200
     assert seen.json() == {"card": {"owner_requests": 1, "background": False, "running": None,
                                     "waiting": ["ana@example"]}, "boxes": {},
-                           "cloud_in_flight": 0}  # fmt: skip
+                           "cloud_in_flight": 0, "guest_sandbox_problem": None}  # fmt: skip
     assert (gateway.status_code, stranger.status_code) == (403, 401)
+
+
+async def test_the_queue_says_why_every_friend_is_refused(config, model, monkeypatch):
+    # Without a sandbox the door refuses every friend; only the owner's Sharing panel can say so.
+    monkeypatch.setattr("context.guest_confine.problem", lambda: "pasta is missing")
+    tokens = {GATEWAY: TOKEN, SURFACE: "surface-only-secret"}
+    app = create_app(replace(config, tokens=tokens), httpx.AsyncClient(transport=model))
+    async with talk(app) as owner:
+        seen = await owner.get(
+            "/v1/guests/queue", headers={"authorization": "Bearer surface-only-secret"}
+        )
+    assert seen.json()["guest_sandbox_problem"] == "pasta is missing"
 
 
 async def test_a_background_request_waits_for_the_owner_on_this_card(owner_app, sharing):

@@ -22,7 +22,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 from starlette.routing import Route
 
-from context import ceiling, pronis, thinking, toolcalls
+from context import ceiling, guest_confine, pronis, thinking, toolcalls
 from context.auth import GATEWAY, MASKED_HEADERS, SCHEDULER, SURFACE, principal, redact
 from context.boxes import ANY_LOCAL, BoxLane, box_target, read_boxes, read_last
 from context.cloud import (
@@ -808,9 +808,11 @@ def create_app(
         # `pace`: the box's rest left and the requests waiting it out, for the model menu
         boxes = {name: {**(g := box_lane.gate(name)).snapshot(), "pace": g.pace.snapshot()}
                  for name in read_boxes()}
-        # cloud passthrough skips every gate, so only the ledger's held reservations show it
+        # cloud passthrough skips every gate, so only the ledger's held reservations show it.
+        # `guest_sandbox_problem`: why every friend is refused now, or None (the panel's line).
         return JSONResponse(
-            {"card": gate.snapshot(), "boxes": boxes, "cloud_in_flight": ledger.in_flight()}
+            {"card": gate.snapshot(), "boxes": boxes, "cloud_in_flight": ledger.in_flight(),
+             "guest_sandbox_problem": await asyncio.to_thread(guest_confine.problem)}
         )
 
     async def guests_busy(request: Request) -> JSONResponse:
