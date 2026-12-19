@@ -1773,6 +1773,10 @@ def create_guest_app(
 
 #: The verified email oauth2-proxy passes on (`--pass-user-headers`); it replaces a client's copy.
 WEB_LOGIN_HEADER = b"x-forwarded-email"
+#: All the site calls; oauth2-proxy sends nothing else here (pronis-web-auth.service upstreams).
+WEB_ROUTES = re.compile(r"/agent(/.*)?|/reviews|/reviews/owner|/queue", re.DOTALL)
+#: What a browser says of a request's source: the site itself, or an address typed in.
+WEB_SOURCES = (None, b"same-origin", b"none")
 
 
 def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor | None):
@@ -1790,15 +1794,21 @@ def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor |
         given = dict(scope["headers"])
         email = given.get(WEB_LOGIN_HEADER, b"").decode("latin-1").strip().lower()
         refusal = None
-        if scope["path"].startswith("/as/"):
+        origin = given.get(b"origin")
+        if not WEB_ROUTES.fullmatch(scope["path"]):
             refusal = _error(404, "not found", "not_found")
+        elif (origin is not None and origin != site_origin.encode()) or given.get(
+            b"sec-fetch-site"
+        ) not in WEB_SOURCES:
+            # Another site's link or form carries the sign-in cookie (SameSite=Lax) with no Origin.
+            refusal = _error(403, "only the site itself may call", "bad_origin")
         elif owner is not None and email and await owner.is_owner(email):
             refusal = _error(403, "the owner uses the tailnet, not the website", "owner_on_web")
         if refusal is not None:
             return await refusal(scope, receive, send)
         drop = (LOGIN_HEADER.encode(), WEB_LOGIN_HEADER)
         headers = [(k, v) for k, v in scope["headers"] if k not in drop]
-        if given.get(b"origin") == site_origin.encode():
+        if origin is not None:
             # The site is the app: same origin, so the door's app-only check would refuse it.
             headers = [(k, v) for k, v in headers if k != b"origin"]
         if email:

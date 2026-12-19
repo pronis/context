@@ -42,6 +42,9 @@ class StubOwner:
     async def page(self, origin: str) -> bool:
         return False
 
+    async def name(self) -> str:
+        return "Boss"
+
     async def handle(self, request, login):
         return JSONResponse({"owned": login})
 
