@@ -50,21 +50,27 @@ class _UnloggedProtocol(AutoHTTPProtocol):  # type: ignore[misc, valid-type]
 
     # uvicorn has no header timeout: a guest's sandboxed program reaching the confined port could
     # hold connections half-sent for ever, each a file descriptor the owner's proxy shares.
-    def _await_headers(self) -> None:
+    def _await_headers(self, waiting_on) -> None:
+        """Close the connection unless a request after `waiting_on` began within HEADER_S.
+        A websocket upgrade hands the transport to another protocol: then nothing waits."""
         if self._headers_due is not None:
             self._headers_due.cancel()
-        waiting_on = self.cycle
-        self._headers_due = self.loop.call_later(
-            HEADER_S, lambda: self.cycle is waiting_on and self.transport.close())
+
+        def due() -> None:
+            if self.cycle is waiting_on and self.transport.get_protocol() is self:
+                self.transport.close()
+
+        self._headers_due = self.loop.call_later(HEADER_S, due)
 
     def connection_made(self, transport) -> None:  # type: ignore[override]
         super().connection_made(transport)
-        self._await_headers()
+        self._await_headers(None)
 
     def on_response_complete(self) -> None:
+        done = self.cycle  # a pipelined request starts its own cycle inside super()
         super().on_response_complete()
         if not self.transport.is_closing():
-            self._await_headers()
+            self._await_headers(done)
 
     def connection_lost(self, exc) -> None:
         if self._headers_due is not None:
