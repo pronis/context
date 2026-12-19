@@ -1100,12 +1100,14 @@ class BoxLane:
             return box.name, model
         return None
 
-    async def offered(self, names: tuple[str, ...], every: bool = False
-                      ) -> dict[str, tuple[Box, str]]:  # fmt: skip
+    async def offered(self, names: tuple[str, ...], every: bool = False,
+                      withheld: tuple[str, ...] = ()) -> dict[str, tuple[Box, str]]:  # fmt: skip
         """For the guest door: guest name -> (box, model id) of each model loaded on a box the
         owner shares, or, while it runs none, the one it last ran (`wake` starts it); with
         `every`, a guest allowed to pick also gets each chat model installed there, after the
-        loaded ones. A box that is unplugged or locked lends nothing; it never fails the door."""
+        loaded ones. A model whose name holds a `withheld` word is left out, so a box running
+        only such a model lends nothing. A box that is unplugged or locked lends nothing; it
+        never fails the door."""
         boxes = read_boxes()
         picked = [boxes[n] for n in names if n in boxes]
         try:
@@ -1127,7 +1129,7 @@ class BoxLane:
                     running = list(dict.fromkeys([*running, *await self.installed(box)]))
                 except (httpx.HTTPError, ValueError, AttributeError):
                     pass
-            return [(box, m) for m in running]
+            return [(box, m) for m in running if not any(w in m.lower() for w in withheld)]
 
         groups = await asyncio.gather(*(one(b) for b in picked))
         out: dict[str, tuple[Box, str]] = {}
