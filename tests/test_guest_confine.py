@@ -193,6 +193,12 @@ def test_two_polls_missing_the_cache_at_once_load_the_root_once(tmp_path, monkey
         guest_confine._load.cache_clear()
 
 
+def test_a_relative_root_is_read_as_an_absolute_one(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PRONIS_ROOT", "box/root")
+    assert guest_confine.pronis_root() == tmp_path / "box" / "root"
+
+
 def test_loads_at_once_from_two_threads_leave_sys_path_as_it_was(tmp_path, monkeypatch):
     bench = tmp_path / "machine" / "bench"
     bench.mkdir(parents=True)

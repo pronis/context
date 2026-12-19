@@ -57,7 +57,7 @@ def pronis_root() -> Path:
     """The composition root: `PRONIS_ROOT`, else the folder holding this checkout, which is
     where `DEFAULT_COMMAND`'s `../engine` already points."""
     given = pronis.env("PRONIS_ROOT")
-    return Path(given).expanduser() if given else Path(__file__).resolve().parents[3]
+    return Path(given).expanduser().absolute() if given else Path(__file__).resolve().parents[3]
 
 
 #: Queue polls load from worker threads; sys.path and sys.modules are process-wide.
