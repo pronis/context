@@ -13,6 +13,7 @@ import httpx
 import pytest
 
 from context import cloud as cloud_module
+from context import guest_confine
 from context.app import create_app
 from context.auth import GATEWAY
 from context.cloud import CloudConfig
@@ -301,7 +302,21 @@ def proposals_elsewhere(tmp_path, monkeypatch) -> Path:
 @pytest.fixture(autouse=True)
 def no_real_unload(monkeypatch) -> None:
     """Unloading stops the box's real model server; no test may reach systemctl."""
+
     async def refuse() -> None:
         raise AssertionError("a test reached the real model unload")
 
     monkeypatch.setattr("context.guests.unload_model", refuse, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def guest_programs_unconfined(request, monkeypatch) -> None:
+    """A guest's engine and research run as plain processes here, so the suite needs neither
+    bwrap nor pasta. `tests/test_guest_confine.py` marks itself `confined` to get the real one."""
+    if request.node.get_closest_marker("confined"):
+        return
+    monkeypatch.setattr("context.guest_confine.problem", lambda: None)
+    monkeypatch.setattr(
+        "context.guest_confine.confine",
+        lambda cmd, *, env, **_: guest_confine.Confined(list(cmd), dict(env)),
+    )

@@ -1,0 +1,294 @@
+# ruff: noqa: F811  (the imported fixtures are used by name below)
+"""A guest's engine and the research their question starts run inside the composition's bwrap:
+the argv's mount set, the refusal on a box that cannot hold it, and (where bwrap and a current
+pasta exist) the live escape attempts from inside."""
+
+from __future__ import annotations
+
+import json
+import socket
+import sys
+import threading
+import urllib.request
+from asyncio.subprocess import PIPE
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+from context import guest_confine, guest_research
+from context.guests import LOGIN_HEADER
+from tests.test_guest_engines import (  # noqa: F401  (fixtures)
+    FAKE,
+    FRIEND,
+    OTHER,
+    agent,
+    engine_config,
+    gone,
+    make_door,
+    sharing,
+)
+
+pytestmark = pytest.mark.confined
+
+SANDBOX_SHAPE = "pasta"
+
+
+@pytest.fixture(autouse=True)
+def composition_root(monkeypatch) -> None:
+    """The root holding `machine/bench/sandbox.py`: where this checkout sits inside it, or,
+    for a worktree of this repo, the live checkout this repo's git dir belongs to."""
+    here = Path(__file__).resolve().parents[1]
+    if (here / ".git").is_dir():
+        return
+    git = (here / ".git").read_text().split("gitdir:")[1].strip()
+    live = Path(git).resolve().parents[2]  # <live>/.git/worktrees/<name> -> <live>
+    monkeypatch.setenv("PRONIS_ROOT", str(live.parent))
+
+
+@pytest.fixture
+def usable(monkeypatch) -> None:
+    """The live half runs only where bwrap and a current pasta exist, and says so when not."""
+    reason = guest_confine.problem()
+    if reason:
+        pytest.skip(f"no usable sandbox here: {reason}")
+
+
+# -- the argv ---------------------------------------------------------------------------------
+
+
+def mounts(argv: list[str]) -> dict[str, list[tuple[str, str]]]:
+    found: dict[str, list[tuple[str, str]]] = {"--bind": [], "--ro-bind": []}
+    for i, word in enumerate(argv):
+        if word in found:
+            found[word].append((argv[i + 1], argv[i + 2]))
+    return found
+
+
+def test_the_mount_set_is_the_login_folder_the_program_and_nothing_of_the_home(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(guest_confine, "problem", lambda: None)
+    login = tmp_path / "friend-1"
+    program = tmp_path / "engine"
+    login.mkdir()
+    program.mkdir()
+
+    confined = guest_confine.confine(
+        ["/usr/bin/true"], writable=login, mount_at=str(login), env={"HOME": str(login)},
+        ro_binds=[program], ports=[18710], listen=18999,
+    )  # fmt: skip
+    try:
+        argv = confined.argv
+        bound = mounts(argv)
+        root = guest_confine.pronis_root()
+        home = Path.home()
+        sockets = next(src for src, dst in bound["--bind"] if dst == "/bridge")
+
+        assert argv[0] == SANDBOX_SHAPE and "--unshare-net" not in argv
+        assert argv[argv.index("--tcp-ports") + 1] == "127.0.0.1/18999"
+        assert [a for a in argv if a in ("--tcp-ns", "--udp-ports", "--udp-ns")]  # still closed
+        assert argv[argv.index("--udp-ports") + 1] == "none"
+        assert argv[argv.index("--tcp-ns") + 1] == "none"
+        # The only writable mounts: the login's folder, and the bridge's own socket directory.
+        writable = [(str(login), str(login)), (str(sockets), "/bridge")]
+        assert sorted(bound["--bind"]) == sorted(writable)
+        # Everything read-only that lies in the home is ours (the program) or the sandbox's own.
+        in_home = [src for src, _ in bound["--ro-bind"] if Path(src).is_relative_to(home)]
+        assert str(program) in [src for src, _ in bound["--ro-bind"]]
+        for src in in_home:
+            assert Path(src).is_relative_to(root), src
+        vault = str(guest_confine._load(guest_confine.pronis_root()).vault_paths.private())
+        for denied in (".ssh", ".gnupg", ".aws", ".config", ".claude", vault):
+            assert not any(denied in word for word in argv), denied
+        # The program's environment is the argv's, never the owner's.
+        assert confined.env == {"PATH": confined.env["PATH"]}
+    finally:
+        confined.close()
+
+
+def test_a_folder_that_covers_a_denied_root_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(guest_confine, "problem", lambda: None)
+    with pytest.raises(guest_confine.Refused, match="never mounted"):
+        guest_confine.confine(["/usr/bin/true"], writable=Path.home(), env={})
+
+
+def test_a_venv_program_mounts_its_project_and_its_interpreter_root(tmp_path):
+    base = Path.home() / ".local" / "share" / "uv" / "python" / "cpython-3.12-linux"
+    venv = tmp_path / "engine" / ".venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "pyvenv.cfg").write_text(f"home = {base}/bin\nimplementation = CPython\n")
+
+    assert guest_confine.runtime_binds(str(venv / "bin" / "jarvis")) == [
+        tmp_path / "engine",
+        base.parent,
+    ]
+    assert guest_confine.runtime_binds("/usr/bin/python3") == []
+    assert guest_confine.runtime_binds(str(tmp_path / "tool")) == [tmp_path]
+
+
+def test_loading_the_sandbox_leaves_sys_path_as_it_was():
+    before = list(sys.path)
+    guest_confine._load.cache_clear()
+    guest_confine._load(guest_confine.pronis_root())
+    assert sys.path == before
+
+
+# -- a box that cannot hold the sandbox -------------------------------------------------------
+
+
+@pytest.fixture
+def never_spawns(monkeypatch):
+    async def refuse(*args, **kwargs):
+        raise AssertionError("a guest program started on a box that cannot confine it")
+
+    monkeypatch.setattr("asyncio.create_subprocess_exec", refuse)
+
+
+@pytest.fixture(params=["no bwrap", "old pasta"])
+def broken_box(request, monkeypatch) -> str:
+    if request.param == "no bwrap":
+        monkeypatch.setattr(guest_confine.shutil, "which", lambda name: None)
+        return "bwrap is not installed"
+    monkeypatch.setattr(guest_confine.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr(
+        guest_confine._load(guest_confine.pronis_root()), "pasta_problem", lambda: "pasta is old"
+    )
+    return "pasta is old"
+
+
+async def test_the_door_refuses_an_engine_on_a_box_without_the_sandbox(
+    make_door, sharing, broken_box, never_spawns
+):
+    app = make_door()
+    answer = await agent(app)
+
+    assert answer.status_code == 503
+    assert answer.json()["error"]["message"] == (
+        f"this box cannot run guest assistants safely: {broken_box}"
+    )
+    assert answer.json()["error"]["type"] == "unsafe_box"
+    assert app.state.engines._engines == {}
+
+
+async def test_research_refuses_on_a_box_without_the_sandbox(broken_box, never_spawns):
+    researcher = guest_research.Researcher("http://127.0.0.1:18710", LOGIN_HEADER, ["/bin/true"])
+
+    text, is_error = await researcher.run({"question": "bees"}, FRIEND)
+
+    assert is_error
+    assert f"this box cannot run guest assistants safely: {broken_box}" in text
+    assert await researcher.search("bees") == {"results": []}
+
+
+# -- live: from inside ------------------------------------------------------------------------
+
+ESCAPE = r"""
+import json, os, sys, urllib.request
+from pathlib import Path
+home, other, door, closed = Path.cwd(), Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+def reads(path):
+    try:
+        Path(path).read_bytes() if Path(path).is_file() else list(Path(path).iterdir())
+        return True
+    except OSError:
+        return False
+def get(url):
+    try:
+        return urllib.request.urlopen(url, timeout=10).status
+    except Exception as exc:
+        return type(exc).__name__
+(home / "mine.txt").write_text("written")
+print(json.dumps({
+    "ssh": reads(sys.argv[4]), "vault": reads(sys.argv[5]),
+    "other_login": reads(other / "secret.txt"),
+    "own_write": (home / "mine.txt").read_text(), "usr_writable": os.access("/usr", os.W_OK),
+    "https": get(sys.argv[6]), "door": get(door), "unbridged": get(closed),
+    "env_keys": sorted(os.environ),
+}))
+"""
+
+
+#: Any public HTTPS page; the test skips when the box itself cannot fetch it.
+OUTSIDE = "https://github.com/"
+
+
+class Door(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"door")
+
+    def log_message(self, *args):
+        pass
+
+
+def serve() -> tuple[ThreadingHTTPServer, int]:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Door)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, server.server_address[1]
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+async def test_a_confined_program_reaches_the_internet_and_the_door_and_nothing_else(
+    tmp_path, usable, monkeypatch
+):
+    monkeypatch.setenv("OWNER_SECRET", "must-not-be-seen")
+    theirs = tmp_path / "theirs"
+    theirs.mkdir()
+    (theirs / "secret.txt").write_text("another login's conversation")
+    ssh = Path.home() / ".ssh"
+    vault = guest_confine._load(guest_confine.pronis_root()).vault_paths.private()
+    assert ssh.exists() and Path(vault).exists(), "the box must have what the guest must not reach"
+    try:
+        urllib.request.urlopen(OUTSIDE, timeout=10).close()
+    except OSError as exc:
+        pytest.skip(f"this box cannot fetch {OUTSIDE} itself: {exc}")
+    door, door_port = serve()
+    quiet, quiet_port = serve()  # on the host's loopback, not bridged
+    proc, cleanup = await guest_confine.spawn(
+        ["/usr/bin/python3", "-I", "-c", ESCAPE, str(theirs),
+         f"http://127.0.0.1:{door_port}/", f"http://127.0.0.1:{quiet_port}/",
+         str(ssh), str(vault), OUTSIDE],
+        env={"LANG": "C.UTF-8"}, ports=[door_port],
+        stdout=PIPE, stderr=PIPE,
+    )  # fmt: skip
+    out, err = await proc.communicate()
+    cleanup()
+    door.shutdown()
+    quiet.shutdown()
+    seen = json.loads(out, strict=False) if out else pytest.fail(err.decode())
+
+    assert (seen["ssh"], seen["vault"], seen["other_login"]) == (False, False, False), err
+    assert seen["https"] == 200 and seen["door"] == 200
+    assert seen["unbridged"] != 200
+    assert seen["own_write"] == "written" and not seen["usr_writable"]
+    assert "OWNER_SECRET" not in seen["env_keys"]
+
+
+async def test_an_engine_runs_confined_for_a_login_and_is_reached_from_the_door(
+    make_door, sharing, usable, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("OWNER_SECRET", "must-not-be-seen")
+    monkeypatch.setenv("PRONIS_TEST_OWN_HOME_PROBE", "x")
+    app = make_door(guest_engine_command=str(FAKE))
+    first = await agent(app, path="/agent/echo", login=FRIEND)
+    other = await agent(app, path="/agent/echo", login=OTHER)
+    seen, seen_other = first.json(), other.json()
+    engine = app.state.engines._engines[FRIEND]
+
+    assert first.status_code == 200 and other.status_code == 200
+    assert seen["argv"][seen["argv"].index("--host") + 1] == "0.0.0.0"
+    assert seen["env"]["HOME"] == str(engine.home) != seen_other["env"]["HOME"]
+    assert "OWNER_SECRET" not in seen["env"]
+    assert (engine.home / "engine.log").exists()
+    # Stopping the door stops the sandbox, pasta included: the engine's port stops answering.
+    await app.state.engines.close()
+    assert await gone(engine.proc.pid)
+    with pytest.raises(OSError), socket.create_connection(("127.0.0.1", engine.port), timeout=2):
+        pass

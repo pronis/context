@@ -1,0 +1,188 @@
+"""The composition's one sandbox, for what a guest's question starts on the owner's box.
+
+A web or phone friend's engine and the research their question starts run code and fetch
+pages on the owner's box as the owner's user. They run instead inside the bwrap that the
+coding lane, the scout and the trust check already use (`machine/bench/sandbox.py`): the
+folder they write is the only writable mount, the engine or research program is mounted
+read-only, nothing else of the owner's home exists inside, and the internet comes through
+pasta, whose network holds none of the host's loopback services. Only the loopback ports a
+caller names reach the host, through the bridge (`machine/bench/bridge.py`).
+
+There is no fallback. A box without bwrap, or with a pasta that cannot hold the network,
+answers `Refused`, and the caller tells the guest.
+
+`sandbox.py` lives in the composition root, not in this repo, and imports `bridge` and
+`vault_paths` from there. It is loaded by path here, in this process, because the bridge's
+relay threads must live as long as the engine does, which a subprocess could not hold; the
+`sys.path` entries it needs are taken back out after the import.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import functools
+import importlib.util
+import logging
+import os
+import shutil
+import sys
+import tempfile
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import ModuleType
+
+from context import pronis
+
+logger = logging.getLogger(__name__)
+
+#: Said to the guest, and logged, whenever a box cannot confine what a guest starts.
+REFUSAL = "this box cannot run guest assistants safely: {reason}"
+#: bwrap's `--setenv`-free allowlist argument: the internet is open, filtered by nobody
+#: (`sandbox.py` says why); only a non-empty list puts the sandbox on pasta's network.
+INTERNET = ("*",)
+
+
+class Refused(Exception):
+    """The box cannot confine this program; `str` is what the guest is told."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(REFUSAL.format(reason=reason))
+
+
+def pronis_root() -> Path:
+    """The composition root: `PRONIS_ROOT`, else the folder holding this checkout, which is
+    where `DEFAULT_COMMAND`'s `../engine` already points."""
+    given = pronis.env("PRONIS_ROOT")
+    return Path(given).expanduser() if given else Path(__file__).resolve().parents[3]
+
+
+@functools.cache
+def _load(root: Path) -> ModuleType:
+    path = root / "machine" / "bench" / "sandbox.py"
+    if not path.is_file():
+        raise Refused(f"the composition's sandbox ({path.name}) is not at {path.parent}")
+    spec = importlib.util.spec_from_file_location("pronis_sandbox", path)
+    module = importlib.util.module_from_spec(spec)
+    saved = list(sys.path)
+    sys.path.append(str(path.parent))
+    sys.path.append(str(root / "background"))
+    try:
+        sys.modules["pronis_sandbox"] = module
+        spec.loader.exec_module(module)
+    except (ImportError, OSError) as exc:
+        sys.modules.pop("pronis_sandbox", None)
+        raise Refused(f"the composition's sandbox did not load ({exc})") from exc
+    finally:
+        sys.path[:] = saved
+    return module
+
+
+def problem() -> str | None:
+    """Why this box cannot confine a guest's program, or None when it can. Read at every
+    start: a pasta upgraded or removed since the last one changes the answer."""
+    if shutil.which("bwrap") is None:
+        return "bwrap is not installed"
+    try:
+        return _load(pronis_root()).pasta_problem()
+    except Refused as exc:
+        return str(exc).removeprefix(REFUSAL.format(reason=""))
+
+
+@dataclass(eq=False)
+class Confined:
+    """The argv to run, the environment to start it with, and the bridge held until `close`.
+    The environment is only what finds `bwrap` and `pasta`: the program's own is in the argv."""
+
+    argv: list[str]
+    env: dict[str, str]
+    _scope: contextlib.ExitStack = field(default_factory=contextlib.ExitStack, repr=False)
+
+    def close(self) -> None:
+        self._scope.close()
+
+
+def runtime_binds(program: str) -> list[Path]:
+    """What a program installed in a uv venv needs read-only to run: its project (the venv
+    and the source its `.pth` names) and the interpreter root the venv links into."""
+    exe = Path(program)
+    binds: list[Path] = []
+    if exe.parent.name == "bin" and (exe.parent.parent / "pyvenv.cfg").is_file():
+        venv = exe.parent.parent
+        binds.append(venv.parent)
+        cfg = (venv / "pyvenv.cfg").read_text(encoding="utf-8").splitlines()
+        home = next((v.strip() for k, _, v in (line.partition("=") for line in cfg)
+                     if k.strip() == "home"), "")  # fmt: skip
+        if home and Path(home).parent.parent.is_relative_to(Path.home()):
+            binds.append(Path(home).parent.parent)
+    elif exe.parent != Path("/usr/bin"):
+        binds.append(exe.parent)
+    return binds
+
+
+def confine(
+    cmd: Sequence[str],
+    *,
+    writable: Path,
+    mount_at: str | None = None,
+    env: Mapping[str, str],
+    ro_binds: Iterable[Path] = (),
+    ports: Sequence[int] = (),
+    listen: int | None = None,
+) -> Confined:
+    """`cmd` under the sandbox over `writable`: `ports` are the host loopback ports it may
+    call, `listen` the one port it serves, forwarded to the host's loopback alone (it must
+    bind 0.0.0.0, since pasta delivers from its own address, never 127.0.0.1)."""
+    reason = problem()
+    if reason:
+        raise Refused(reason)
+    sb = _load(pronis_root())
+    binds = [(p, str(p)) for p in dict.fromkeys(ro_binds)]
+    scope = contextlib.ExitStack()
+    try:
+        from_bridge = scope.enter_context(sb.port_bridge(list(ports)))
+        argv = sb.bwrap_argv(
+            list(cmd), writable, INTERNET, env=dict(env), ro_binds=binds,
+            bridge=(from_bridge, list(ports)),
+            mount_at=mount_at or sb.SANDBOX_ROOT, home=mount_at or "/tmp",
+        )  # fmt: skip
+        if listen is not None:
+            # sandbox.py forwards no port in either direction; this one is host to sandbox
+            # only, on the host's loopback.
+            at = argv.index("--tcp-ports") + 1
+            assert argv[at] == "none", argv[at]
+            argv[at] = f"127.0.0.1/{listen}"
+    except BaseException as exc:
+        scope.close()
+        if isinstance(exc, sb.SandboxRefused):
+            raise Refused(str(exc)) from exc
+        raise
+    return Confined(argv, {"PATH": os.environ.get("PATH", "")}, scope)
+
+
+async def spawn(
+    cmd: Sequence[str], *, env: Mapping[str, str], ports: Sequence[int] = (), **popen
+) -> tuple[asyncio.subprocess.Process, Callable[[], None]]:
+    """`asyncio.create_subprocess_exec` for a guest's program, confined over a scratch folder
+    that is its only writable place. The second value ends the bridge and removes the
+    folder; call it once the process is done. Raises `Refused`."""
+    scratch = Path(tempfile.mkdtemp(prefix="pronis-guest-"))
+    confined = None
+
+    def cleanup() -> None:
+        if confined is not None:
+            confined.close()
+        shutil.rmtree(scratch, ignore_errors=True)
+
+    try:
+        confined = await asyncio.to_thread(
+            confine, cmd, writable=scratch, env=env, ports=ports, ro_binds=runtime_binds(cmd[0])
+        )  # fmt: skip
+        proc = await asyncio.create_subprocess_exec(
+            *confined.argv, env=confined.env, start_new_session=True, **popen
+        )  # fmt: skip
+    except BaseException:
+        cleanup()
+        raise
+    return proc, cleanup

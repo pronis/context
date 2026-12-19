@@ -192,7 +192,7 @@ async def test_the_engine_gets_its_own_home_and_a_config_pointing_at_the_door(
     assert seen["env"]["OPENJARVIS_HOME"] == str(home / ".openjarvis")
     assert seen["env"]["HOME"] == str(home)
     assert not [k for k in seen["env"] if k.startswith("XDG_")]
-    assert seen["argv"][:5] == ["serve", "--host", "127.0.0.1", "--port", str(engine.port)]
+    assert seen["argv"][:5] == ["serve", "--host", "0.0.0.0", "--port", str(engine.port)]
     assert seen["argv"][5:] == ["--engine", "lmstudio", "--agent", "orchestrator"]
     door = f"http://127.0.0.1:{engine_config.guest_port}/as/{engine.key}"
     assert f'host = "{door}"' in text

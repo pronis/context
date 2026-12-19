@@ -42,9 +42,6 @@ ALLOWED: list[tuple[str, str, str]] = [
     ("src/context/egress.py", r"x-hai-taint",
      "the label that keeps private text off the cloud; a check that only refuses is never"
      " narrowed"),
-    ("src/context/guest_research.py", r"HAI_RESEARCH_SEARXNG_URL",
-     "the variable stripped from a child's environment keeps both names: an old env file may"
-     " still hold it"),
     ("tests/test_guest_research.py", r"HAI_RESEARCH",
      "the same strip, tested with the old name"),
     ("tests/test_pronis_env.py", r"HAI_X",

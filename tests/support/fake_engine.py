@@ -1,3 +1,4 @@
+#!/usr/bin/python3
 """A stand-in for `jarvis serve`: reads its port from argv and its bearer from the config.toml
 under OPENJARVIS_HOME, as the real engine does, and echoes what it is sent."""
 
@@ -60,4 +61,5 @@ class Handler(BaseHTTPRequestHandler):
     do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = handle_any
 
 
-ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+host = argv[argv.index("--host") + 1] if "--host" in argv else "127.0.0.1"
+ThreadingHTTPServer((host, port), Handler).serve_forever()
