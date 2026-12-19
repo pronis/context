@@ -82,6 +82,10 @@ def _load(root: Path) -> ModuleType:
     if not path.is_file():
         raise Refused(f"the composition's sandbox ({path.name}) is not at {path.parent}")
     with _LOAD_LOCK:
+        # Another poll may have loaded it while this one waited: functools.cache missed for both.
+        loaded = sys.modules.get("pronis_sandbox")
+        if loaded is not None and getattr(loaded, "__file__", None) == str(path):
+            return loaded
         spec = importlib.util.spec_from_file_location("pronis_sandbox", path)
         module = importlib.util.module_from_spec(spec)
         saved = list(sys.path)

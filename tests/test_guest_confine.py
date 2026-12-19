@@ -169,6 +169,30 @@ def test_a_root_this_door_cannot_use_is_refused_not_half_used(tmp_path, monkeypa
         guest_confine._load.cache_clear()
 
 
+def test_two_polls_missing_the_cache_at_once_load_the_root_once(tmp_path, monkeypatch):
+    bench = tmp_path / "machine" / "bench"
+    bench.mkdir(parents=True)
+    runs = tmp_path / "runs"
+    (bench / "sandbox.py").write_text(
+        f"import time\nwith open({str(runs)!r}, 'a') as f:\n    f.write('x')\ntime.sleep(0.05)\n"
+        "def pasta_problem():\n    return None\n\n" + NEW_ARGV
+    )
+    monkeypatch.setenv("PRONIS_ROOT", str(tmp_path))
+    monkeypatch.setattr(guest_confine.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(guest_confine, "door_missing", None)
+    guest_confine._load.cache_clear()
+    try:
+        threads = [threading.Thread(target=guest_confine.problem) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert runs.read_text() == "x"
+    finally:
+        sys.modules.pop("pronis_sandbox", None)
+        guest_confine._load.cache_clear()
+
+
 def test_loads_at_once_from_two_threads_leave_sys_path_as_it_was(tmp_path, monkeypatch):
     bench = tmp_path / "machine" / "bench"
     bench.mkdir(parents=True)
