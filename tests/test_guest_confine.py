@@ -578,7 +578,8 @@ async def test_spawn_refuses_a_friends_program_that_cannot_be_limited(usable, mo
         await guest_confine.spawn(["/usr/bin/true"], env={})
 
 
-def fake_cgroup(tmp_path, monkeypatch, controllers: str | None, uid: int = 1000) -> None:
+def fake_cgroup(tmp_path, monkeypatch, controllers: str | None) -> None:
+    uid = os.getuid()  # the code looks under the running user's own manager
     unit = f"user.slice/user-{uid}.slice/user@{uid}.service"
     root = tmp_path / "cgroup"
     (root / unit).mkdir(parents=True)
