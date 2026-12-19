@@ -1777,14 +1777,25 @@ WEB_LOGIN_HEADER = b"x-forwarded-email"
 WEB_ROUTES = re.compile(r"/agent(/.*)?|/reviews|/reviews/owner|/queue", re.DOTALL)
 #: What a browser says of a request's source: the site itself, or an address typed in.
 WEB_SOURCES = (None, b"same-origin", b"none")
+#: What Caddy adds to every request it forwards, after dropping a visitor's copy: any other
+#: local program can reach the loopback port, but does not hold the secret.
+WEB_DOOR_HEADER = b"x-pronis-door"
+#: The engine's connector sign-in (`/v1/connectors/<id>/oauth/...`) is wired in a later chunk.
+WEB_CONNECTOR_OAUTH = re.compile(r"/agent/v1/connectors/[^/]+/oauth(/.*)?", re.DOTALL)
 
 
-def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor | None):
+def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor | None,
+             secret: str = ""):
     """The guest door for a browser (D.209), on its own loopback port, which only oauth2-proxy
     calls. There the signed-in email is the login, checked against the same Sharing list and
     limits as a Tailscale login; the tailnet's header is dropped, and the site's own page counts
     as the app. The owner is never signed in this way: his door would be one Google password
-    from the internet. Requests on any other port pass through unchanged."""
+    from the internet. Requests on any other port pass through unchanged.
+
+    Every request there must carry `secret` as `X-Pronis-Door`; with no secret set none does."""
+    if not secret:
+        logger.warning("PRONIS_WEB_DOOR_SECRET is empty: every request to the web door is refused")
+    wanted = secret.encode()
 
     async def asgi(scope, receive, send) -> None:
         if scope["type"] == "lifespan" or (scope.get("server") or (None, None))[1] != web_port:
@@ -1792,10 +1803,15 @@ def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor |
         if scope["type"] != "http":  # `/talk` is the owner's phone
             return await send({"type": "websocket.close", "code": 1008})
         given = dict(scope["headers"])
+        if not wanted or not hmac.compare_digest(given.get(WEB_DOOR_HEADER, b""), wanted):
+            return await _error(403, "not through the site", "no_door_secret")(
+                scope, receive, send)
         email = given.get(WEB_LOGIN_HEADER, b"").decode("latin-1").strip().lower()
         refusal = None
         origin = given.get(b"origin")
-        if not WEB_ROUTES.fullmatch(scope["path"]):
+        if not WEB_ROUTES.fullmatch(scope["path"]) or WEB_CONNECTOR_OAUTH.fullmatch(
+            scope["path"]
+        ):
             refusal = _error(404, "not found", "not_found")
         elif (origin is not None and origin != site_origin.encode()) or given.get(
             b"sec-fetch-site"
@@ -1806,7 +1822,7 @@ def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor |
             refusal = _error(403, "the owner uses the tailnet, not the website", "owner_on_web")
         if refusal is not None:
             return await refusal(scope, receive, send)
-        drop = (LOGIN_HEADER.encode(), WEB_LOGIN_HEADER)
+        drop = (LOGIN_HEADER.encode(), WEB_LOGIN_HEADER, WEB_DOOR_HEADER)
         headers = [(k, v) for k, v in scope["headers"] if k not in drop]
         if origin is not None:
             # The site is the app: same origin, so the door's app-only check would refuse it.

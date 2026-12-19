@@ -16,19 +16,23 @@ from tests.test_guest_engines import (  # noqa: F401
 
 WEB_PORT = 18717
 SITE = "https://pronis.example"
+SECRET = "door-secret-for-tests"
 
 
 @pytest.fixture
 def web(make_door):  # noqa: F811
     def build():
-        return web_door(make_door(), WEB_PORT, SITE, StubOwner())
+        return web_door(make_door(), WEB_PORT, SITE, StubOwner(), SECRET)
 
     return build
 
 
-async def call(app, path="/agent/echo", *, port=WEB_PORT, email=FRIEND, method="GET", **headers):
+async def call(app, path="/agent/echo", *, port=WEB_PORT, email=FRIEND, method="GET",
+               secret=SECRET, **headers):
     if email:
         headers["x-forwarded-email"] = email
+    if secret is not None:
+        headers["x-pronis-door"] = secret
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                  base_url=f"http://door:{port}") as client:  # fmt: skip
         return await client.request(method, path, headers=headers)
@@ -95,6 +99,29 @@ async def test_a_cross_site_request_never_reaches_a_friends_assistant(web, shari
     assert [own.status_code, typed.status_code] == [200, 200]
 
 
+async def test_a_cross_site_request_with_no_origin_is_refused_on_every_route(web, sharing):  # noqa: F811
+    app = web()
+    paths = ("/agent/echo", "/agent/v1/models", "/queue", "/reviews", "/reviews/owner", "/other")
+    for method in ("GET", "POST"):
+        for path in paths:
+            seen = await call(app, path, method=method, **{"sec-fetch-site": "cross-site"})
+            assert seen.status_code in (403, 404), (method, path, seen.status_code)
+    # the same routes pass for the site itself, so the loop above proves the header is the cause
+    assert (await call(app, "/queue", **{"sec-fetch-site": "same-origin"})).status_code == 200
+
+
+async def test_the_connectors_oauth_routes_are_not_served_on_the_web_port(web, sharing):  # noqa: F811
+    app = web()
+    paths = ("/agent/v1/connectors/gcalendar/oauth/start",
+             "/agent/v1/connectors/gcalendar/oauth/callback?code=x",
+             "/agent/v1/connectors/gmail/oauth")  # fmt: skip
+    refused = [await call(app, p, origin=SITE) for p in paths]
+    listing = await call(app, "/agent/v1/connectors", origin=SITE)
+
+    assert [r.status_code for r in refused] == [404, 404, 404]
+    assert listing.status_code == 200
+
+
 async def test_the_owner_is_not_signed_in_from_the_internet(web, sharing):  # noqa: F811
     app = web()
     owner = await call(app, email="BOSS@github")  # the stub owner's login, case aside
@@ -104,6 +131,58 @@ async def test_the_owner_is_not_signed_in_from_the_internet(web, sharing):  # no
     assert owner.status_code == 403
     assert owner.json()["error"]["type"] == "owner_on_web"
     assert [engine_callback.status_code, talk.status_code] == [404, 404]
+
+
+async def test_the_door_secret_caddy_adds_is_required_on_the_web_port(web, sharing):  # noqa: F811
+    app = web()
+    missing = await call(app, secret=None, origin=SITE)
+    wrong = await call(app, secret="guess", origin=SITE)
+    same_length = await call(app, secret=SECRET[:-1] + "x", origin=SITE)
+    right = await call(app, origin=SITE)
+
+    assert [missing.status_code, wrong.status_code, same_length.status_code] == [403] * 3
+    assert {r.json()["error"]["type"] for r in (missing, wrong, same_length)} == {"no_door_secret"}
+    assert right.status_code == 200
+
+
+async def test_the_secret_is_checked_before_the_route_so_a_scan_learns_nothing(web, sharing):  # noqa: F811
+    app = web()
+    unknown = await call(app, "/nothing/here", secret=None)
+
+    assert unknown.status_code == 403
+
+
+async def test_with_no_secret_set_every_web_request_is_refused_and_logged_once(
+        sharing, make_door, caplog):  # noqa: F811
+    app = web_door(make_door(), WEB_PORT, SITE, StubOwner(), "")
+    with caplog.at_level("WARNING"):
+        # even a request whose header is empty equals the empty secret: still refused
+        empty = await call(app, secret="", origin=SITE)
+        none = await call(app, secret=None, origin=SITE)
+        other = await call(app, secret="anything", origin=SITE)
+
+    assert [empty.status_code, none.status_code, other.status_code] == [403] * 3
+    assert len([r for r in caplog.records if "PRONIS_WEB_DOOR_SECRET" in r.getMessage()]) == 1
+
+
+async def test_the_secret_is_not_asked_of_the_tailnet_port(web, sharing):  # noqa: F811
+    app = web()
+    by_tailscale = await call(app, port=80, email=None, secret=None,
+                              **{"tailscale-user-login": FRIEND})  # fmt: skip
+
+    assert by_tailscale.status_code == 200
+
+
+def test_the_secret_is_read_from_the_environment_and_never_printed(tmp_path):
+    from context.config import Config
+
+    (tmp_path / "token").write_text("t")
+    config = Config.from_env({"PRONIS_TOKEN_FILE": str(tmp_path / "token"),
+                              "PRONIS_TOKEN_DIR": str(tmp_path / "none"),
+                              "PRONIS_WEB_DOOR_SECRET": "s3cret-value"})  # fmt: skip
+
+    assert config.web_door_secret == "s3cret-value"
+    assert "s3cret-value" not in repr(config)
 
 
 async def test_the_tailnet_port_is_untouched(web, sharing):  # noqa: F811
@@ -131,7 +210,7 @@ async def test_one_real_server_on_both_ports_tells_them_apart():
 
     tailnet_port, web_port = _free_port(), _free_port()
     inner = Starlette(routes=[Route("/queue", who)])
-    server = _QuietServer(door_config(web_door(inner, web_port, SITE, None), tailnet_port))
+    server = _QuietServer(door_config(web_door(inner, web_port, SITE, None, SECRET), tailnet_port))
     server.sockets = [server.config.bind_socket(), socket.create_server(("127.0.0.1", web_port))]
     task = asyncio.ensure_future(server.serve())
     try:
@@ -139,7 +218,8 @@ async def test_one_real_server_on_both_ports_tells_them_apart():
             await asyncio.sleep(0.02)
         async with httpx.AsyncClient() as client:
             web = await client.get(f"http://127.0.0.1:{web_port}/queue",
-                                   headers={"x-forwarded-email": "A@b.c"})  # fmt: skip
+                                   headers={"x-forwarded-email": "A@b.c",
+                                                "x-pronis-door": SECRET})  # fmt: skip
             tailnet = await client.get(f"http://127.0.0.1:{tailnet_port}/queue",
                                        headers={"x-forwarded-email": "a@b.c"})  # fmt: skip
     finally:
