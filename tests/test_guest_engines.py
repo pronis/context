@@ -310,6 +310,26 @@ async def test_the_limit_stops_the_least_recently_used_idle_engine_else_503(make
     assert refused.headers["access-control-allow-origin"] == APP
 
 
+async def test_friends_filling_every_slot_never_keep_the_owner_from_his_assistant(
+    make_door, sharing
+):
+    app = make_door(guest_engines_max=2)
+    engines = app.state.engines
+    owner_pid = (await agent(app, login="boss@github")).json()["pid"]
+    held = [asyncio.ensure_future(agent(app, path="/agent/slow", login=x)) for x in (FRIEND, OTHER)]
+    await asyncio.sleep(0.5)
+    # Both friends started beside the owner's idle engine, and neither stopped it.
+    assert alive(owner_pid) and set(engines._engines) == {"boss@github", FRIEND, OTHER}
+    # His engine stopped (idle timeout, a crash): it starts again while both friends hold theirs.
+    mine = engines._engines["boss@github"]
+    engines._forget(mine)
+    await engines._stop(mine)
+    owner = await agent(app, login="boss@github")
+    await asyncio.gather(*held)
+
+    assert owner.status_code == 200, owner.text
+
+
 async def test_a_guest_writes_only_chat_and_a_web_page_never_calls(make_door, sharing):
     app = make_door()
     chat = await agent(app, "POST", "/agent/v1/chat/completions", content=b"{}",

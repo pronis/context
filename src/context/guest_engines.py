@@ -89,6 +89,7 @@ class Engine:
     proc: asyncio.subprocess.Process | None = None
     confined: guest_confine.Confined | None = None
     busy: int = 1  # requests holding it; born held by the request that starts it
+    owner: bool = False  # the owner's own engine: outside the guests' limit, never stopped for one
     last_used: float = field(default_factory=time.monotonic)
 
     @property
@@ -201,7 +202,7 @@ class GuestEngines:
         return [*argv, "serve", "--host", "0.0.0.0", "--port", str(port),
                 "--engine", "lmstudio", "--agent", "orchestrator"]  # fmt: skip
 
-    async def _acquire(self, login: str) -> Engine:
+    async def _acquire(self, login: str, owner: bool = False) -> Engine:
         """The login's engine, started if need be, with `busy` raised for the caller."""
         self._ensure_reaper()
         async with self._locks.setdefault(login, asyncio.Lock()):
@@ -212,7 +213,7 @@ class GuestEngines:
                 return engine
             if engine is not None:
                 self._forget(engine)
-            engine = await self._start(login)
+            engine = await self._start(login, owner)
             try:
                 await self._await_ready(engine)
             except BaseException:
@@ -221,7 +222,7 @@ class GuestEngines:
                 raise
             return engine
 
-    async def _start(self, login: str) -> Engine:
+    async def _start(self, login: str, owner: bool = False) -> Engine:
         # Checked at every start, never remembered: a pasta upgraded or removed since the last
         # one changes the answer.
         reason = await asyncio.to_thread(guest_confine.problem)
@@ -230,8 +231,10 @@ class GuestEngines:
             logger.warning("guest engine for %s not started: %s", login, message)
             raise EngineError(503, "unsafe_box", message)
         async with self._spawn:
-            while len(self._engines) >= max(1, self._config.guest_engines_max):
-                idle = [e for e in self._engines.values() if e.busy == 0]
+            # The limit is the friends': four of them streaming never keep the owner out.
+            while not owner and len(guests := [e for e in self._engines.values() if not e.owner]) \
+                    >= max(1, self._config.guest_engines_max):  # fmt: skip
+                idle = [e for e in guests if e.busy == 0]
                 if not idle:
                     raise EngineError(
                         503, "engines_busy", "too many assistants are running; try again shortly"
@@ -242,7 +245,7 @@ class GuestEngines:
             root = Path(self._config.guest_engine_root or DEFAULT_ROOT).expanduser()
             home = root / login_dir(login)
             engine = Engine(login, secrets.token_urlsafe(24), secrets.token_urlsafe(32),
-                            _free_port(), home)  # fmt: skip
+                            _free_port(), home, owner=owner)  # fmt: skip
             base = f"http://127.0.0.1:{self._config.confined_port}/as/{engine.key}"
             config_home = home / ".openjarvis"
             _write_private(config_home / "config.toml",
@@ -369,11 +372,11 @@ class GuestEngines:
             "access-control-max-age": "600",
         })  # fmt: skip
 
-    async def proxy(self, request: Request, login: str) -> Response:
+    async def proxy(self, request: Request, login: str, owner: bool = False) -> Response:
         """`/agent/<rest>` to the login's engine, streamed both ways. The caller is already
         judged (owner, or a listed guest with sharing on)."""
         try:
-            engine = await self._acquire(login)
+            engine = await self._acquire(login, owner)
         except EngineError as exc:
             return JSONResponse({"error": {"message": exc.message, "type": exc.kind}},
                                 status_code=exc.status)  # fmt: skip

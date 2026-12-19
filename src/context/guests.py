@@ -1036,14 +1036,15 @@ def create_guest_app(
 
     async def agent_call(request: Request, path: str) -> Response:
         who = request.headers.get(LOGIN_HEADER, "").strip().lower()
-        if not (owner is not None and who and await owner.is_owner(who)):
+        is_owner = owner is not None and bool(who) and await owner.is_owner(who)
+        if not is_owner:
             _, refusal = refused(who)
             if refusal is not None:
                 return refusal
             if not guest_engines.guest_may(request.method, path.removeprefix("/agent") or "/"):
                 return _error(403, "a guest may chat, not change the assistant",
                               "owner_only")  # fmt: skip
-        return await engines.proxy(request, who)
+        return await engines.proxy(request, who, owner=is_owner)
 
     async def talk(phone: WebSocket) -> None:
         """The owner's phone, relayed to the cockpit's Talk socket. Refused before the socket is
