@@ -382,7 +382,7 @@ def assistant_reply(body: bytes, content_type: str) -> str:
     text = body.decode("utf-8", "replace")
     if "text/event-stream" in content_type:
         parts = []
-        for line in text.splitlines():
+        for line in thinking.LINE_BREAK.split(text):  # not splitlines: JSON may hold U+2028
             if not line.startswith("data:"):
                 continue
             data = line[len("data:") :].strip()

@@ -31,27 +31,39 @@ logger = logging.getLogger(__name__)
 CHAT = "chat"
 RESEARCH = "research"
 LANES = (CHAT, RESEARCH)
-_LINE_BREAK = re.compile(r"\r\n|\r|\n")
+LINE_BREAK = re.compile(r"\r\n|\r|\n")
 
 
 async def sse_lines(response) -> AsyncIterator[str]:
     """An event stream's lines, split only at CRLF, CR or LF as the format says. httpx's
     `aiter_lines` also splits at U+2028 and U+0085, which a model's JSON may hold raw."""
     decoder = codecs.getincrementaldecoder("utf-8")("replace")
-    pending = ""
+    # Only new text is split, so a long line read in small pieces costs linear time.
+    pending: list[str] = []
+    after_cr = False  # a CR ended the last text: an LF starting the next one belongs to it
+
+    def lines(text: str) -> list[str]:
+        nonlocal after_cr
+        if after_cr and text:
+            after_cr = False
+            text = text[1:] if text.startswith("\n") else text
+        if not text:
+            return []
+        after_cr = text.endswith("\r")
+        *done, rest = LINE_BREAK.split(text)
+        if done:
+            done[0] = "".join(pending) + done[0]
+            pending.clear()
+        pending.append(rest)
+        return done
+
     async for chunk in response.aiter_bytes():
-        text = pending + decoder.decode(chunk)
-        held = text.endswith("\r")  # its LF may come in the next read
-        *lines, pending = _LINE_BREAK.split(text[:-1] if held else text)
-        if held:
-            pending += "\r"
-        for line in lines:
+        for line in lines(decoder.decode(chunk)):
             yield line
-    *lines, pending = _LINE_BREAK.split(pending + decoder.decode(b"", final=True))
-    for line in lines:
+    for line in lines(decoder.decode(b"", final=True)):
         yield line
-    if pending:
-        yield pending
+    if tail := "".join(pending):
+        yield tail
 
 
 def settings_file() -> Path:
