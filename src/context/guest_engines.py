@@ -231,7 +231,9 @@ class GuestEngines:
     async def _start(self, login: str, owner: bool = False) -> Engine:
         # Checked at every start, never remembered: a pasta upgraded or removed since the last
         # one changes the answer.
-        reason = await asyncio.to_thread(guest_confine.problem)
+        # A friend's program also needs its limits; his own engine runs outside every limit.
+        reason = await asyncio.to_thread(guest_confine.problem if owner
+                                         else guest_confine.friend_problem)
         if reason:
             message = guest_confine.REFUSAL.format(reason=reason)
             logger.warning("guest engine for %s not started: %s", login, message)
@@ -285,6 +287,9 @@ class GuestEngines:
                     )  # fmt: skip
             except BaseException as exc:  # a cancelled start too: the bridge goes with it
                 engine.confined.close()
+                if isinstance(exc, guest_confine.Refused):
+                    logger.warning("guest engine for %s not started: %s", login, exc)
+                    raise EngineError(503, "unsafe_box", str(exc)) from exc
                 if not isinstance(exc, OSError):
                     raise
                 logger.warning("guest engine for %s did not start: %s", login, exc)

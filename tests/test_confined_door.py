@@ -131,3 +131,15 @@ def test_a_taken_confined_port_refuses_guest_programs_instead_of_bridging_it(mon
         assert confined_listener(port) is None
         reason = guest_confine.problem()
     assert reason and str(port) in reason and "another program" in reason
+
+
+@pytest.mark.confined
+@pytest.mark.parametrize("port", [0, -1, 70000])
+def test_a_confined_port_that_is_no_port_refuses_guest_programs(monkeypatch, port):
+    # 0 would bind any free port while every engine's config still names :0.
+    from context.__main__ import confined_listener
+
+    monkeypatch.setattr(guest_confine, "door_missing", None)
+    assert confined_listener(port) is None
+    assert str(port) in guest_confine.door_missing
+    assert "PRONIS_CONFINED_PORT" in guest_confine.problem()

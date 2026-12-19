@@ -473,15 +473,76 @@ async def test_a_guest_program_runs_under_memory_process_and_cpu_ceilings(usable
         cleanup()
 
 
-async def test_a_user_manager_that_does_not_answer_leaves_the_program_as_it_is(monkeypatch):
-    # A wedged or absent manager would fail systemd-run itself: the friend's program then
-    # starts without limits, as before them, rather than not at all.
+async def test_a_user_manager_that_does_not_answer_refuses_the_friend(monkeypatch):
+    # A friend's program never starts without its ceilings: no answer from the manager, no program.
     confined = guest_confine.Confined(["/usr/bin/true"], {"PATH": "/x"})
     if guest_confine.limits_usable():  # the real manager, refusing a slice it cannot make
         monkeypatch.setattr(guest_confine, "GUEST_SLICE", "no slice here")
-        assert await confined.limited() == (["/usr/bin/true"], {"PATH": "/x"})
+        with pytest.raises(guest_confine.Refused, match="limits"):
+            await confined.limited()
     monkeypatch.setenv("PATH", "/nonexistent")  # no systemd-run at all
-    assert await confined.limited() == (["/usr/bin/true"], {"PATH": "/x"})
+    with pytest.raises(guest_confine.Refused, match="systemd-run"):
+        await confined.limited()
+
+
+async def test_spawn_refuses_a_friends_program_that_cannot_be_limited(usable, monkeypatch):
+    monkeypatch.setattr(guest_confine, "limits_problem", lambda: "memory is not delegated")
+    with pytest.raises(guest_confine.Refused, match="memory is not delegated"):
+        await guest_confine.spawn(["/usr/bin/true"], env={})
+
+
+def fake_cgroup(tmp_path, monkeypatch, controllers: str | None, uid: int = 1000) -> None:
+    unit = f"user.slice/user-{uid}.slice/user@{uid}.service"
+    root = tmp_path / "cgroup"
+    (root / unit).mkdir(parents=True)
+    if controllers is not None:
+        (root / unit / "cgroup.controllers").write_text(controllers + "\n")
+    proc = tmp_path / "proc-cgroup"
+    proc.write_text(f"0::/{unit}/app.slice/some.scope\n")
+    monkeypatch.setattr(guest_confine, "CGROUP_ROOT", root)
+    monkeypatch.setattr(guest_confine, "PROC_CGROUP", proc)
+    monkeypatch.setattr(guest_confine.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    (tmp_path / "bus").touch()
+
+
+@pytest.mark.parametrize(
+    ("listed", "missing"),
+    [("cpu memory pids", None), ("cpu io memory pids hugetlb", None), ("cpu memory", "pids"),
+     ("memory", "cpu, pids"), ("", "cpu, memory, pids"), ("cpuset io", "cpu, memory, pids")],
+)
+def test_limits_need_the_user_managers_cpu_memory_and_pids_controllers(
+    tmp_path, monkeypatch, listed, missing
+):
+    fake_cgroup(tmp_path, monkeypatch, listed)
+
+    problem = guest_confine.limits_problem()
+
+    if missing is None:
+        assert problem is None and guest_confine.limits_usable()
+    else:
+        assert missing in problem and not guest_confine.limits_usable()
+
+
+def test_an_unreadable_cgroup_is_a_problem_not_a_pass(tmp_path, monkeypatch):
+    fake_cgroup(tmp_path, monkeypatch, None)  # the manager's cgroup has no controllers file
+
+    assert "cgroup" in guest_confine.limits_problem()
+
+
+def test_this_boxs_own_cgroup_is_found_by_the_same_reading():
+    # The unfaked path, on the real /proc: either the box delegates or it names what is missing.
+    problem = guest_confine.limits_problem()
+
+    assert problem is None or any(w in problem for w in ("cpu", "memory", "pids", "systemd"))
+
+
+def test_a_friend_is_refused_for_a_limits_problem_the_owner_never_sees(monkeypatch):
+    monkeypatch.setattr(guest_confine, "problem", lambda: None)
+    monkeypatch.setattr(guest_confine, "limits_problem", lambda: "pids is not delegated")
+
+    assert guest_confine.friend_problem() == "pids is not delegated"
+    assert guest_confine.problem() is None
 
 
 async def test_a_manager_that_hangs_leaves_no_systemctl_behind(tmp_path, monkeypatch):

@@ -335,6 +335,34 @@ async def test_friends_filling_every_slot_never_keep_the_owner_from_his_assistan
     assert len(guest_confine.Confined.limited.friends) == 2
 
 
+async def test_a_friend_is_refused_while_limits_cannot_be_set_and_the_owner_is_not(
+    make_door, sharing, monkeypatch
+):
+    monkeypatch.setattr("context.guest_confine.limits_problem", lambda: "cpu is not delegated")
+    app = make_door()
+    friend = await agent(app)
+    owner = await agent(app, login="boss@github")
+
+    assert friend.status_code == 503 and friend.json()["error"]["type"] == "unsafe_box"
+    assert "cpu is not delegated" in friend.json()["error"]["message"]
+    assert owner.status_code == 200, owner.text
+    assert FRIEND not in app.state.engines._engines
+
+
+async def test_a_limited_that_refuses_after_the_check_is_still_a_503(
+    make_door, sharing, monkeypatch
+):
+    async def refuse(self):
+        raise guest_confine.Refused("the user manager did not answer")
+
+    monkeypatch.setattr("context.guest_confine.Confined.limited", refuse)
+    app = make_door()
+    friend = await agent(app)
+
+    assert friend.status_code == 503 and friend.json()["error"]["type"] == "unsafe_box"
+    assert FRIEND not in app.state.engines._engines
+
+
 async def test_an_upload_past_the_cap_is_refused_whether_or_not_it_says_its_length(
     make_door, sharing, monkeypatch
 ):

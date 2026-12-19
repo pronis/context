@@ -316,3 +316,15 @@ async def test_the_scheduler_reads_only_whether_the_owner_holds_each_model(confi
     assert busy["card"]["owner_holds"] is True
     assert resting["card"]["owner_holds"] is True  # within OWNER_HOLD_S of his last request
     assert turns["card"]["owner_holds"] is False  # under `turns` a job gets in between
+
+
+async def test_the_queue_says_when_the_cgroup_limits_cannot_be_set(config, model, monkeypatch):
+    monkeypatch.setattr("context.guest_confine.limits_problem",
+                        lambda: "the user manager does not delegate pids")
+    tokens = {GATEWAY: TOKEN, SURFACE: "surface-only-secret"}
+    app = create_app(replace(config, tokens=tokens), httpx.AsyncClient(transport=model))
+    async with talk(app) as owner:
+        seen = await owner.get(
+            "/v1/guests/queue", headers={"authorization": "Bearer surface-only-secret"}
+        )
+    assert seen.json()["guest_sandbox_problem"] == "the user manager does not delegate pids"
