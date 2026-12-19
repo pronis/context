@@ -941,6 +941,7 @@ def create_guest_app(
     opened: list[MemoryField | None] = []
     searcher = search_client or httpx.AsyncClient(timeout=httpx.Timeout(15.0))
     busy: dict[str, set[object]] = {}  # login -> the marks of its requests running or queued
+    steps_busy: dict[str, set[object]] = {}  # the same for a lent research's own steps
     # A lent research's model calls come back through this door as the guest who asked.
     lent_research = researcher or guest_research.Researcher(
         f"http://127.0.0.1:{config.confined_port}", LOGIN_HEADER,
@@ -1401,14 +1402,15 @@ def create_guest_app(
 
         # A lent research's steps come back as the guest who asked, one after another, and must
         # neither be refused for that guest's chat nor refuse it; the research itself runs one
-        # at a time for everyone, so this adds at most one request to a login.
-        if hmac.compare_digest(
+        # at a time for everyone, so this adds at most one request to a login. The steps are
+        # counted among themselves, so the key lifts them from the login's count, not from all.
+        step = hmac.compare_digest(
             request.headers.get(guest_research.KEY_HEADER, "").encode(),
             lent_research.key.encode(),
-        ):
-            marks: set[object] = set()
-        else:
-            marks = busy.setdefault(login, set())
+        )
+        counts = steps_busy if step else busy
+        marks = counts.setdefault(login, set())
+        if not step:
             # The guest's own assistant asked "what are you running on?" answered OpenRouter.
             body["messages"] = stamp_where(body["messages"], model, on_box is not None)
         if len(marks) >= settings.requests_per_login:
@@ -1423,8 +1425,8 @@ def create_guest_app(
         def unmark() -> None:
             # Only this request's mark: a late release must not free the login's next one.
             marks.discard(mark)
-            if not marks and busy.get(login) is marks:
-                del busy[login]
+            if not marks and counts.get(login) is marks:
+                del counts[login]
 
         async def answer(cancel: asyncio.Event) -> Response:
             """The model's answer once the guest holds it, and the box's slot (`Pace`) while
