@@ -1905,7 +1905,7 @@ def create_app(
                 if gathered:
                     try:
                         answer = await cuttable(thinking.gather(
-                            response.aiter_lines(),
+                            thinking.sse_lines(response),
                             lambda delta: reasoning.publish(
                                 "reasoning", {"exchange": exchange_id, "delta": delta}
                             ),
@@ -1968,7 +1968,7 @@ def create_app(
                     else:
                         watch = thinking.StreamWatch()
                         held: list[bytes] = []
-                        async for line in response.aiter_lines():
+                        async for line in thinking.sse_lines(response):
                             piece = (line + "\n").encode()
                             original.append(piece)
                             watch.feed(line)

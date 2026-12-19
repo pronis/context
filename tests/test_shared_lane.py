@@ -1182,6 +1182,7 @@ async def test_stream_deadline_and_transport_timeouts_but_not_heartbeats_fail(
 
 @pytest.mark.parametrize("case", [
     "queued", "partial", "error", "only_done", "legacy", "tool", "finish", "named", "plain",
+    "separators",
 ])
 async def test_remote_stream_requires_an_answer_and_terminal_signal(
     owner, remotes_file, net, config, case
@@ -1195,7 +1196,8 @@ async def test_remote_stream_requires_an_answer_and_terminal_signal(
     frames = {"queued": "", "partial": text, "only_done": done, "plain": text,
               "named": text + 'event: error\r\ndata: {"code":"owner_busy"}\r\n\r\n' + done,
               "error": text + failure + done, "legacy": text + done,
-              "tool": tool + done, "finish": text + finish}
+              "tool": tool + done, "finish": text + finish,
+              "separators": text.replace("hé", "h\u2028é\u0085") + done}
     wire = (": queued 1\r\n\r\n" + frames[case]).encode()
 
     async def pieces():
@@ -1208,9 +1210,9 @@ async def test_remote_stream_requires_an_answer_and_terminal_signal(
     response = await post(owner, asked())
     assert response.status_code == 200 and response.content.startswith(b": queued 1")
     (row,) = owner.state.ledger.egress_entries()
-    if case in ("legacy", "tool", "finish"):
+    if case in ("legacy", "tool", "finish", "separators"):
         assert row["model_match"] == "match"
-        assert response.text.splitlines() == wire.decode().splitlines()
+        assert response.text.split("\n") == wire.decode().replace("\r\n", "\n").split("\n")
     else:
         assert row["model_answered"] is None and row["model_match"] == "unreported"
         assert exchanges(config)[-1]["status"] >= 400

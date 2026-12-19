@@ -26,7 +26,7 @@ import httpx
 from starlette.responses import JSONResponse, Response
 from starlette.types import Receive
 
-from context import pronis
+from context import pronis, thinking
 from context.auth import redact
 from context.egress import (
     LocalOnlyError,
@@ -427,9 +427,9 @@ class RemoteLane:
             """The door sends one JSON value per data line. A TCP EOF isn't a finish."""
             nonlocal status, error
             answered = finished = named_error = False
-            # httpx reassembles split UTF-8 and CRLF, including across reads. Pass
+            # sse_lines reassembles split UTF-8 and CRLF, including across reads. Pass
             # comments through immediately; a queued caller needs every heartbeat.
-            async for line in response.aiter_lines():
+            async for line in thinking.sse_lines(response):
                 if line.startswith("event:") and line[6:].strip() == "error":
                     named_error = True
                     continue

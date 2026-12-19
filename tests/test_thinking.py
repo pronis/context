@@ -512,3 +512,16 @@ async def test_stop_leaves_the_other_lanes_running(client, upstream):
     assert (await stop(client)).json() == {"stopped": 0}
     release.set()
     assert (await asyncio.wait_for(call, 2)).status_code == 200
+
+
+async def test_event_stream_lines_split_only_where_the_wire_format_allows():
+    """JSON may hold U+2028 and U+0085 raw; a line break inside a frame cuts a token off."""
+    wire = 'data: {"c":"a b\u0085c"}\r\nx\ry\n\nlast'.encode()
+
+    class Body:
+        async def aiter_bytes(self):
+            for byte in wire:  # one byte at a time: CRLF and UTF-8 split across reads
+                yield bytes([byte])
+
+    lines = [line async for line in thinking.sse_lines(Body())]
+    assert lines == ['data: {"c":"a b\u0085c"}', "x", "y", "", "last"]

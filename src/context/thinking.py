@@ -16,8 +16,10 @@ the reasoning can be shown while it is written and a hang-up reaches the model.
 
 from __future__ import annotations
 
+import codecs
 import json
 import logging
+import re
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 
@@ -29,6 +31,27 @@ logger = logging.getLogger(__name__)
 CHAT = "chat"
 RESEARCH = "research"
 LANES = (CHAT, RESEARCH)
+_LINE_BREAK = re.compile(r"\r\n|\r|\n")
+
+
+async def sse_lines(response) -> AsyncIterator[str]:
+    """An event stream's lines, split only at CRLF, CR or LF as the format says. httpx's
+    `aiter_lines` also splits at U+2028 and U+0085, which a model's JSON may hold raw."""
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    pending = ""
+    async for chunk in response.aiter_bytes():
+        text = pending + decoder.decode(chunk)
+        held = text.endswith("\r")  # its LF may come in the next read
+        *lines, pending = _LINE_BREAK.split(text[:-1] if held else text)
+        if held:
+            pending += "\r"
+        for line in lines:
+            yield line
+    *lines, pending = _LINE_BREAK.split(pending + decoder.decode(b"", final=True))
+    for line in lines:
+        yield line
+    if pending:
+        yield pending
 
 
 def settings_file() -> Path:
