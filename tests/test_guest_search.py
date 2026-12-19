@@ -123,6 +123,26 @@ def test_a_malformed_language_or_page_is_dropped_not_passed(language, page):
     assert "pageno" not in params
 
 
+@pytest.mark.parametrize(
+    ("typed", "sent"),
+    [("!g cats", "cats"), ("cats !yt", "cats"), ("!!g cats", "cats"), ("a !w b !!ddg c", "a b c"),
+     ("!g\t!images  cats", "cats"), ("wow! cats", "wow! cats"), ("it's 5!x", "it's 5!x"),
+     ("cats and dogs", "cats and dogs")],
+)
+def test_a_searxng_bang_is_dropped_from_a_guests_query(typed, sent):
+
+    assert search_params({"q": typed})["q"] == sent
+
+
+@pytest.mark.parametrize("q", ["!g", "!! !yt", "  !w  "])
+async def test_a_query_of_nothing_but_bangs_is_refused(door, sharing, searx, q):
+    async with talk(door) as guest:
+        answer = await guest.get(SEARCH, headers=LOGIN, params={"q": q})
+
+    assert answer.status_code == 400
+    assert searx.forms == []
+
+
 @pytest.mark.parametrize("q", ["", "   ", "x" * (MAX_QUERY_CHARS + 1)])
 async def test_an_empty_or_oversized_query_is_refused(door, sharing, searx, q):
     async with talk(door) as guest:
