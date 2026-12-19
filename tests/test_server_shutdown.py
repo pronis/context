@@ -225,3 +225,43 @@ def test_sigterm_stops_after_the_drain_when_a_call_never_ends(monkeypatch):
     monkeypatch.setattr("context.__main__.GRACE_S", 1)
     status, took = _stop_with_calls_in_flight(busy_for_s=999, drain_s=1)
     assert took < 5, f"stopped after {took:.1f}s with a drain of 1 s"
+
+
+def test_the_door_closes_a_connection_that_never_finishes_its_headers(monkeypatch):
+    """A guest's sandboxed program reaches the door's confined port directly: connections left
+    half-sent used to stay open for ever, each holding one of the process's file descriptors,
+    which the owner's model proxy shares."""
+    monkeypatch.setattr("context.__main__.HEADER_S", 0.5)
+
+    async def run() -> tuple[bytes, bytes, float]:
+        port = _free_port()
+        server = uvicorn.Server(door_config(Starlette(routes=[Route("/ok", _ok)]), port, 1))
+        task = asyncio.ensure_future(server.serve())
+        try:
+            while not server.started:
+                await asyncio.sleep(0.02)
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            writer.write(b"GET /ok HTTP/1.1\r\nHost: door\r\n")  # never the blank line
+            started = time.monotonic()
+            half = await asyncio.wait_for(reader.read(), 5)  # b"" once the door closes it
+            took = time.monotonic() - started
+            writer.close()
+            # A whole request on a keep-alive connection, then a second one left half-sent.
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            writer.write(b"GET /ok HTTP/1.1\r\nHost: door\r\n\r\nGET /ok HTTP/1.1\r\nHost: d")
+            kept = await asyncio.wait_for(reader.read(), 5)
+            writer.close()
+            return half, kept, took
+        finally:
+            server.should_exit = True
+            await task
+
+    half, kept, took = asyncio.run(run())
+    assert half == b"" and took < 3, (half, took)
+    assert kept.startswith(b"HTTP/1.1 200") and kept.count(b"HTTP/1.1") == 1, kept
+
+
+async def _ok(_request):
+    from starlette.responses import PlainTextResponse
+
+    return PlainTextResponse("ok")

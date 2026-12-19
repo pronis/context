@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import resource
 import signal
 import socket
 import sys
@@ -45,7 +46,34 @@ class _UnloggedProtocol(AutoHTTPProtocol):  # type: ignore[misc, valid-type]
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.access_log = False
+        self._headers_due: asyncio.TimerHandle | None = None
 
+    # uvicorn has no header timeout: a guest's sandboxed program reaching the confined port could
+    # hold connections half-sent for ever, each a file descriptor the owner's proxy shares.
+    def _await_headers(self) -> None:
+        if self._headers_due is not None:
+            self._headers_due.cancel()
+        waiting_on = self.cycle
+        self._headers_due = self.loop.call_later(
+            HEADER_S, lambda: self.cycle is waiting_on and self.transport.close())
+
+    def connection_made(self, transport) -> None:  # type: ignore[override]
+        super().connection_made(transport)
+        self._await_headers()
+
+    def on_response_complete(self) -> None:
+        super().on_response_complete()
+        if not self.transport.is_closing():
+            self._await_headers()
+
+    def connection_lost(self, exc) -> None:
+        if self._headers_due is not None:
+            self._headers_due.cancel()
+        super().connection_lost(exc)
+
+
+#: Seconds a door connection may take to send a request's headers.
+HEADER_S = 30.0
 
 #: Seconds a stop waits for open requests before cancelling them. The cockpit's backend holds
 #: `/v1/chat/reasoning` open forever, so uvicorn's default (wait for all) never finished a stop:
@@ -105,6 +133,11 @@ def confined_listener(port: int) -> socket.socket | None:
 
 
 async def serve(config: Config) -> None:
+    # A guest's program can still send a body slowly, a descriptor each; at the default 1024
+    # that also starves the owner's proxy, which shares this process.
+    _, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    wanted = 65536 if hard == resource.RLIM_INFINITY else min(hard, 65536)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (wanted, hard))
     app = create_app(config)
     # Same gate and client as the owner's app: the door sees the owner's requests through
     # the one, and reaches the model, with the llama key, through the other.
