@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -440,3 +441,41 @@ async def test_a_start_cancelled_while_the_sandbox_is_made_still_closes_its_brid
         await task
     made.set()
     assert await asyncio.to_thread(closed.wait, 5), "the cancelled start's bridge stayed open"
+
+
+async def test_a_guest_program_runs_under_memory_process_and_cpu_ceilings(usable):
+    # A fork bomb or a runaway allocation in a friend's program must hit its own ceiling, never
+    # the owner's box: the user manager's scope caps it whatever runs inside the sandbox.
+    if not guest_confine.limits_usable():
+        pytest.skip("no systemd user manager here")
+    proc, cleanup = await guest_confine.spawn(["/usr/bin/sleep", "30"], env={})
+    try:
+        # systemd-run moves itself into its scope, then execs the sandbox: wait for the move.
+        for _ in range(100):
+            group = Path("/proc", str(proc.pid), "cgroup").read_text().partition("0::")[2].strip()
+            if Path(group).name.startswith("run-"):
+                break
+            await asyncio.sleep(0.05)
+        scope = Path("/sys/fs/cgroup" + group)
+        assert scope.name.startswith("run-") and scope.name.endswith(".scope"), group
+        assert (scope / "memory.max").read_text().strip() == str(1024**3)
+        assert (scope / "pids.max").read_text().strip() == "512"
+        assert (scope / "cpu.max").read_text().split()[0] == "200000"
+        # Every friend's program together: one shared ceiling.
+        assert scope.parent.name == guest_confine.GUEST_SLICE
+        assert (scope.parent / "memory.max").read_text().strip() == str(2 * 1024**3)
+        assert (scope.parent / "pids.max").read_text().strip() == "1024"
+    finally:
+        os.killpg(proc.pid, signal.SIGKILL)
+        await proc.wait()
+        cleanup()
+
+
+def test_the_owners_own_engine_stays_outside_the_friends_shared_ceiling():
+    if not guest_confine.limits_usable():
+        pytest.skip("no systemd user manager here")
+    friend, _ = guest_confine.Confined(["/usr/bin/true"], {}).limited()
+    owner, _ = guest_confine.Confined(["/usr/bin/true"], {}).limited(shared=False)
+
+    assert f"--slice={guest_confine.GUEST_SLICE}" in friend
+    assert not [a for a in owner if a.startswith("--slice")] and "--property=MemoryMax=1G" in owner

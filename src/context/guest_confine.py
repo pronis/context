@@ -126,6 +126,36 @@ def problem() -> str | None:
         return f"the composition's sandbox check failed ({exc})"
 
 
+#: One guest program's ceiling, so a friend's fork bomb or runaway allocation stops at its own
+#: limit, never the owner's box: a systemd scope of the user manager around the sandbox.
+LIMITS = ("MemoryMax=1G", "MemorySwapMax=0", "TasksMax=512", "CPUQuota=200%")
+#: Every friend's program together sits in this slice, so a few friends at once take at most
+#: PRONIS_GUEST_MEMORY_MAX of the box; the owner's own engine stays outside it.
+GUEST_SLICE = "pronis-guests.slice"
+
+
+@functools.cache
+def _shared_slice() -> str | None:
+    """The guests' slice, its ceilings set for the user manager's life; None if it refused."""
+    memory = os.environ.get("PRONIS_GUEST_MEMORY_MAX", "2G")
+    import subprocess
+
+    done = subprocess.run(
+        ["systemctl", "--user", "set-property", "--runtime", GUEST_SLICE, f"MemoryMax={memory}",
+         "MemorySwapMax=0", "TasksMax=1024", "CPUQuota=300%"],
+        capture_output=True, text=True, timeout=10, check=False,
+    )  # fmt: skip
+    if done.returncode != 0:
+        logger.warning("guest slice not limited: %s", done.stderr.strip()[-200:])
+        return None
+    return GUEST_SLICE
+
+
+def limits_usable() -> bool:
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+    return bool(shutil.which("systemd-run") and runtime and os.path.exists(f"{runtime}/bus"))
+
+
 @dataclass(eq=False)
 class Confined:
     """The argv to run, the environment to start it with, and the bridge held until `close`.
@@ -137,6 +167,22 @@ class Confined:
 
     def close(self) -> None:
         self._scope.close()
+
+    def limited(self, shared: bool = True) -> tuple[list[str], dict[str, str]]:
+        """The argv and environment to start, under LIMITS where the box has a user manager,
+        and in the guests' shared slice unless `shared` is off (the owner's own engine).
+        `systemd-run --scope` execs the sandbox itself: the pid and session stay the caller's."""
+        if not limits_usable():
+            logger.warning("no systemd user manager: a guest program runs without its limits")
+            return self.argv, self.env
+        runtime = os.environ["XDG_RUNTIME_DIR"]
+        run = [shutil.which("systemd-run") or "systemd-run", "--user", "--scope", "--quiet",
+               "--collect", *(f"--property={p}" for p in LIMITS)]  # fmt: skip
+        if shared and (pool := _shared_slice()):
+            run.append(f"--slice={pool}")
+        # systemd-run finds the user manager through XDG_RUNTIME_DIR; the program never sees it.
+        run += ["--", "/usr/bin/env", "-u", "XDG_RUNTIME_DIR"]
+        return run + self.argv, {**self.env, "XDG_RUNTIME_DIR": runtime}
 
 
 def runtime_binds(program: str) -> list[Path]:
@@ -229,8 +275,9 @@ async def spawn(
         confined = await confine_off_loop(
             cmd, writable=scratch, env=env, ports=ports, ro_binds=runtime_binds(cmd[0])
         )  # fmt: skip
+        argv, run_env = confined.limited()
         proc = await asyncio.create_subprocess_exec(
-            *confined.argv, env=confined.env, start_new_session=True, **popen
+            *argv, env=run_env, start_new_session=True, **popen
         )  # fmt: skip
     except BaseException:
         cleanup()

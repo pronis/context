@@ -274,9 +274,10 @@ class GuestEngines:
                 raise EngineError(503, "unsafe_box", str(exc)) from exc
             try:
                 # Truncated at each start: the log is for the last run's failure, not a history.
+                argv, run_env = engine.confined.limited(shared=not owner)
                 with open(home / "engine.log", "wb") as log:
                     engine.proc = await asyncio.create_subprocess_exec(
-                        *engine.confined.argv, env=engine.confined.env, cwd=home,
+                        *argv, env=run_env, cwd=home,
                         stdin=asyncio.subprocess.DEVNULL, stdout=log, stderr=log,
                         start_new_session=True,
                     )  # fmt: skip
