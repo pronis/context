@@ -1063,6 +1063,38 @@ async def test_a_picker_is_offered_every_installed_chat_model_others_only_the_lo
     assert "Qwen3-8B" not in listed
 
 
+UNCENSORED = "Qwen4-35B-A3B-Uncensored"
+
+
+async def test_an_uncensored_model_is_never_lent_loaded_or_installed(
+    door, picker, tiiny, llama, sharing_file
+):
+    # Owner, 2026-12-19: guests should not get the uncensored model.
+    tiiny.installed.append({"id": UNCENSORED, "type": "main", "context_window": 262144})
+    tiiny.run(UNCENSORED)
+    async with talk(door) as g:
+        answer = await within(g.get("/v1/models", headers=LOGIN))
+        listed = [m["id"] for m in answer.json()["data"]]
+        assert listed and "Ornith-1.0-35B" in listed
+        assert not any("uncensored" in m.lower() for m in listed)
+        body = chat(model=UNCENSORED, stream=False)
+        response = await within(g.post(CHAT, json=body, headers=LOGIN))
+    assert response.status_code == 200
+    assert not any(json.loads(r.content or b"{}").get("model") == UNCENSORED
+                   for r in tiiny.seen if r.url.path.endswith("/chat/completions"))
+
+
+async def test_the_owner_may_lend_uncensored_models(door, picker, tiiny, sharing_file):
+    tiiny.run(UNCENSORED)
+    guests = {"friend@github": {"daily_tokens": None, "pick_models": True}}
+    sharing_file.write_text(json.dumps({**SHARING, "boxes": ["tiiny"], "guests": guests,
+                                        "withheld_models": []}))
+    async with talk(door) as g:
+        answer = await within(g.get("/v1/models", headers=LOGIN))
+        listed = [m["id"] for m in answer.json()["data"]]
+    assert UNCENSORED in listed
+
+
 async def test_a_picker_is_told_how_much_a_model_not_yet_loaded_can_read(door, picker):
     # The catalogue lists each installed model's `context_window`; without it the guest app
     # read a 256k-token model by the small fixed sections (owner, 2026-11-21).
