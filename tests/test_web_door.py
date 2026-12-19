@@ -32,7 +32,7 @@ async def call(app, path="/agent/echo", *, port=WEB_PORT, email=FRIEND, method="
     if email:
         headers["x-forwarded-email"] = email
     if secret is not None:
-        headers["x-pronis-door"] = secret
+        headers["x-door-secret"] = secret
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                  base_url=f"http://door:{port}") as client:  # fmt: skip
         return await client.request(method, path, headers=headers)
@@ -219,7 +219,7 @@ async def test_one_real_server_on_both_ports_tells_them_apart():
         async with httpx.AsyncClient() as client:
             web = await client.get(f"http://127.0.0.1:{web_port}/queue",
                                    headers={"x-forwarded-email": "A@b.c",
-                                                "x-pronis-door": SECRET})  # fmt: skip
+                                                "x-door-secret": SECRET})  # fmt: skip
             tailnet = await client.get(f"http://127.0.0.1:{tailnet_port}/queue",
                                        headers={"x-forwarded-email": "a@b.c"})  # fmt: skip
     finally:

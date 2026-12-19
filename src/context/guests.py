@@ -1818,7 +1818,7 @@ WEB_ROUTES = re.compile(r"/agent(/.*)?|/reviews|/reviews/owner|/queue", re.DOTAL
 WEB_SOURCES = (None, b"same-origin", b"none")
 #: What Caddy adds to every request it forwards, after dropping a visitor's copy: any other
 #: local program can reach the loopback port, but does not hold the secret.
-WEB_DOOR_HEADER = b"x-pronis-door"
+WEB_DOOR_HEADER = b"x-door-secret"
 #: The engine's connector sign-in (`/v1/connectors/<id>/oauth/...`) is wired in a later chunk.
 WEB_CONNECTOR_OAUTH = re.compile(r"/agent/v1/connectors/[^/]+/oauth(/.*)?", re.DOTALL)
 
@@ -1831,7 +1831,7 @@ def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor |
     as the app. The owner is never signed in this way: his door would be one Google password
     from the internet. Requests on any other port pass through unchanged.
 
-    Every request there must carry `secret` as `X-Pronis-Door`; with no secret set none does."""
+    Every request there must carry `secret` as `X-Door-Secret`; with no secret set none does."""
     if not secret:
         logger.warning("PRONIS_WEB_DOOR_SECRET is empty: every request to the web door is refused")
     wanted = secret.encode()

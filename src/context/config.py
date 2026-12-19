@@ -73,7 +73,7 @@ class Config:
     # port, 0 for none, and the site's origin (`https://<domain>`), which its page calls from.
     web_port: int = 0
     web_origin: str = ""
-    # What Caddy adds as `X-Pronis-Door` on every request it forwards; the web listener refuses
+    # What Caddy adds as `X-Door-Secret` on every request it forwards; the web listener refuses
     # a request without it, and every request while it is empty. Never in a repr or a log.
     web_door_secret: str = field(default="", repr=False)
     # Seconds `OwnLane` waits for another box's door to say how busy it is before it keeps
