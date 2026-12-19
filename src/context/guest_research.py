@@ -196,6 +196,7 @@ class Researcher:
         self._base = base
         self._lock = asyncio.Lock()
         self.key = secrets.token_urlsafe(24)
+        self._runs: dict[str, str] = {}  # run key -> login, only while that run lasts
 
     async def run(
         self, args: dict[str, Any], login: str, on_progress: Progress | None = None
@@ -204,16 +205,26 @@ class Researcher:
         question, depth = arguments(args)
         if self._lock.locked():
             return BUSY, True
-        env = child_env(self._door_url, self._login_header, login, self._searxng, self.key)
+        # The confined run reaches the door only as `/as/<run key>`: a login it names is ignored.
+        run_key = secrets.token_urlsafe(24)
+        env = child_env(f"{self._door_url}/as/{run_key}", self._login_header, login,
+                        self._searxng, self.key)  # fmt: skip
         if on_progress is not None:
             env[PROGRESS_ENV] = "1"
         async with self._lock:
-            return await self._invoke(
-                argv(question, depth, self._base, self._sources),
-                env,
-                TIMEOUT_S[depth],
-                on_progress,
-            )
+            self._runs[run_key] = login
+            try:
+                return await self._invoke(
+                    argv(question, depth, self._base, self._sources),
+                    env,
+                    TIMEOUT_S[depth],
+                    on_progress,
+                )
+            finally:
+                del self._runs[run_key]
+
+    def login_for(self, run_key: str) -> str | None:
+        return self._runs.get(run_key)
 
     async def search(self, query: str) -> dict[str, Any]:
         """research's search chain for a query the door's SearXNG failed or found nothing

@@ -16,7 +16,7 @@ from uvicorn.protocols.http.auto import AutoHTTPProtocol
 
 from context.app import create_app
 from context.config import Config, ConfigError
-from context.guests import create_guest_app, web_door
+from context.guests import confined_door, create_guest_app, web_door
 from context.own import OwnerDoor
 
 
@@ -83,6 +83,16 @@ def door_config(app, port: int, drain_s: float = GRACE_S) -> uvicorn.Config:
                           http=_UnloggedProtocol, timeout_graceful_shutdown=drain_s)
 
 
+def listen(port: int, what: str) -> socket.socket | None:
+    """A loopback listener for `what`, or None, with one warning, when the port is taken."""
+    try:
+        return socket.create_server(("127.0.0.1", port))
+    except OSError as exc:
+        logging.getLogger("context").warning(
+            "%s is not served: port %d: %s; the rest of context runs without it", what, port, exc)
+        return None
+
+
 async def serve(config: Config) -> None:
     app = create_app(config)
     # Same gate and client as the owner's app: the door sees the owner's requests through
@@ -91,13 +101,18 @@ async def serve(config: Config) -> None:
                       app.state.tailnet, app.state.own)
     guests = create_guest_app(config, app.state.gate, app.state.client, boxes=app.state.boxes,
                               owner=owner)  # fmt: skip
-    if config.web_port:
+    # Each extra listener is optional to the service: a port someone else holds costs that
+    # listener, never the model proxy.
+    web = listen(config.web_port, "the web door") if config.web_port else None
+    confined = listen(config.confined_port, "the guest programs' door")
+    if web:
         guests = web_door(guests, config.web_port, config.web_origin, owner)
+    if confined:
+        guests = confined_door(guests, config.confined_port)
     door = _QuietServer(door_config(guests, config.guest_port, config.door_drain_s))
-    if config.web_port:
-        # One server, so one drain and one lifespan, on both ports; web_door tells them apart.
-        door.sockets = [door.config.bind_socket(),
-                        socket.create_server(("127.0.0.1", config.web_port))]  # fmt: skip
+    if web or confined:
+        # One server, so one drain and one lifespan, on every port; the wrappers tell them apart.
+        door.sockets = [door.config.bind_socket(), *filter(None, [web, confined])]
     await run_both(app, _QuietServer(owner_config(app, config.host, config.port)), door,
                    busy=lambda: calls_in_flight(app))
 

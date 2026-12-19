@@ -17,6 +17,8 @@ DEFAULT_PORT = 18701
 # The guest door (guests.py): always loopback, so the Tailscale-User-Login header it trusts can
 # only come from `tailscale serve` or a process on this box.
 DEFAULT_GUEST_PORT = 18710
+# What a guest's sandboxed engine and research reach (guests.confined_door): `/as/<key>` only.
+DEFAULT_CONFINED_PORT = 18719
 DEFAULT_DOOR_DRAIN_S = 60.0
 # Not 8080: that's the conventional llama.cpp port, and a backend listening there gets
 # picked up by jarvis serve's engine auto-discovery under the same model id this proxy
@@ -66,6 +68,7 @@ class Config:
     host: str = "127.0.0.1"
     port: int = DEFAULT_PORT
     guest_port: int = DEFAULT_GUEST_PORT
+    confined_port: int = DEFAULT_CONFINED_PORT
     # The guest door for a browser behind oauth2-proxy (guests.web_door, D.209): its loopback
     # port, 0 for none, and the site's origin (`https://<domain>`), which its page calls from.
     web_port: int = 0
@@ -184,6 +187,7 @@ class Config:
             host=pronis.env_in(env, "PRONIS_CONTEXT_HOST", "127.0.0.1"),
             port=int(pronis.env_in(env, "PRONIS_CONTEXT_PORT", DEFAULT_PORT)),
             guest_port=int(pronis.env_in(env, "PRONIS_GUEST_PORT", DEFAULT_GUEST_PORT)),
+            confined_port=int(pronis.env_in(env, "PRONIS_CONFINED_PORT", DEFAULT_CONFINED_PORT)),
             own_load_s=float(pronis.env_in(env, "PRONIS_OWN_LOAD_S", "1.0")),
             web_port=int(pronis.env_in(env, "PRONIS_WEB_PORT", "0")),
             web_origin=pronis.env_in(env, "PRONIS_WEB_ORIGIN", "").rstrip("/"),

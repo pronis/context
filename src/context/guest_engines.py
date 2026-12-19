@@ -243,7 +243,7 @@ class GuestEngines:
             home = root / login_dir(login)
             engine = Engine(login, secrets.token_urlsafe(24), secrets.token_urlsafe(32),
                             _free_port(), home)  # fmt: skip
-            base = f"http://127.0.0.1:{self._config.guest_port}/as/{engine.key}"
+            base = f"http://127.0.0.1:{self._config.confined_port}/as/{engine.key}"
             config_home = home / ".openjarvis"
             _write_private(config_home / "config.toml",
                            toml_config(base=base, api_key=engine.api_key))  # fmt: skip
@@ -258,7 +258,7 @@ class GuestEngines:
                 engine.confined = await asyncio.to_thread(
                     guest_confine.confine, argv, writable=home, mount_at=str(home), env=env,
                     ro_binds=guest_confine.runtime_binds(argv[0]),
-                    ports=[self._config.guest_port], listen=engine.port,
+                    ports=[self._config.confined_port], listen=engine.port,
                 )  # fmt: skip
             except guest_confine.Refused as exc:
                 logger.warning("guest engine for %s not started: %s", login, exc)

@@ -910,7 +910,7 @@ def create_guest_app(
     busy: dict[str, set[object]] = {}  # login -> the marks of its requests running or queued
     # A lent research's model calls come back through this door as the guest who asked.
     lent_research = researcher or guest_research.Researcher(
-        f"http://127.0.0.1:{config.guest_port}", LOGIN_HEADER,
+        f"http://127.0.0.1:{config.confined_port}", LOGIN_HEADER,
         searxng=config.searxng,
         sources=config.research_sources,
     )
@@ -1181,7 +1181,7 @@ def create_guest_app(
             # An engine's call back to the door: the key stands for its login, which wins over
             # any header the call carries. It may not name another key or reach `/agent`.
             key, _, rest = path[4:].partition("/")
-            who = engines.login_for(key)
+            who = engines.login_for(key) or lent_research.login_for(key)
             if who is None or rest.split("/")[0] in ("as", "agent"):
                 return _error(404, "not found", "not_found")
             scope = dict(request.scope, path="/" + rest, raw_path=("/" + rest).encode(),
@@ -1800,7 +1800,27 @@ def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor |
     return asgi
 
 
+def confined_door(app: Starlette, port: int):
+    """The listener a guest's sandboxed engine and research reach, on its own loopback port. A
+    program in that sandbox can send any header, so there only `/as/<key>` is served: the key
+    stands for the login, and no login it names reaches the owner's routes or another guest's.
+    Requests on any other port pass through unchanged."""
+
+    async def asgi(scope, receive, send) -> None:
+        if scope["type"] == "lifespan" or (scope.get("server") or (None, None))[1] != port:
+            return await app(scope, receive, send)
+        if scope["type"] != "http":
+            return await send({"type": "websocket.close", "code": 1008})
+        if not scope["path"].startswith("/as/"):
+            return await _error(404, "not found", "not_found")(scope, receive, send)
+        await app(scope, receive, send)
+
+    asgi.state = app.state  # type: ignore[attr-defined]
+    return asgi
+
+
 __all__ = [
+    "confined_door",
     "STRICT_HEADER",
     "USAGE_ZERO",
     "Gate",
