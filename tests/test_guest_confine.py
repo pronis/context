@@ -5,6 +5,8 @@ pasta exist) the live escape attempts from inside."""
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import os
 import socket
@@ -360,6 +362,16 @@ async def test_a_confined_program_reaches_the_internet_and_the_door_and_nothing_
     assert "OWNER_SECRET" not in seen["env_keys"]
 
 
+def group_members(pgid: int) -> list[int]:
+    found = []
+    for entry in Path("/proc").iterdir():
+        if entry.name.isdigit():
+            with contextlib.suppress(OSError):
+                if os.getpgid(int(entry.name)) == pgid:
+                    found.append(int(entry.name))
+    return found
+
+
 async def test_an_engine_runs_confined_for_a_login_and_is_reached_from_the_door(
     make_door, sharing, usable, tmp_path, monkeypatch
 ):
@@ -379,13 +391,18 @@ async def test_an_engine_runs_confined_for_a_login_and_is_reached_from_the_door(
     # Stopping the door stops the sandbox, pasta included: the engine's port stops answering.
     await app.state.engines.close()
     assert await gone(engine.proc.pid)
+    # bwrap ignores SIGTERM and outlives pasta: nothing of the engine's group may be left.
+    for _ in range(50):  # a killed bwrap is a zombie until its new parent reaps it
+        if not group_members(engine.proc.pid):
+            break
+        await asyncio.sleep(0.1)
+    assert not group_members(engine.proc.pid), "the sandbox outlived the door's stop"
     try:
         socket.create_connection(("127.0.0.1", engine.port), timeout=2).close()
     except OSError:
         return
-    held = subprocess.run(["ss", "-ltnpH", f"sport = :{engine.port}"],
-                          capture_output=True, text=True).stdout  # fmt: skip
-    ps = subprocess.run(["ps", "-eo", "pid,pgid,sid,stat,args"], capture_output=True, text=True)
-    group = "\n".join(line for line in ps.stdout.splitlines()
-                      if any(w in line for w in ("pasta", "bwrap", "serve --host")))  # fmt: skip
-    pytest.fail(f"port {engine.port} still answers after the door stopped:\n{held}\n{group}")
+    held = ""
+    with contextlib.suppress(OSError):  # a box without ss still fails, with less said
+        held = subprocess.run(["ss", "-ltnpH", f"sport = :{engine.port}"],
+                              capture_output=True, text=True).stdout  # fmt: skip
+    pytest.fail(f"port {engine.port} still answers after the door stopped: {held}")
