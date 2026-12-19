@@ -64,11 +64,17 @@ PAGES_TOOLS = ("pages_search", "pages_read", "research")
 # A lent research runs up to 1500 s at the door; a minute more lets its own message arrive.
 MCP_TIMEOUT_S = 1560
 STOP_GRACE_S = 10.0
+# What one `/agent` request may send: a document upload, not a disk's worth (the edge caps 64 MB).
+AGENT_BODY_BYTES = 64 * 1024 * 1024
 # Hop-by-hop headers, and the engine's own CORS and identity, are never relayed.
 _DROPPED = frozenset({
     "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer",
     "transfer-encoding", "upgrade", "server", "date", "set-cookie",
 })  # fmt: skip
+
+
+class _TooLarge(Exception):
+    """A body that went past AGENT_BODY_BYTES while it streamed."""
 
 
 class EngineError(Exception):
@@ -375,6 +381,11 @@ class GuestEngines:
     async def proxy(self, request: Request, login: str, owner: bool = False) -> Response:
         """`/agent/<rest>` to the login's engine, streamed both ways. The caller is already
         judged (owner, or a listed guest with sharing on)."""
+        too_large = JSONResponse({"error": {"type": "too_large",
+                                            "message": f"over {AGENT_BODY_BYTES} bytes"}},
+                                 status_code=413)  # fmt: skip
+        if int(request.headers.get("content-length", "0") or "0") > AGENT_BODY_BYTES:
+            return too_large
         try:
             engine = await self._acquire(login, owner)
         except EngineError as exc:
@@ -398,16 +409,31 @@ class GuestEngines:
             if name in request.headers:
                 headers[name] = request.headers[name]
         has_body = "content-length" in request.headers or "transfer-encoding" in request.headers
+
+        over = False
+
+        async def capped() -> AsyncIterator[bytes]:
+            nonlocal over
+            seen = 0
+            async for chunk in request.stream():
+                seen += len(chunk)
+                if seen > AGENT_BODY_BYTES:
+                    over = True  # httpx may wrap what this raises
+                    raise _TooLarge
+                yield chunk
+
         try:
             upstream = await self._http.send(
                 self._http.build_request(
                     request.method, f"http://127.0.0.1:{engine.port}{path}{query}",
-                    headers=headers, content=request.stream() if has_body else None,
+                    headers=headers, content=capped() if has_body else None,
                 ),
                 stream=True,
             )  # fmt: skip
-        except (httpx.HTTPError, OSError) as exc:
+        except (_TooLarge, httpx.HTTPError, OSError) as exc:
             release()
+            if over:
+                return too_large
             logger.warning("guest engine for %s: %s", login, type(exc).__name__)
             return JSONResponse(
                 {

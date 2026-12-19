@@ -32,6 +32,13 @@ class Handler(BaseHTTPRequestHandler):
     def handle_any(self):
         length = int(self.headers.get("content-length") or 0)
         body = self.rfile.read(length).decode() if length else ""
+        if self.headers.get("transfer-encoding", "").lower() == "chunked":  # as uvicorn reads one
+            parts = []
+            while size := int(self.rfile.readline().split(b";")[0] or b"0", 16):
+                parts.append(self.rfile.read(size))
+                self.rfile.readline()
+            self.rfile.readline()
+            body = b"".join(parts).decode()
         if self.headers.get("authorization") != BEARER:
             return self._send(401, "application/json", b'{"detail":"bad key"}')
         if self.path == "/health":

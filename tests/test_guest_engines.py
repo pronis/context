@@ -333,6 +333,24 @@ async def test_friends_filling_every_slot_never_keep_the_owner_from_his_assistan
     assert owner.status_code == 200, owner.text
 
 
+async def test_an_upload_past_the_cap_is_refused_whether_or_not_it_says_its_length(
+    make_door, sharing, monkeypatch
+):
+    monkeypatch.setattr("context.guest_engines.AGENT_BODY_BYTES", 1000)
+    app = make_door()
+
+    async def chunks(n: int):
+        for _ in range(n):
+            yield b"x" * 100
+
+    said = await agent(app, "POST", "/agent/v1/chat/completions", content=b"x" * 1001)
+    unsaid = await agent(app, "POST", "/agent/v1/chat/completions", content=chunks(11))
+    fits = await agent(app, "POST", "/agent/v1/chat/completions", content=chunks(10))
+
+    assert [said.status_code, unsaid.status_code, fits.status_code] == [413, 413, 200]
+    assert said.json()["error"]["type"] == unsaid.json()["error"]["type"] == "too_large"
+
+
 async def test_a_guest_writes_only_chat_and_a_web_page_never_calls(make_door, sharing):
     app = make_door()
     chat = await agent(app, "POST", "/agent/v1/chat/completions", content=b"{}",
