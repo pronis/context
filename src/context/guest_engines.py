@@ -404,8 +404,11 @@ class GuestEngines:
                                  status_code=413)  # fmt: skip
         if int(request.headers.get("content-length", "0") or "0") > AGENT_BODY_BYTES:
             return too_large
-        if {".", ".."} & set(request.url.path.split("/")):
-            # The doors judge the path as written; the engine's client would collapse the dots.
+        if {"", ".", ".."} & set(request.url.path.split("/")[1:-1]) or request.url.path.endswith(
+            ("/.", "/..")
+        ):
+            # The doors judge the path as written; the engine's client would collapse the dots
+            # and its router may fold an empty segment.
             return JSONResponse({"error": {"type": "not_found", "message": "not found"}},
                                 status_code=404)  # fmt: skip
         try:

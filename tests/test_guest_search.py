@@ -128,7 +128,7 @@ def test_a_malformed_language_or_page_is_dropped_not_passed(language, page):
     [("!g cats", "cats"), ("cats !yt", "cats"), ("!!g cats", "cats"), ("a !w b !!ddg c", "a b c"),
      ("!g\t!images  cats", "cats"), ("wow! cats", "wow! cats"), ("it's 5!x", "it's 5!x"),
      ("cats and dogs", "cats and dogs"), ("python != operator", "python != operator"),
-     ("a !== b", "a !== b")],
+     ("a !== b", "a !== b"), ("!!!g cats", "cats")],
 )
 def test_a_searxng_bang_is_dropped_from_a_guests_query(typed, sent):
 

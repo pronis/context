@@ -891,8 +891,8 @@ def search_params(query: dict[str, str]) -> dict[str, str] | None:
     q = query.get("q", "").strip()
     if not q or len(q) > MAX_QUERY_CHARS:
         return None
-    # `!g` or `!!w` at a word's start would route the search to an engine the guest picked.
-    q = " ".join(re.sub(r"(?<!\S)!!?\w\S*", " ", q).split())
+    # `!g`, `!!w` or `!!!w` at a word's start would route the search to an engine they picked.
+    q = " ".join(re.sub(r"(?<!\S)!+\w\S*", " ", q).split())
     if not q:
         return None
     params = {"q": q, "format": "json"}

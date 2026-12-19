@@ -122,15 +122,16 @@ async def test_the_connectors_oauth_routes_are_not_served_on_the_web_port(web, s
     assert listing.status_code == 200
 
 
-async def test_a_dot_segment_cannot_walk_back_onto_a_refused_route(web, sharing):  # noqa: F811
+async def test_a_dot_or_empty_segment_cannot_walk_onto_a_refused_route(web, sharing):  # noqa: F811
     app = web()
     # %2e is decoded by the server; the engine's client would collapse the dots past the check
     paths = ("/agent/v1/connectors/gmail/x/%2e%2e/oauth/start",
              "/agent/v1/connectors/gmail/%2e/oauth/start",
-             "/agent/v1/x/%2e%2e/connectors")  # fmt: skip
+             "/agent/v1/x/%2e%2e/connectors",
+             "/agent/v1/connectors/gmail//oauth/start")  # fmt: skip
     seen = [await call(app, p, origin=SITE) for p in paths]
 
-    assert [r.status_code for r in seen] == [404, 404, 404], [r.text for r in seen]
+    assert [r.status_code for r in seen] == [404] * 4, [r.text for r in seen]
 
 
 async def test_the_owner_is_not_signed_in_from_the_internet(web, sharing):  # noqa: F811
