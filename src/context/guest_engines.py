@@ -111,7 +111,9 @@ def guest_may(method: str, path: str) -> bool:
 
 def login_tag(login: str) -> str:
     """What a log line says in place of a friend's email: ten hex digits of its hash, stable, so
-    the owner can follow one friend through the log without the log holding who it is."""
+    the owner can follow one friend through the log without the log spelling out who it is.
+    Unsalted: whoever holds a candidate email can find its tag, so it hides a friend only from a
+    log reader with no list of friends."""
     return hashlib.sha256(login.strip().lower().encode()).hexdigest()[:10]
 
 
@@ -402,6 +404,10 @@ class GuestEngines:
                                  status_code=413)  # fmt: skip
         if int(request.headers.get("content-length", "0") or "0") > AGENT_BODY_BYTES:
             return too_large
+        if {".", ".."} & set(request.url.path.split("/")):
+            # The doors judge the path as written; the engine's client would collapse the dots.
+            return JSONResponse({"error": {"type": "not_found", "message": "not found"}},
+                                status_code=404)  # fmt: skip
         try:
             engine = await self._acquire(login, owner)
         except EngineError as exc:
