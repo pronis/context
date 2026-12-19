@@ -2,10 +2,11 @@
 request (pronis D.207).
 
 One test per journey, on the real request path against a fake upstream: the owner's chat (the
-gateway token with no task header) is refused before a cloud call, a friend's model or the
-double shot, at the values that exclude them; every other lane keeps escalating at every value;
-and a limit only refuses or skips, so a request with no `x-pronis-escalate` header never reaches
-the cloud at any of the four values. The unit tests under them cover the file's reader.
+gateway token with no task header) is refused before a cloud call or the double shot, at the
+values that exclude them; a friend's model is the privacy setting's to refuse, at every value
+alike; every other lane keeps escalating at every value; and a limit only refuses or skips, so a
+request with no `x-pronis-escalate` header never reaches the cloud at any of the four values. The
+unit tests under them cover the file's reader.
 """
 
 from __future__ import annotations
@@ -21,10 +22,12 @@ from context import ceiling
 from context.app import create_app
 from context.auth import GATEWAY
 from context.cloud import PASSTHROUGH_MODELS
+from context.egress import Privacy
 from context.refine import StubRefiner
 from tests.conftest import TOKEN
 from tests.test_guest_door import CHAT, chat, talk, within
 from tests.test_own_boxes import (  # noqa: F401  (fixtures the own-box journey runs on)
+    HAI,
     OWNER,
     laptop,
     net,
@@ -39,9 +42,8 @@ from tests.test_shared_lane import PEER, REMOTES, Peer
 
 VALUES = ("none", "local", "cloud", "subscription")
 # What each value lets the owner's chat reach (the plan's table): the owner's own computers
-# always; a friend's model at every value but `local`; OpenRouter at `none` and `cloud` only.
+# and a friend's model always; OpenRouter at `none` and `cloud` only.
 OPENROUTER = {"none": True, "local": False, "cloud": True, "subscription": False}
-FRIEND = {"none": True, "local": False, "cloud": True, "subscription": True}
 AUTH = {"authorization": f"Bearer {TOKEN}", "x-pronis-session": "s1"}
 ESCALATE = {**AUTH, "x-pronis-escalate": "reason"}
 PAYLOAD = {"model": "qwen3", "messages": [{"role": "user", "content": "prove this theorem"}]}
@@ -137,57 +139,48 @@ def friend(remotes_file, net):  # noqa: F811
     remotes_file.write_text(json.dumps(REMOTES))
     seen: list[httpx.Request] = []
     answer = {"choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"}}]}
-    net.peers[PEER] = Peer(body=answer, on_request=seen.append)
+
+    class Lends(Peer):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            if request.method == "GET":
+                return httpx.Response(200, json={"data": [{"id": "model-a"}]})
+            return await super().handle_async_request(request)
+
+    net.peers[PEER] = Lends(body=answer, on_request=seen.append)
     return seen
 
 
 FRIENDS_MODEL = {**chat(model="shared/friend/model-a", stream=False)}
 
 
+@pytest.mark.parametrize("model", ["shared/friend/model-a", "any-shared", "shared/any"])
 @pytest.mark.parametrize("value", VALUES)
-async def test_a_friends_model_answers_the_owner_only_where_the_limit_allows(
-    value, talk_ceiling_file, config, net, friend  # noqa: F811
+async def test_a_friends_model_answers_at_every_value(
+    value, model, talk_ceiling_file, config, net, friend  # noqa: F811
 ):
     limit(talk_ceiling_file, value)
-    app = laptop(config, net)
-
-    async with talk(app) as c:
-        response = await within(c.post(CHAT, json=FRIENDS_MODEL, headers=OWNER))
-
-    if FRIEND[value]:
-        assert response.status_code == 200, response.text
-        assert len(friend) == 1
-    else:
-        assert response.status_code == 403
-        assert response.json()["error"]["code"] == "talk_ceiling"
-        assert friend == []
-
-
-async def test_any_shared_is_a_friends_model_so_local_refuses_it_before_asking_who_lends(
-    talk_ceiling_file, config, net, friend  # noqa: F811
-):
-    limit(talk_ceiling_file, "local")
+    net.peers[HAI] = Peer(error=httpx.ConnectError("off"))  # "any shared" tries his own box first
     async with talk(laptop(config, net)) as c:
-        response = await within(c.post(CHAT, json={**FRIENDS_MODEL, "model": "any-shared"},
-                                       headers=OWNER))  # fmt: skip
-
-    assert response.status_code == 403
-    assert response.json()["error"]["code"] == "talk_ceiling"
-    assert friend == []
-
-
-async def test_the_menus_any_shared_answers_on_an_own_box_at_local_and_never_on_a_friends(
-    talk_ceiling_file, config, net, friend, their_model, tiiny  # noqa: F811
-):
-    limit(talk_ceiling_file, "local")
-    only_card(tiiny)
-    async with talk(laptop(config, net)) as c:
-        response = await within(c.post(CHAT, json={**FRIENDS_MODEL, "model": "shared/any"},
+        response = await within(c.post(CHAT, json={**FRIENDS_MODEL, "model": model},
                                        headers=OWNER))  # fmt: skip
 
     assert response.status_code == 200, response.text
-    assert len(their_model.chats) == 1
-    assert [r for r in friend if r.method == "POST"] == []
+    assert len(friend) == 1
+
+
+@pytest.mark.parametrize("value", VALUES)
+async def test_strict_privacy_mode_keeps_a_friend_out_at_every_value(
+    value, talk_ceiling_file, config, net, friend  # noqa: F811
+):
+    """The privacy setting decides on friends, not the limit."""
+    limit(talk_ceiling_file, value)
+    strict = replace(config, upstream="http://127.0.0.1:8080", privacy=Privacy(local_only=True))
+    async with talk(laptop(strict, net)) as c:
+        response = await within(c.post(CHAT, json=FRIENDS_MODEL, headers=OWNER))
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "privacy_mode"
+    assert friend == []
 
 
 @pytest.mark.parametrize("value", VALUES)
@@ -306,14 +299,13 @@ def test_a_file_that_is_a_directory_counts_as_local(talk_ceiling_file, caplog):
 
 def test_the_table_of_what_each_value_forbids():
     cases = {
-        "none": (False, False),
-        "local": (True, True),
-        "cloud": (False, False),
-        "subscription": (True, False),
+        "none": False,
+        "local": True,
+        "cloud": False,
+        "subscription": True,
     }
-    for value, (metered, friend) in cases.items():
+    for value, metered in cases.items():
         assert ceiling.forbids(value, ceiling.METERED) is metered, value
-        assert ceiling.forbids(value, ceiling.FRIEND) is friend, value
 
 
 def test_only_the_gateway_chat_lane_is_limited():

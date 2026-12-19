@@ -186,6 +186,9 @@ OWNER_PRIORITY_ERROR = {
 
 
 DEFAULT_SWAP_IDLE_S = 600
+# Uncensored builds stay the owner's: a friend's request reaches a model with its refusals
+# intact. `"withheld_models": []` in sharing.json lends them too.
+DEFAULT_WITHHELD = ("uncensored", "abliterated")
 DEFAULT_SWAP_RESTORE_S = 300
 
 
@@ -204,6 +207,8 @@ class Sharing:
     # on their entry); their pick swaps the box's model only while the owner leaves it alone
     # `swap_idle_s`, and his models are put back after their `swap_restore_s` quiet seconds.
     pickers: frozenset[str] = frozenset()
+    # A box model whose name holds one of these (any case) is never lent, loaded or installed.
+    withheld: tuple[str, ...] = DEFAULT_WITHHELD
     swap_idle_s: int = DEFAULT_SWAP_IDLE_S
     swap_restore_s: int = DEFAULT_SWAP_RESTORE_S
     max_tokens: int = DEFAULT_MAX_TOKENS  # per answer, whatever the guest asked for
@@ -335,6 +340,9 @@ def read_sharing(path: Path | None = None) -> Sharing:
         if isinstance(raw.get("boxes"), list) else (),
         guests=guests,
         pickers=frozenset(pickers),
+        withheld=tuple(w.strip().lower() for w in raw["withheld_models"]
+                       if isinstance(w, str) and w.strip())
+        if isinstance(raw.get("withheld_models"), list) else DEFAULT_WITHHELD,
         swap_idle_s=_positive(raw.get("swap_idle_s")) or DEFAULT_SWAP_IDLE_S,
         swap_restore_s=_positive(raw.get("swap_restore_s")) or DEFAULT_SWAP_RESTORE_S,
         max_tokens=_positive(raw.get("max_tokens")) or DEFAULT_MAX_TOKENS,
@@ -1162,7 +1170,7 @@ def create_guest_app(
         settings, refusal = refused(who)
         if refusal is not None and not (owner is not None and who and await owner.is_owner(who)):
             return app_readable(request, refusal)
-        offers = await boxes.offered(settings.boxes, who in settings.pickers) \
+        offers = await boxes.offered(settings.boxes, who in settings.pickers, settings.withheld) \
             if boxes is not None and settings.boxes else {}  # fmt: skip
         strict = _strict(request)
         on_box = pick_box(offers, settings, request.query_params.get("model", "").lower(), strict)
@@ -1254,7 +1262,7 @@ def create_guest_app(
         if request.url.path == "/v1/images/generations":
             return await images(request, settings, login)
         # A box the owner lends answers for itself; one unplugged or locked lends nothing.
-        offers = await boxes.offered(settings.boxes, login in settings.pickers) \
+        offers = await boxes.offered(settings.boxes, login in settings.pickers, settings.withheld) \
             if boxes is not None and settings.boxes else {}  # fmt: skip
         if request.method == "GET":
             if await _asleep(config.llama_backend):
