@@ -47,11 +47,13 @@ INTERNET = ("*",)
 
 #: The entries of `/etc` a friend's program sees (read-only); the rest of the host's `/etc`
 #: (machine-id, hostname, service configs, shadow-adjacent files) is not mounted. What the
-#: engine and its research need: TLS roots, name resolution, the dynamic loader, user names.
+#: engine and its research need: TLS roots, name resolution, port and protocol names, the
+#: dynamic loader, user names, the time zone.
 GUEST_ETC = (
     "ssl", "ca-certificates", "pki", "resolv.conf", "hosts", "nsswitch.conf", "host.conf",
     "gai.conf", "localtime", "ld.so.cache", "ld.so.conf", "ld.so.conf.d", "alternatives",
-    "passwd", "group", "mime.types", "os-release",
+    "passwd", "group", "mime.types", "os-release", "lsb-release", "protocols", "services",
+    "timezone", "locale.conf",
 )
 
 
