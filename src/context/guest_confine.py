@@ -72,12 +72,14 @@ def _load(root: Path) -> ModuleType:
     try:
         sys.modules["pronis_sandbox"] = module
         spec.loader.exec_module(module)
-    except (ImportError, OSError) as exc:
+    except Exception as exc:  # noqa: BLE001 - another repo's module, maybe caught mid-update: any error refuses
         sys.modules.pop("pronis_sandbox", None)
         raise Refused(f"the composition's sandbox did not load ({exc})") from exc
     finally:
         sys.path[:] = saved
-    if "listen" not in inspect.signature(module.bwrap_argv).parameters:
+    if not hasattr(module, "pasta_problem") or "listen" not in inspect.signature(
+        module.bwrap_argv
+    ).parameters:
         # The root and this repo update separately; until the root's own update lands, refuse.
         sys.modules.pop("pronis_sandbox", None)
         raise Refused("the composition's sandbox is older than this door; update the box")

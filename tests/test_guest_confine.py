@@ -135,16 +135,29 @@ def test_loading_the_sandbox_leaves_sys_path_as_it_was():
     assert sys.path == before
 
 
-def test_a_root_older_than_this_door_is_refused_not_half_used(tmp_path, monkeypatch):
+OLD_ARGV = "def bwrap_argv(cmd, repo_copy, egress_allowlist=()):\n    return list(cmd)\n"
+NEW_ARGV = "def bwrap_argv(cmd, repo_copy, egress_allowlist=(), listen=()):\n    return list(cmd)\n"
+
+
+@pytest.mark.parametrize(
+    ("source", "says"),
+    [
+        ("def pasta_problem():\n    return None\n\n" + OLD_ARGV, "older than this door"),
+        # A root between the confined door and the pasta check: listen= but no pasta_problem.
+        (NEW_ARGV, "older than this door"),
+        # A root caught halfway through an update: the module fails while it runs.
+        ("undefined_name\n" + NEW_ARGV, "did not load"),
+    ],
+    ids=["no-listen", "no-pasta-check", "half-updated"],
+)
+def test_a_root_this_door_cannot_use_is_refused_not_half_used(tmp_path, monkeypatch, source, says):
     bench = tmp_path / "machine" / "bench"
     bench.mkdir(parents=True)
-    (bench / "sandbox.py").write_text("def pasta_problem():\n    return None\n\n"
-                                      "def bwrap_argv(cmd, repo_copy, egress_allowlist=()):\n"
-                                      "    return list(cmd)\n")  # fmt: skip
+    (bench / "sandbox.py").write_text(source)
     monkeypatch.setenv("PRONIS_ROOT", str(tmp_path))
     guest_confine._load.cache_clear()
     try:
-        assert "older than this door" in (guest_confine.problem() or "")
+        assert says in (guest_confine.problem() or "")
         assert "pronis_sandbox" not in sys.modules
     finally:
         guest_confine._load.cache_clear()
