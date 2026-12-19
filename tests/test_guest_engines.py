@@ -14,7 +14,7 @@ import httpx
 import pytest
 from starlette.responses import JSONResponse
 
-from context import guest_engines
+from context import guest_confine, guest_engines
 from context.guest_engines import APP_ORIGINS, guest_may, login_dir
 from context.guests import create_guest_app
 from tests.test_guest_door import LOGIN, ModelServer, talk  # noqa: F401  (fixtures below)
@@ -41,6 +41,9 @@ class StubOwner:
 
     async def page(self, origin: str) -> bool:
         return False
+
+    async def name(self) -> str:
+        return "Boss"
 
     async def handle(self, request, login):
         return JSONResponse({"owned": login})
@@ -192,9 +195,9 @@ async def test_the_engine_gets_its_own_home_and_a_config_pointing_at_the_door(
     assert seen["env"]["OPENJARVIS_HOME"] == str(home / ".openjarvis")
     assert seen["env"]["HOME"] == str(home)
     assert not [k for k in seen["env"] if k.startswith("XDG_")]
-    assert seen["argv"][:5] == ["serve", "--host", "127.0.0.1", "--port", str(engine.port)]
+    assert seen["argv"][:5] == ["serve", "--host", "0.0.0.0", "--port", str(engine.port)]
     assert seen["argv"][5:] == ["--engine", "lmstudio", "--agent", "orchestrator"]
-    door = f"http://127.0.0.1:{engine_config.guest_port}/as/{engine.key}"
+    door = f"http://127.0.0.1:{engine_config.confined_port}/as/{engine.key}"
     assert f'host = "{door}"' in text
     assert f'searxng_url = "{door}/v1"' in text
     assert f'api_base = "{door}/v1"' in text
@@ -308,6 +311,46 @@ async def test_the_limit_stops_the_least_recently_used_idle_engine_else_503(make
     assert refused.status_code == 503 and refused.json()["error"]["type"] == "engines_busy"
     # Readable by the app, or its WebView shows only "Failed to fetch".
     assert refused.headers["access-control-allow-origin"] == APP
+
+
+async def test_friends_filling_every_slot_never_keep_the_owner_from_his_assistant(
+    make_door, sharing
+):
+    app = make_door(guest_engines_max=2)
+    engines = app.state.engines
+    owner_pid = (await agent(app, login="boss@github")).json()["pid"]
+    held = [asyncio.ensure_future(agent(app, path="/agent/slow", login=x)) for x in (FRIEND, OTHER)]
+    await asyncio.sleep(0.5)
+    # Both friends started beside the owner's idle engine, and neither stopped it.
+    assert alive(owner_pid) and set(engines._engines) == {"boss@github", FRIEND, OTHER}
+    # His engine stopped (idle timeout, a crash): it starts again while both friends hold theirs.
+    mine = engines._engines["boss@github"]
+    engines._forget(mine)
+    await engines._stop(mine)
+    owner = await agent(app, login="boss@github")
+    await asyncio.gather(*held)
+
+    assert owner.status_code == 200, owner.text
+    # Only the friends' engines went through the limits; his own never does.
+    assert len(guest_confine.Confined.limited.friends) == 2
+
+
+async def test_an_upload_past_the_cap_is_refused_whether_or_not_it_says_its_length(
+    make_door, sharing, monkeypatch
+):
+    monkeypatch.setattr("context.guest_engines.AGENT_BODY_BYTES", 1000)
+    app = make_door()
+
+    async def chunks(n: int):
+        for _ in range(n):
+            yield b"x" * 100
+
+    said = await agent(app, "POST", "/agent/v1/chat/completions", content=b"x" * 1001)
+    unsaid = await agent(app, "POST", "/agent/v1/chat/completions", content=chunks(11))
+    fits = await agent(app, "POST", "/agent/v1/chat/completions", content=chunks(10))
+
+    assert [said.status_code, unsaid.status_code, fits.status_code] == [413, 413, 200]
+    assert said.json()["error"]["type"] == unsaid.json()["error"]["type"] == "too_large"
 
 
 async def test_a_guest_writes_only_chat_and_a_web_page_never_calls(make_door, sharing):

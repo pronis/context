@@ -37,3 +37,4 @@ select = ["E", "F", "I", "UP", "B"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+markers = ["confined: runs a guest program under the real bwrap sandbox (tests/test_guest_confine.py)"]

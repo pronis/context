@@ -124,7 +124,7 @@ async def test_a_run_is_web_only_unsaved_without_critic_and_calls_the_model_as_t
         "ask", "--no-save", "--no-critic", "--where", "web", "--depth", "normal",
         "--max-sources", "6", "--", "-how do bees dance?",
     ]  # fmt: skip
-    assert run["proxy"] == "http://127.0.0.1:18710"
+    assert run["proxy"].startswith("http://127.0.0.1:18710/as/")
     headers = json.loads(run["headers"])
     assert headers.pop(guest_research.KEY_HEADER)  # the door's own key, see test_guest_door
     assert headers == {LOGIN_HEADER: "friend@github"}
@@ -158,7 +158,7 @@ async def test_the_door_built_as_served_hands_the_run_its_searxng(
     assert run["searxng"] == "http://searx.invalid:8888"
     # The owner found 3 pages too few for a research (2026-11-08); the door's setting decides.
     assert run["argv"][7:9] == ["--max-sources", "9"]
-    assert run["proxy"] == f"http://127.0.0.1:{config.guest_port}"
+    assert run["proxy"].startswith(f"http://127.0.0.1:{config.confined_port}/as/")
 
 
 async def test_extended_depth_is_passed_and_bad_arguments_are_refused_before_any_run(

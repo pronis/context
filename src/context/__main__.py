@@ -1,10 +1,13 @@
-"""`pronis-context` — run the proxy on :18701 and the guest door on 127.0.0.1:18710."""
+"""`pronis-context` — run the proxy on :18701 and the guest door on 127.0.0.1:18710, and on
+`PRONIS_WEB_PORT` too when the browser site is set up (D.209)."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import resource
 import signal
+import socket
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -12,9 +15,10 @@ from contextlib import contextmanager
 import uvicorn
 from uvicorn.protocols.http.auto import AutoHTTPProtocol
 
+from context import guest_confine
 from context.app import create_app
 from context.config import Config, ConfigError
-from context.guests import create_guest_app
+from context.guests import confined_door, create_guest_app, web_door
 from context.own import OwnerDoor
 
 
@@ -22,9 +26,15 @@ class _QuietServer(uvicorn.Server):
     """Signals are `run_both`'s. uvicorn's own capture re-raises SIGTERM once a server ends,
     which killed the process before the door could drain its chats."""
 
+    #: Sockets bound before serving: the door listens on its tailnet port and the web port.
+    sockets: list[socket.socket] | None = None
+
     @contextmanager
     def capture_signals(self) -> Iterator[None]:
         yield
+
+    async def serve(self, sockets: list[socket.socket] | None = None) -> None:
+        await super().serve(sockets or self.sockets)
 
 
 class _UnloggedProtocol(AutoHTTPProtocol):  # type: ignore[misc, valid-type]
@@ -36,7 +46,40 @@ class _UnloggedProtocol(AutoHTTPProtocol):  # type: ignore[misc, valid-type]
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.access_log = False
+        self._headers_due: asyncio.TimerHandle | None = None
 
+    # uvicorn has no header timeout: a guest's sandboxed program reaching the confined port could
+    # hold connections half-sent for ever, each a file descriptor the owner's proxy shares.
+    def _await_headers(self, waiting_on) -> None:
+        """Close the connection unless a request after `waiting_on` began within HEADER_S.
+        A websocket upgrade hands the transport to another protocol: then nothing waits."""
+        if self._headers_due is not None:
+            self._headers_due.cancel()
+
+        def due() -> None:
+            if self.cycle is waiting_on and self.transport.get_protocol() is self:
+                self.transport.close()
+
+        self._headers_due = self.loop.call_later(HEADER_S, due)
+
+    def connection_made(self, transport) -> None:  # type: ignore[override]
+        super().connection_made(transport)
+        self._await_headers(None)
+
+    def on_response_complete(self) -> None:
+        done = self.cycle  # a pipelined request starts its own cycle inside super()
+        super().on_response_complete()
+        if not self.transport.is_closing():
+            self._await_headers(done)
+
+    def connection_lost(self, exc) -> None:
+        if self._headers_due is not None:
+            self._headers_due.cancel()
+        super().connection_lost(exc)
+
+
+#: Seconds a door connection may take to send a request's headers.
+HEADER_S = 30.0
 
 #: Seconds a stop waits for open requests before cancelling them. The cockpit's backend holds
 #: `/v1/chat/reasoning` open forever, so uvicorn's default (wait for all) never finished a stop:
@@ -75,21 +118,51 @@ def door_config(app, port: int, drain_s: float = GRACE_S) -> uvicorn.Config:
                           http=_UnloggedProtocol, timeout_graceful_shutdown=drain_s)
 
 
+def listen(port: int, what: str) -> socket.socket | None:
+    """A loopback listener for `what`, or None, with one warning, when the port is taken."""
+    try:
+        return socket.create_server(("127.0.0.1", port))
+    except OSError as exc:
+        logging.getLogger("context").warning(
+            "%s is not served: port %d: %s; the rest of context runs without it", what, port, exc)
+        return None
+
+
+def confined_listener(port: int) -> socket.socket | None:
+    """The listener guest programs reach, or None; then every guest program is refused, since
+    whatever holds the port would get each engine's key."""
+    sock = listen(port, "the guest programs' door")
+    if sock is None:
+        guest_confine.door_missing = f"port {port}, the guest programs' door, is held by another" \
+                                     " program"
+    return sock
+
+
 async def serve(config: Config) -> None:
+    # A guest's program can still send a body slowly, a descriptor each; at the default 1024
+    # that also starves the owner's proxy, which shares this process.
+    _, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    wanted = 65536 if hard == resource.RLIM_INFINITY else min(hard, 65536)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (wanted, hard))
     app = create_app(config)
     # Same gate and client as the owner's app: the door sees the owner's requests through
     # the one, and reaches the model, with the llama key, through the other.
-    door = _QuietServer(
-        door_config(
-            create_guest_app(
-                config, app.state.gate, app.state.client, boxes=app.state.boxes,
-                owner=OwnerDoor(config, app.state.gate, app.state.client, app.state.boxes,
-                                app.state.tailnet, app.state.own),
-            ),
-            config.guest_port,
-            config.door_drain_s,
-        )
-    )
+    owner = OwnerDoor(config, app.state.gate, app.state.client, app.state.boxes,
+                      app.state.tailnet, app.state.own)
+    guests = create_guest_app(config, app.state.gate, app.state.client, boxes=app.state.boxes,
+                              owner=owner)  # fmt: skip
+    # Each extra listener is optional to the service: a port someone else holds costs that
+    # listener, never the model proxy.
+    web = listen(config.web_port, "the web door") if config.web_port else None
+    confined = confined_listener(config.confined_port)
+    if web:
+        guests = web_door(guests, config.web_port, config.web_origin, owner)
+    if confined:
+        guests = confined_door(guests, config.confined_port)
+    door = _QuietServer(door_config(guests, config.guest_port, config.door_drain_s))
+    if web or confined:
+        # One server, so one drain and one lifespan, on every port; the wrappers tell them apart.
+        door.sockets = [door.config.bind_socket(), *filter(None, [web, confined])]
     await run_both(app, _QuietServer(owner_config(app, config.host, config.port)), door,
                    busy=lambda: calls_in_flight(app))
 

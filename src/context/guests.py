@@ -918,7 +918,7 @@ def create_guest_app(
     busy: dict[str, set[object]] = {}  # login -> the marks of its requests running or queued
     # A lent research's model calls come back through this door as the guest who asked.
     lent_research = researcher or guest_research.Researcher(
-        f"http://127.0.0.1:{config.guest_port}", LOGIN_HEADER,
+        f"http://127.0.0.1:{config.confined_port}", LOGIN_HEADER,
         searxng=config.searxng,
         sources=config.research_sources,
     )
@@ -1036,14 +1036,15 @@ def create_guest_app(
 
     async def agent_call(request: Request, path: str) -> Response:
         who = request.headers.get(LOGIN_HEADER, "").strip().lower()
-        if not (owner is not None and who and await owner.is_owner(who)):
+        is_owner = owner is not None and bool(who) and await owner.is_owner(who)
+        if not is_owner:
             _, refusal = refused(who)
             if refusal is not None:
                 return refusal
             if not guest_engines.guest_may(request.method, path.removeprefix("/agent") or "/"):
                 return _error(403, "a guest may chat, not change the assistant",
                               "owner_only")  # fmt: skip
-        return await engines.proxy(request, who)
+        return await engines.proxy(request, who, owner=is_owner)
 
     async def talk(phone: WebSocket) -> None:
         """The owner's phone, relayed to the cockpit's Talk socket. Refused before the socket is
@@ -1189,7 +1190,7 @@ def create_guest_app(
             # An engine's call back to the door: the key stands for its login, which wins over
             # any header the call carries. It may not name another key or reach `/agent`.
             key, _, rest = path[4:].partition("/")
-            who = engines.login_for(key)
+            who = engines.login_for(key) or lent_research.login_for(key)
             if who is None or rest.split("/")[0] in ("as", "agent"):
                 return _error(404, "not found", "not_found")
             scope = dict(request.scope, path="/" + rest, raw_path=("/" + rest).encode(),
@@ -1770,7 +1771,75 @@ def create_guest_app(
     return app
 
 
+#: The verified email oauth2-proxy passes on (`--pass-user-headers`); it replaces a client's copy.
+WEB_LOGIN_HEADER = b"x-forwarded-email"
+#: All the site calls; oauth2-proxy sends nothing else here (pronis-web-auth.service upstreams).
+WEB_ROUTES = re.compile(r"/agent(/.*)?|/reviews|/reviews/owner|/queue", re.DOTALL)
+#: What a browser says of a request's source: the site itself, or an address typed in.
+WEB_SOURCES = (None, b"same-origin", b"none")
+
+
+def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor | None):
+    """The guest door for a browser (D.209), on its own loopback port, which only oauth2-proxy
+    calls. There the signed-in email is the login, checked against the same Sharing list and
+    limits as a Tailscale login; the tailnet's header is dropped, and the site's own page counts
+    as the app. The owner is never signed in this way: his door would be one Google password
+    from the internet. Requests on any other port pass through unchanged."""
+
+    async def asgi(scope, receive, send) -> None:
+        if scope["type"] == "lifespan" or (scope.get("server") or (None, None))[1] != web_port:
+            return await app(scope, receive, send)
+        if scope["type"] != "http":  # `/talk` is the owner's phone
+            return await send({"type": "websocket.close", "code": 1008})
+        given = dict(scope["headers"])
+        email = given.get(WEB_LOGIN_HEADER, b"").decode("latin-1").strip().lower()
+        refusal = None
+        origin = given.get(b"origin")
+        if not WEB_ROUTES.fullmatch(scope["path"]):
+            refusal = _error(404, "not found", "not_found")
+        elif (origin is not None and origin != site_origin.encode()) or given.get(
+            b"sec-fetch-site"
+        ) not in WEB_SOURCES:
+            # Another site's link or form carries the sign-in cookie (SameSite=Lax) with no Origin.
+            refusal = _error(403, "only the site itself may call", "bad_origin")
+        elif owner is not None and email and await owner.is_owner(email):
+            refusal = _error(403, "the owner uses the tailnet, not the website", "owner_on_web")
+        if refusal is not None:
+            return await refusal(scope, receive, send)
+        drop = (LOGIN_HEADER.encode(), WEB_LOGIN_HEADER)
+        headers = [(k, v) for k, v in scope["headers"] if k not in drop]
+        if origin is not None:
+            # The site is the app: same origin, so the door's app-only check would refuse it.
+            headers = [(k, v) for k, v in headers if k != b"origin"]
+        if email:
+            headers.append((LOGIN_HEADER.encode(), email.encode()))
+        await app(dict(scope, headers=headers), receive, send)
+
+    asgi.state = app.state  # type: ignore[attr-defined]
+    return asgi
+
+
+def confined_door(app: Starlette, port: int):
+    """The listener a guest's sandboxed engine and research reach, on its own loopback port. A
+    program in that sandbox can send any header, so there only `/as/<key>` is served: the key
+    stands for the login, and no login it names reaches the owner's routes or another guest's.
+    Requests on any other port pass through unchanged."""
+
+    async def asgi(scope, receive, send) -> None:
+        if scope["type"] == "lifespan" or (scope.get("server") or (None, None))[1] != port:
+            return await app(scope, receive, send)
+        if scope["type"] != "http":
+            return await send({"type": "websocket.close", "code": 1008})
+        if not scope["path"].startswith("/as/"):
+            return await _error(404, "not found", "not_found")(scope, receive, send)
+        await app(scope, receive, send)
+
+    asgi.state = app.state  # type: ignore[attr-defined]
+    return asgi
+
+
 __all__ = [
+    "confined_door",
     "STRICT_HEADER",
     "USAGE_ZERO",
     "Gate",
@@ -1783,4 +1852,5 @@ __all__ = [
     "read_sharing",
     "search_params",
     "search_results",
+    "web_door",
 ]

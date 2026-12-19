@@ -1,3 +1,4 @@
+#!/usr/bin/python3
 """A stand-in for `jarvis serve`: reads its port from argv and its bearer from the config.toml
 under OPENJARVIS_HOME, as the real engine does, and echoes what it is sent."""
 
@@ -31,6 +32,13 @@ class Handler(BaseHTTPRequestHandler):
     def handle_any(self):
         length = int(self.headers.get("content-length") or 0)
         body = self.rfile.read(length).decode() if length else ""
+        if self.headers.get("transfer-encoding", "").lower() == "chunked":  # as uvicorn reads one
+            parts = []
+            while size := int(self.rfile.readline().split(b";")[0] or b"0", 16):
+                parts.append(self.rfile.read(size))
+                self.rfile.readline()
+            self.rfile.readline()
+            body = b"".join(parts).decode()
         if self.headers.get("authorization") != BEARER:
             return self._send(401, "application/json", b'{"detail":"bad key"}')
         if self.path == "/health":
@@ -60,4 +68,5 @@ class Handler(BaseHTTPRequestHandler):
     do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = handle_any
 
 
-ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+host = argv[argv.index("--host") + 1] if "--host" in argv else "127.0.0.1"
+ThreadingHTTPServer((host, port), Handler).serve_forever()

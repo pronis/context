@@ -21,11 +21,13 @@ import logging
 import os
 import secrets
 import shlex
+import signal
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
-from context import pronis
+from context import guest_confine, pronis
 
 logger = logging.getLogger(__name__)
 
@@ -117,14 +119,25 @@ def child_env(
     """The run's model calls come back through the door; its searches go to the door's own
     SearXNG first, then research's ddgs fallback."""
     headers = {login_header: login, **({KEY_HEADER: key} if key else {})}
+    # Nothing of the owner's environment: the run is confined and has no use for it.
     env = {
-        **os.environ,
+        "LANG": os.environ.get("LANG", "C.UTF-8"),
         "PRONIS_RESEARCH_PROXY": door_url,
         "PRONIS_RESEARCH_HEADERS": json.dumps(headers),
     }
     if searxng:
         env["PRONIS_RESEARCH_SEARXNG_URL"] = searxng
     return env
+
+
+def loopback_ports(*urls: str) -> list[int]:
+    """The host ports a confined run reaches by loopback: those of the loopback URLs given."""
+    ports = []
+    for url in urls:
+        parts = urlsplit(url)
+        if url and parts.hostname in ("127.0.0.1", "localhost", "::1") and parts.port:
+            ports.append(parts.port)
+    return sorted(set(ports))
 
 
 def answer(result: dict[str, Any]) -> str:
@@ -159,8 +172,9 @@ def failure(error: str) -> str:
 
 
 async def _stop(proc: asyncio.subprocess.Process) -> None:
+    # pasta, bwrap and the program share the session `spawn` started: kill them all.
     with contextlib.suppress(ProcessLookupError):
-        proc.kill()
+        os.killpg(proc.pid, signal.SIGKILL)
     await proc.wait()
 
 
@@ -182,6 +196,7 @@ class Researcher:
         self._base = base
         self._lock = asyncio.Lock()
         self.key = secrets.token_urlsafe(24)
+        self._runs: dict[str, str] = {}  # run key -> login, only while that run lasts
 
     async def run(
         self, args: dict[str, Any], login: str, on_progress: Progress | None = None
@@ -190,14 +205,26 @@ class Researcher:
         question, depth = arguments(args)
         if self._lock.locked():
             return BUSY, True
-        env = child_env(self._door_url, self._login_header, login, self._searxng, self.key)
+        # The confined run reaches the door only as `/as/<run key>`: a login it names is ignored.
+        run_key = secrets.token_urlsafe(24)
+        env = child_env(f"{self._door_url}/as/{run_key}", self._login_header, login,
+                        self._searxng, self.key)  # fmt: skip
         if on_progress is not None:
             env[PROGRESS_ENV] = "1"
         async with self._lock:
-            return await self._invoke(
-                argv(question, depth, self._base, self._sources), env, TIMEOUT_S[depth],
-                on_progress,
-            )
+            self._runs[run_key] = login
+            try:
+                return await self._invoke(
+                    argv(question, depth, self._base, self._sources),
+                    env,
+                    TIMEOUT_S[depth],
+                    on_progress,
+                )
+            finally:
+                del self._runs[run_key]
+
+    def login_for(self, run_key: str) -> str | None:
+        return self._runs.get(run_key)
 
     async def search(self, query: str) -> dict[str, Any]:
         """research's search chain for a query the door's SearXNG failed or found nothing
@@ -205,13 +232,15 @@ class Researcher:
         lock: a search is seconds and spends no model."""
         cmd = [*(self._base or command()), "search", "--max-results", str(SEARCH_RESULTS),
                "--", query]  # fmt: skip
-        # The door has just tried its SearXNG: straight to ddgs.
-        dropped = ("HAI_RESEARCH_SEARXNG_URL", "PRONIS_RESEARCH_SEARXNG_URL")
-        env = {k: v for k, v in os.environ.items() if k not in dropped}
+        # The door has just tried its SearXNG: straight to ddgs, so none of its URL is passed.
+        env = {"LANG": os.environ.get("LANG", "C.UTF-8")}
         try:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env
+            proc, cleanup = await guest_confine.spawn(
+                cmd, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL
             )
+        except guest_confine.Refused as exc:
+            logger.warning("the search fallback not started: %s", exc)
+            return {"results": []}
         except OSError as exc:
             logger.warning("the search fallback could not start %s: %s", cmd[0], exc)
             return {"results": []}
@@ -223,6 +252,8 @@ class Researcher:
         except asyncio.CancelledError:
             await asyncio.shield(_stop(proc))
             raise
+        finally:
+            cleanup()
         try:
             parsed = json.loads(out.decode(errors="replace").strip() or "null")
         except ValueError:
@@ -237,13 +268,21 @@ class Researcher:
         }
 
     async def _invoke(
-        self, cmd: list[str], env: dict[str, str], timeout: float,
+        self,
+        cmd: list[str],
+        env: dict[str, str],
+        timeout: float,
         on_progress: Progress | None = None,
     ) -> tuple[str, bool]:
+        ports = loopback_ports(self._door_url, self._searxng)
         try:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env
-            )
+            proc, cleanup = await guest_confine.spawn(
+                cmd, env=env, ports=ports,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )  # fmt: skip
+        except guest_confine.Refused as exc:
+            logger.warning("lent research not started: %s", exc)
+            return str(exc), True
         except OSError as exc:
             logger.warning("lent research could not start %s: %s", cmd[0], exc)
             return "The owner's research tool is not installed right now.", True
@@ -273,6 +312,8 @@ class Researcher:
             # The guest left: the model must not keep working for nobody.
             await asyncio.shield(_stop(proc))
             raise
+        finally:
+            cleanup()
         try:
             parsed = json.loads(out.decode(errors="replace").strip() or "null")
         except ValueError:

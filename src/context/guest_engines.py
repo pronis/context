@@ -8,7 +8,10 @@ door then answers as that login, caps and queue included, so the engine is never
 say who it is.
 
 Each engine has its own HOME and OPENJARVIS_HOME under `guest_engine_root`, so one login's
-conversations, memory and credentials never meet another's.
+conversations, memory and credentials never meet another's. It runs inside the composition's
+bwrap (`guest_confine`): that folder is the only thing it can write, the engine's code is
+mounted read-only, nothing else of the owner's home exists inside, and it reaches the door
+and the internet, nothing else of this box. A box that cannot confine it starts none.
 """
 
 from __future__ import annotations
@@ -34,6 +37,7 @@ import httpx
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 
+from context import guest_confine
 from context.config import Config
 
 logger = logging.getLogger(__name__)
@@ -60,11 +64,17 @@ PAGES_TOOLS = ("pages_search", "pages_read", "research")
 # A lent research runs up to 1500 s at the door; a minute more lets its own message arrive.
 MCP_TIMEOUT_S = 1560
 STOP_GRACE_S = 10.0
+# What one `/agent` request may send: a document upload, not a disk's worth (the edge caps 64 MB).
+AGENT_BODY_BYTES = 64 * 1024 * 1024
 # Hop-by-hop headers, and the engine's own CORS and identity, are never relayed.
 _DROPPED = frozenset({
     "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer",
     "transfer-encoding", "upgrade", "server", "date", "set-cookie",
 })  # fmt: skip
+
+
+class _TooLarge(Exception):
+    """A body that went past AGENT_BODY_BYTES while it streamed."""
 
 
 class EngineError(Exception):
@@ -83,7 +93,9 @@ class Engine:
     port: int
     home: Path
     proc: asyncio.subprocess.Process | None = None
+    confined: guest_confine.Confined | None = None
     busy: int = 1  # requests holding it; born held by the request that starts it
+    owner: bool = False  # the owner's own engine: outside the guests' limit, never stopped for one
     last_used: float = field(default_factory=time.monotonic)
 
     @property
@@ -191,10 +203,12 @@ class GuestEngines:
         argv = shlex.split(self._config.guest_engine_command or DEFAULT_COMMAND)
         if argv and not Path(argv[0]).is_absolute():
             argv[0] = os.path.normpath(Path(__file__).resolve().parents[2] / argv[0])
-        return [*argv, "serve", "--host", "127.0.0.1", "--port", str(port),
+        # 0.0.0.0 inside the sandbox's own network: pasta delivers the door's connection from
+        # its own address, never from loopback, and forwards the port to the host's loopback only.
+        return [*argv, "serve", "--host", "0.0.0.0", "--port", str(port),
                 "--engine", "lmstudio", "--agent", "orchestrator"]  # fmt: skip
 
-    async def _acquire(self, login: str) -> Engine:
+    async def _acquire(self, login: str, owner: bool = False) -> Engine:
         """The login's engine, started if need be, with `busy` raised for the caller."""
         self._ensure_reaper()
         async with self._locks.setdefault(login, asyncio.Lock()):
@@ -205,7 +219,7 @@ class GuestEngines:
                 return engine
             if engine is not None:
                 self._forget(engine)
-            engine = await self._start(login)
+            engine = await self._start(login, owner)
             try:
                 await self._await_ready(engine)
             except BaseException:
@@ -214,40 +228,68 @@ class GuestEngines:
                 raise
             return engine
 
-    async def _start(self, login: str) -> Engine:
+    async def _start(self, login: str, owner: bool = False) -> Engine:
+        # Checked at every start, never remembered: a pasta upgraded or removed since the last
+        # one changes the answer.
+        reason = await asyncio.to_thread(guest_confine.problem)
+        if reason:
+            message = guest_confine.REFUSAL.format(reason=reason)
+            logger.warning("guest engine for %s not started: %s", login, message)
+            raise EngineError(503, "unsafe_box", message)
         async with self._spawn:
-            while len(self._engines) >= max(1, self._config.guest_engines_max):
-                idle = [e for e in self._engines.values() if e.busy == 0]
+            # The limit is the friends': four of them streaming never keep the owner out.
+            while not owner and len(guests := [e for e in self._engines.values() if not e.owner]) \
+                    >= max(1, self._config.guest_engines_max):  # fmt: skip
+                idle = [e for e in guests if e.busy == 0]
                 if not idle:
-                    raise EngineError(503, "engines_busy",
-                                      "too many assistants are running; try again shortly")
+                    raise EngineError(
+                        503, "engines_busy", "too many assistants are running; try again shortly"
+                    )
                 oldest = min(idle, key=lambda e: e.last_used)
                 self._forget(oldest)
                 await self._stop(oldest)
             root = Path(self._config.guest_engine_root or DEFAULT_ROOT).expanduser()
             home = root / login_dir(login)
             engine = Engine(login, secrets.token_urlsafe(24), secrets.token_urlsafe(32),
-                            _free_port(), home)  # fmt: skip
-            base = f"http://127.0.0.1:{self._config.guest_port}/as/{engine.key}"
+                            _free_port(), home, owner=owner)  # fmt: skip
+            base = f"http://127.0.0.1:{self._config.confined_port}/as/{engine.key}"
             config_home = home / ".openjarvis"
             _write_private(config_home / "config.toml",
                            toml_config(base=base, api_key=engine.api_key))  # fmt: skip
             # No XDG_* here: the engine resolves its folder as OPENJARVIS_HOME first, and an
-            # inherited XDG_DATA_HOME would otherwise move it into the owner's own data.
-            env = {"PATH": os.environ.get("PATH", ""), "LANG": os.environ.get("LANG", "C.UTF-8"),
+            # inherited XDG_DATA_HOME would otherwise move it into the owner's own data. The
+            # sandbox's PATH is its own; nothing of the owner's environment goes in.
+            env = {"LANG": os.environ.get("LANG", "C.UTF-8"),
                    "HOME": str(home), "OPENJARVIS_HOME": str(config_home)}  # fmt: skip
-            # Truncated at each start: the log is for the last run's failure, not a history.
-            with open(home / "engine.log", "wb") as log:
-                try:
+            argv = self._argv(engine.port)
+            try:
+                # The same path inside as out, so the config the door wrote reads as written.
+                engine.confined = await guest_confine.confine_off_loop(
+                    argv, writable=home, mount_at=str(home), env=env,
+                    ro_binds=guest_confine.runtime_binds(argv[0]),
+                    ports=[self._config.confined_port], listen=engine.port,
+                )  # fmt: skip
+            except guest_confine.Refused as exc:
+                logger.warning("guest engine for %s not started: %s", login, exc)
+                raise EngineError(503, "unsafe_box", str(exc)) from exc
+            try:
+                # Truncated at each start: the log is for the last run's failure, not a history.
+                # The owner's own engine is his box's: only a friend's runs under limits.
+                argv, run_env = (engine.confined.argv, engine.confined.env) if owner else \
+                    await engine.confined.limited()  # fmt: skip
+                with open(home / "engine.log", "wb") as log:
                     engine.proc = await asyncio.create_subprocess_exec(
-                        *self._argv(engine.port), env=env, cwd=home,
+                        *argv, env=run_env, cwd=home,
                         stdin=asyncio.subprocess.DEVNULL, stdout=log, stderr=log,
                         start_new_session=True,
                     )  # fmt: skip
-                except OSError as exc:
-                    logger.warning("guest engine for %s did not start: %s", login, exc)
-                    raise EngineError(503, "engine_failed",
-                                      "the assistant could not start") from exc  # fmt: skip
+            except BaseException as exc:  # a cancelled start too: the bridge goes with it
+                engine.confined.close()
+                if not isinstance(exc, OSError):
+                    raise
+                logger.warning("guest engine for %s did not start: %s", login, exc)
+                raise EngineError(503, "engine_failed",
+                                  "the assistant could not start") from exc  # fmt: skip
             self._engines[login] = engine
             self._by_key[engine.key] = login
             return engine
@@ -283,16 +325,21 @@ class GuestEngines:
 
     async def _stop(self, engine: Engine) -> None:
         proc = engine.proc
-        if proc is None or proc.returncode is not None:
-            return
-        # The engine's own children (MCP clients, tools) share its session and go with it.
-        for sig, wait in ((signal.SIGTERM, STOP_GRACE_S), (signal.SIGKILL, 5.0)):
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(proc.pid, sig)
-            with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(proc.wait(), wait)
-            if proc.returncode is not None:
+        try:
+            if proc is None:
                 return
+            # pasta, bwrap and the engine's children share this group, and go with it. The
+            # SIGKILL goes even once pasta has exited: bwrap ignores SIGTERM, and an older pasta
+            # (Debian's 2025-05) leaves it running; bwrap's own child goes with it
+            # (--die-with-parent), and the engine's port with them.
+            for sig, wait in ((signal.SIGTERM, STOP_GRACE_S), (signal.SIGKILL, 5.0)):
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, sig)
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(proc.wait(), wait)
+        finally:
+            if engine.confined is not None:
+                engine.confined.close()
 
     def _ensure_reaper(self) -> None:
         if self._reaper is None or self._reaper.done():
@@ -334,11 +381,16 @@ class GuestEngines:
             "access-control-max-age": "600",
         })  # fmt: skip
 
-    async def proxy(self, request: Request, login: str) -> Response:
+    async def proxy(self, request: Request, login: str, owner: bool = False) -> Response:
         """`/agent/<rest>` to the login's engine, streamed both ways. The caller is already
         judged (owner, or a listed guest with sharing on)."""
+        too_large = JSONResponse({"error": {"type": "too_large",
+                                            "message": f"over {AGENT_BODY_BYTES} bytes"}},
+                                 status_code=413)  # fmt: skip
+        if int(request.headers.get("content-length", "0") or "0") > AGENT_BODY_BYTES:
+            return too_large
         try:
-            engine = await self._acquire(login)
+            engine = await self._acquire(login, owner)
         except EngineError as exc:
             return JSONResponse({"error": {"message": exc.message, "type": exc.kind}},
                                 status_code=exc.status)  # fmt: skip
@@ -360,20 +412,39 @@ class GuestEngines:
             if name in request.headers:
                 headers[name] = request.headers[name]
         has_body = "content-length" in request.headers or "transfer-encoding" in request.headers
+
+        over = False
+
+        async def capped() -> AsyncIterator[bytes]:
+            nonlocal over
+            seen = 0
+            async for chunk in request.stream():
+                seen += len(chunk)
+                if seen > AGENT_BODY_BYTES:
+                    over = True  # httpx may wrap what this raises
+                    raise _TooLarge
+                yield chunk
+
         try:
             upstream = await self._http.send(
                 self._http.build_request(
                     request.method, f"http://127.0.0.1:{engine.port}{path}{query}",
-                    headers=headers, content=request.stream() if has_body else None,
+                    headers=headers, content=capped() if has_body else None,
                 ),
                 stream=True,
             )  # fmt: skip
-        except (httpx.HTTPError, OSError) as exc:
+        except (_TooLarge, httpx.HTTPError, OSError) as exc:
             release()
+            if over:
+                return too_large
             logger.warning("guest engine for %s: %s", login, type(exc).__name__)
             return JSONResponse(
-                {"error": {"message": "the assistant did not answer",
-                           "type": "engine_unreachable"}},
+                {
+                    "error": {
+                        "message": "the assistant did not answer",
+                        "type": "engine_unreachable",
+                    }
+                },
                 status_code=502,
             )
         except BaseException:
@@ -400,5 +471,4 @@ class GuestEngines:
         return StreamingResponse(body(), status_code=upstream.status_code, headers=out)
 
 
-__all__ = ["APP_ORIGINS", "EngineError", "GuestEngines", "guest_may", "login_dir",
-           "toml_config"]
+__all__ = ["APP_ORIGINS", "EngineError", "GuestEngines", "guest_may", "login_dir", "toml_config"]
