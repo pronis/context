@@ -23,6 +23,7 @@ import asyncio
 import contextlib
 import functools
 import importlib.util
+import inspect
 import logging
 import os
 import shutil
@@ -76,6 +77,10 @@ def _load(root: Path) -> ModuleType:
         raise Refused(f"the composition's sandbox did not load ({exc})") from exc
     finally:
         sys.path[:] = saved
+    if "listen" not in inspect.signature(module.bwrap_argv).parameters:
+        # The root and this repo update separately; until the root's own update lands, refuse.
+        sys.modules.pop("pronis_sandbox", None)
+        raise Refused("the composition's sandbox is older than this door; update the box")
     return module
 
 
@@ -145,14 +150,8 @@ def confine(
         argv = sb.bwrap_argv(
             list(cmd), writable, INTERNET, env=dict(env), ro_binds=binds,
             bridge=(from_bridge, list(ports)),
-            mount_at=mount_at or sb.SANDBOX_ROOT, home=mount_at or "/tmp",
+            mount_at=mount_at or sb.SANDBOX_ROOT, home=mount_at or "/tmp", listen=listen,
         )  # fmt: skip
-        if listen is not None:
-            # sandbox.py forwards no port in either direction; this one is host to sandbox
-            # only, on the host's loopback.
-            at = argv.index("--tcp-ports") + 1
-            assert argv[at] == "none", argv[at]
-            argv[at] = f"127.0.0.1/{listen}"
     except BaseException as exc:
         scope.close()
         if isinstance(exc, sb.SandboxRefused):

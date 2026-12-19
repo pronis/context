@@ -6,6 +6,7 @@ pasta exist) the live escape attempts from inside."""
 from __future__ import annotations
 
 import json
+import os
 import socket
 import sys
 import threading
@@ -39,7 +40,7 @@ def composition_root(monkeypatch) -> None:
     """The root holding `machine/bench/sandbox.py`: where this checkout sits inside it, or,
     for a worktree of this repo, the live checkout this repo's git dir belongs to."""
     here = Path(__file__).resolve().parents[1]
-    if (here / ".git").is_dir():
+    if (here / ".git").is_dir() or os.environ.get("PRONIS_ROOT"):
         return
     git = (here / ".git").read_text().split("gitdir:")[1].strip()
     live = Path(git).resolve().parents[2]  # <live>/.git/worktrees/<name> -> <live>
@@ -132,6 +133,21 @@ def test_loading_the_sandbox_leaves_sys_path_as_it_was():
     guest_confine._load.cache_clear()
     guest_confine._load(guest_confine.pronis_root())
     assert sys.path == before
+
+
+def test_a_root_older_than_this_door_is_refused_not_half_used(tmp_path, monkeypatch):
+    bench = tmp_path / "machine" / "bench"
+    bench.mkdir(parents=True)
+    (bench / "sandbox.py").write_text("def pasta_problem():\n    return None\n\n"
+                                      "def bwrap_argv(cmd, repo_copy, egress_allowlist=()):\n"
+                                      "    return list(cmd)\n")  # fmt: skip
+    monkeypatch.setenv("PRONIS_ROOT", str(tmp_path))
+    guest_confine._load.cache_clear()
+    try:
+        assert "older than this door" in (guest_confine.problem() or "")
+        assert "pronis_sandbox" not in sys.modules
+    finally:
+        guest_confine._load.cache_clear()
 
 
 # -- a box that cannot hold the sandbox -------------------------------------------------------
