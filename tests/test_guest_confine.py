@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import subprocess
 import sys
 import threading
 import urllib.request
@@ -375,5 +376,13 @@ async def test_an_engine_runs_confined_for_a_login_and_is_reached_from_the_door(
     # Stopping the door stops the sandbox, pasta included: the engine's port stops answering.
     await app.state.engines.close()
     assert await gone(engine.proc.pid)
-    with pytest.raises(OSError), socket.create_connection(("127.0.0.1", engine.port), timeout=2):
-        pass
+    try:
+        socket.create_connection(("127.0.0.1", engine.port), timeout=2).close()
+    except OSError:
+        return
+    held = subprocess.run(["ss", "-ltnpH", f"sport = :{engine.port}"],
+                          capture_output=True, text=True).stdout  # fmt: skip
+    ps = subprocess.run(["ps", "-eo", "pid,pgid,sid,stat,args"], capture_output=True, text=True)
+    group = "\n".join(line for line in ps.stdout.splitlines()
+                      if any(w in line for w in ("pasta", "bwrap", "serve --host")))  # fmt: skip
+    pytest.fail(f"port {engine.port} still answers after the door stopped:\n{held}\n{group}")
