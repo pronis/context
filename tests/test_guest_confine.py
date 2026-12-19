@@ -117,14 +117,25 @@ def test_a_folder_that_covers_a_denied_root_is_refused(tmp_path, monkeypatch):
         guest_confine.confine(["/usr/bin/true"], writable=Path.home(), env={})
 
 
-def test_a_venv_program_mounts_its_project_and_its_interpreter_root(tmp_path):
+def test_a_venv_program_mounts_its_venv_its_source_and_its_interpreter_root(tmp_path):
+    # The project's other files (.git and its private branches, notes, builds) stay out: a
+    # friend's program reads the engine's code, never its history.
     base = Path.home() / ".local" / "share" / "uv" / "python" / "cpython-3.12-linux"
-    venv = tmp_path / "engine" / ".venv"
+    project = tmp_path / "engine"
+    venv = project / ".venv"
     (venv / "bin").mkdir(parents=True)
+    (project / "src").mkdir()
+    (project / ".git").mkdir()
     (venv / "pyvenv.cfg").write_text(f"home = {base}/bin\nimplementation = CPython\n")
+    site = venv / "lib" / "python3.12" / "site-packages"
+    site.mkdir(parents=True)
+    (site / "_editable_impl_openjarvis.pth").write_text(f"{project / 'src'}\n")
+    (site / "_virtualenv.pth").write_text("import _virtualenv\n")
+    (site / "gone.pth").write_text(f"# a comment\n{tmp_path / 'missing'}\n\n")
 
     assert guest_confine.runtime_binds(str(venv / "bin" / "jarvis")) == [
-        tmp_path / "engine",
+        venv,
+        project / "src",
         base.parent,
     ]
     assert guest_confine.runtime_binds("/usr/bin/python3") == []

@@ -140,13 +140,21 @@ class Confined:
 
 
 def runtime_binds(program: str) -> list[Path]:
-    """What a program installed in a uv venv needs read-only to run: its project (the venv
-    and the source its `.pth` names) and the interpreter root the venv links into."""
+    """What a program installed in a uv venv needs read-only to run: the venv, the source
+    folders its `.pth` files name (an editable install), and the interpreter root the venv
+    links into. Never the whole project: its `.git` holds every branch, private ones too."""
     exe = Path(program)
     binds: list[Path] = []
     if exe.parent.name == "bin" and (exe.parent.parent / "pyvenv.cfg").is_file():
         venv = exe.parent.parent
-        binds.append(venv.parent)
+        binds.append(venv)
+        for pth in sorted(venv.glob("lib/python*/site-packages/*.pth")):
+            for line in pth.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if line and not line.startswith(("#", "import ", "import\t")):
+                    folder = (pth.parent / line).resolve()
+                    if folder.is_dir() and not folder.is_relative_to(venv):
+                        binds.append(folder)
         cfg = (venv / "pyvenv.cfg").read_text(encoding="utf-8").splitlines()
         home = next((v.strip() for k, _, v in (line.partition("=") for line in cfg)
                      if k.strip() == "home"), "")  # fmt: skip
