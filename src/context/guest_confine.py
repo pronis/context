@@ -148,10 +148,18 @@ async def _set_shared_slice() -> bool:
     try:
         proc = await asyncio.create_subprocess_exec(
             *argv, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
-        _, err = await asyncio.wait_for(proc.communicate(), 10)
-    except (OSError, TimeoutError) as exc:
+    except OSError as exc:
         logger.warning("guest slice not limited: %s", exc)
         return False
+    try:
+        _, err = await asyncio.wait_for(proc.communicate(), 10)
+    except TimeoutError:
+        logger.warning("guest slice not limited: the user manager did not answer in 10 s")
+        return False
+    finally:  # a hung manager leaves no systemctl behind, timed out or cancelled
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
     if proc.returncode != 0:
         logger.warning("guest slice not limited: %s", err.decode(errors="replace").strip()[-200:])
     return proc.returncode == 0

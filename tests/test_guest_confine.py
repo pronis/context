@@ -484,6 +484,21 @@ async def test_a_user_manager_that_does_not_answer_leaves_the_program_as_it_is(m
     assert await confined.limited() == (["/usr/bin/true"], {"PATH": "/x"})
 
 
+async def test_a_manager_that_hangs_leaves_no_systemctl_behind(tmp_path, monkeypatch):
+    # A wedged user manager makes `systemctl` hang: each friend's start must not leave one.
+    (tmp_path / "pid").touch()
+    fake = tmp_path / "systemctl"
+    fake.write_text(f"#!/bin/sh\necho $$ > {tmp_path / 'pid'}\nexec sleep 60\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    wait_for = asyncio.wait_for
+    monkeypatch.setattr(asyncio, "wait_for", lambda aw, _t: wait_for(aw, 0.3))
+    assert await guest_confine._set_shared_slice() is False
+    pid = int((tmp_path / "pid").read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
 def test_a_pth_naming_the_checkout_never_mounts_it(tmp_path):
     checkout = tmp_path / "engine"
     site = checkout / ".venv/lib/python3.12/site-packages"
