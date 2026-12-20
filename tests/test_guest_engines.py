@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shlex
 import sys
 from dataclasses import replace
@@ -242,6 +243,33 @@ async def test_a_wrong_key_is_404_and_the_right_key_is_its_login_whatever_the_he
     assert dropped.status_code == 403
 
 
+def test_a_login_in_a_log_is_a_short_stable_hash():
+    tag = guest_engines.login_tag("Friend@Github")
+
+    assert tag == guest_engines.login_tag("friend@github")  # the same person, however typed
+    assert re.fullmatch(r"[0-9a-f]{10}", tag)
+    assert tag != guest_engines.login_tag(OTHER)
+    assert "friend" not in tag
+
+
+async def test_a_friends_email_is_in_no_engine_log_line(make_door, sharing, monkeypatch, caplog):
+    caplog.set_level("DEBUG")
+    app = make_door(
+        guest_engine_command=f"{shlex.quote(sys.executable)} -c 'import sys; sys.exit(3)'"
+    )
+    failed = await agent(app)  # the engine exits: the failure is logged with its log tail
+    monkeypatch.setattr("context.guest_confine.limits_problem", lambda: "no pids")
+    sharing(guests={OTHER: {"daily_tokens": 100}})
+    refused = await agent(app, login=OTHER)
+
+    assert (failed.status_code, refused.status_code) == (503, 503)
+    lines = [r.getMessage() for r in caplog.records if "guest engine for" in r.getMessage()]
+    assert len(lines) >= 2, "the capture saw nothing, so its silence proves nothing"
+    assert not [line for line in lines if FRIEND in line or OTHER in line], lines
+    assert any(guest_engines.login_tag(FRIEND) in line for line in lines)
+    assert any(guest_engines.login_tag(OTHER) in line for line in lines)
+
+
 async def test_a_failed_start_is_503_engine_failed(make_door, sharing, tmp_path):
     app = make_door(
         guest_engine_command=f"{shlex.quote(sys.executable)} -c 'import sys; sys.exit(3)'"
@@ -333,6 +361,34 @@ async def test_friends_filling_every_slot_never_keep_the_owner_from_his_assistan
     assert owner.status_code == 200, owner.text
     # Only the friends' engines went through the limits; his own never does.
     assert len(guest_confine.Confined.limited.friends) == 2
+
+
+async def test_a_friend_is_refused_while_limits_cannot_be_set_and_the_owner_is_not(
+    make_door, sharing, monkeypatch
+):
+    monkeypatch.setattr("context.guest_confine.limits_problem", lambda: "cpu is not delegated")
+    app = make_door()
+    friend = await agent(app)
+    owner = await agent(app, login="boss@github")
+
+    assert friend.status_code == 503 and friend.json()["error"]["type"] == "unsafe_box"
+    assert "cpu is not delegated" in friend.json()["error"]["message"]
+    assert owner.status_code == 200, owner.text
+    assert FRIEND not in app.state.engines._engines
+
+
+async def test_a_limited_that_refuses_after_the_check_is_still_a_503(
+    make_door, sharing, monkeypatch
+):
+    async def refuse(self):
+        raise guest_confine.Refused("the user manager did not answer")
+
+    monkeypatch.setattr("context.guest_confine.Confined.limited", refuse)
+    app = make_door()
+    friend = await agent(app)
+
+    assert friend.status_code == 503 and friend.json()["error"]["type"] == "unsafe_box"
+    assert FRIEND not in app.state.engines._engines
 
 
 async def test_an_upload_past_the_cap_is_refused_whether_or_not_it_says_its_length(

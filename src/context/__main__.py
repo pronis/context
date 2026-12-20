@@ -131,6 +131,10 @@ def listen(port: int, what: str) -> socket.socket | None:
 def confined_listener(port: int) -> socket.socket | None:
     """The listener guest programs reach, or None; then every guest program is refused, since
     whatever holds the port would get each engine's key."""
+    if not 0 < port < 65536:  # 0 would bind any free port while every engine's config names :0
+        guest_confine.door_missing = f"PRONIS_CONFINED_PORT={port} is not a port, so the guest" \
+                                     " programs have no door"
+        return None
     sock = listen(port, "the guest programs' door")
     if sock is None:
         guest_confine.door_missing = f"port {port}, the guest programs' door, is held by another" \
@@ -156,7 +160,8 @@ async def serve(config: Config) -> None:
     web = listen(config.web_port, "the web door") if config.web_port else None
     confined = confined_listener(config.confined_port)
     if web:
-        guests = web_door(guests, config.web_port, config.web_origin, owner)
+        guests = web_door(guests, config.web_port, config.web_origin, owner,
+                          config.web_door_secret)
     if confined:
         guests = confined_door(guests, config.confined_port)
     door = _QuietServer(door_config(guests, config.guest_port, config.door_drain_s))

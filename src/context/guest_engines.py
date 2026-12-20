@@ -109,6 +109,14 @@ def guest_may(method: str, path: str) -> bool:
     return method in ("GET", "HEAD") or GUEST_WRITES.fullmatch(path) is not None
 
 
+def login_tag(login: str) -> str:
+    """What a log line says in place of a friend's email: ten hex digits of its hash, stable, so
+    the owner can follow one friend through the log without the log spelling out who it is.
+    Unsalted: whoever holds a candidate email can find its tag, so it hides a friend only from a
+    log reader with no list of friends."""
+    return hashlib.sha256(login.strip().lower().encode()).hexdigest()[:10]
+
+
 def login_dir(login: str) -> str:
     """A folder name for a login that cannot climb out of the root or collide with another."""
     safe = re.sub(r"\.{2,}", "_", re.sub(r"[^a-z0-9._@-]", "_", login.lower())).lstrip(".")
@@ -231,10 +239,12 @@ class GuestEngines:
     async def _start(self, login: str, owner: bool = False) -> Engine:
         # Checked at every start, never remembered: a pasta upgraded or removed since the last
         # one changes the answer.
-        reason = await asyncio.to_thread(guest_confine.problem)
+        # A friend's program also needs its limits; his own engine runs outside every limit.
+        reason = await asyncio.to_thread(guest_confine.problem if owner
+                                         else guest_confine.friend_problem)
         if reason:
             message = guest_confine.REFUSAL.format(reason=reason)
-            logger.warning("guest engine for %s not started: %s", login, message)
+            logger.warning("guest engine for %s not started: %s", login_tag(login), message)
             raise EngineError(503, "unsafe_box", message)
         async with self._spawn:
             # The limit is the friends': four of them streaming never keep the owner out.
@@ -268,9 +278,10 @@ class GuestEngines:
                     argv, writable=home, mount_at=str(home), env=env,
                     ro_binds=guest_confine.runtime_binds(argv[0]),
                     ports=[self._config.confined_port], listen=engine.port,
+                    etc=None if owner else guest_confine.GUEST_ETC,
                 )  # fmt: skip
             except guest_confine.Refused as exc:
-                logger.warning("guest engine for %s not started: %s", login, exc)
+                logger.warning("guest engine for %s not started: %s", login_tag(login), exc)
                 raise EngineError(503, "unsafe_box", str(exc)) from exc
             try:
                 # Truncated at each start: the log is for the last run's failure, not a history.
@@ -285,9 +296,12 @@ class GuestEngines:
                     )  # fmt: skip
             except BaseException as exc:  # a cancelled start too: the bridge goes with it
                 engine.confined.close()
+                if isinstance(exc, guest_confine.Refused):
+                    logger.warning("guest engine for %s not started: %s", login_tag(login), exc)
+                    raise EngineError(503, "unsafe_box", str(exc)) from exc
                 if not isinstance(exc, OSError):
                     raise
-                logger.warning("guest engine for %s did not start: %s", login, exc)
+                logger.warning("guest engine for %s did not start: %s", login_tag(login), exc)
                 raise EngineError(503, "engine_failed",
                                   "the assistant could not start") from exc  # fmt: skip
             self._engines[login] = engine
@@ -306,7 +320,8 @@ class GuestEngines:
                 pass
             await asyncio.sleep(0.1)
         tail = self._log_tail(engine)
-        logger.warning("guest engine for %s failed (exit %s); log tail:\n%s", engine.login,
+        logger.warning("guest engine for %s failed (exit %s); log tail:\n%s",
+                       login_tag(engine.login),
                        engine.proc.returncode if engine.proc else None, tail)  # fmt: skip
         raise EngineError(503, "engine_failed", "the assistant did not start; try again shortly")
 
@@ -389,6 +404,13 @@ class GuestEngines:
                                  status_code=413)  # fmt: skip
         if int(request.headers.get("content-length", "0") or "0") > AGENT_BODY_BYTES:
             return too_large
+        if {"", ".", ".."} & set(request.url.path.split("/")[1:-1]) or request.url.path.endswith(
+            ("/.", "/..")
+        ):
+            # The doors judge the path as written; the engine's client would collapse the dots
+            # and its router may fold an empty segment.
+            return JSONResponse({"error": {"type": "not_found", "message": "not found"}},
+                                status_code=404)  # fmt: skip
         try:
             engine = await self._acquire(login, owner)
         except EngineError as exc:
@@ -437,7 +459,7 @@ class GuestEngines:
             release()
             if over:
                 return too_large
-            logger.warning("guest engine for %s: %s", login, type(exc).__name__)
+            logger.warning("guest engine for %s: %s", login_tag(login), type(exc).__name__)
             return JSONResponse(
                 {
                     "error": {
@@ -471,4 +493,5 @@ class GuestEngines:
         return StreamingResponse(body(), status_code=upstream.status_code, headers=out)
 
 
-__all__ = ["APP_ORIGINS", "EngineError", "GuestEngines", "guest_may", "login_dir", "toml_config"]
+__all__ = ["APP_ORIGINS", "EngineError", "GuestEngines", "guest_may", "login_dir", "login_tag",
+           "toml_config"]

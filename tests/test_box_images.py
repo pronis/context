@@ -12,7 +12,7 @@ import pytest
 
 import tests.test_box_lane as lane
 from context.boxes import PNG_MAGIC
-from context.guests import create_guest_app
+from context.guests import create_guest_app, read_sharing
 from context.own import OwnerDoor
 from tests.test_box_lane import CHAT, KEY, OWNER, QWEN, Tiiny, box_chat
 from tests.test_guest_door import LOGIN, SHARING, chat, talk, within
@@ -230,3 +230,33 @@ async def test_an_image_a_job_asks_for_waits_as_background(owner, tiiny, box_on,
                                        json={"prompt": "a cat"}))  # fmt: skip
     assert response.status_code == 200
     assert (asked, owners) == ([False], [])
+
+
+def with_media_cap(sharing_file, cap) -> None:
+    kept = json.loads(sharing_file.read_text())
+    sharing_file.write_text(json.dumps({**kept, "daily_media": cap}))
+
+
+async def test_images_count_per_login_and_stop_at_the_media_cap(
+    door, images_lent, tiiny, sharing_file
+):
+    with_media_cap(sharing_file, 2)
+    async with talk(door) as g:
+        seen = [await within(g.post(IMAGES, headers=LOGIN, json={"prompt": "x"})) for _ in range(3)]
+        other = await within(g.post(IMAGES, json={"prompt": "x"}, headers={
+            "tailscale-user-login": "other@github"}))
+
+    assert [r.status_code for r in seen] == [200, 200, 429]
+    assert seen[2].json()["error"]["code"] == "daily_media_cap"
+    assert "cap reached" in seen[2].json()["error"]["message"]
+    assert len(drawn(tiiny)) == 2  # the refused one never reached the box
+    assert other.status_code == 403  # not a guest: refused before any count
+    # the day's token cap never saw them
+    assert door.state.usage.spent_today(LOGIN["tailscale-user-login"]) == 0
+
+
+def test_the_media_cap_defaults_to_fifty_and_ignores_nonsense(sharing_file):
+    sharing_file.write_text(json.dumps({**SHARING, "daily_media": "lots"}))
+    assert read_sharing().daily_media == 50
+    sharing_file.write_text(json.dumps({**SHARING, "daily_media": 3}))
+    assert read_sharing().daily_media == 3

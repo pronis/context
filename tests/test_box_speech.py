@@ -308,6 +308,30 @@ async def test_a_guest_the_box_is_lent_to_hears_it_and_is_transcribed(door, lent
     assert all("tailscale-user-login" not in r.headers for r in tiiny.seen)
 
 
+async def test_speech_and_transcription_share_one_daily_media_count(
+    door, lent, tiiny, sharing_file
+):
+    tiiny.run(TTS)
+    sharing_file.write_text(json.dumps({**json.loads(sharing_file.read_text()), "daily_media": 2}))
+    async with talk(door) as g:
+        first = await within(g.post(SPEECH, headers=LOGIN, json={"input": "Bonjour"}))
+        second = await within(g.post(TRANSCRIBE, headers=LOGIN,
+                                     files={"file": ("clip.wav", WAV, "audio/wav")}))
+        third = await within(g.post(SPEECH, headers=LOGIN, json={"input": "Bonjour"}))
+
+    assert [first.status_code, second.status_code, third.status_code] == [200, 200, 429]
+    assert third.json()["error"]["code"] == "daily_media_cap"
+    assert door.state.usage.spent_today(LOGIN["tailscale-user-login"]) == 0
+
+
+async def test_the_owners_own_speech_is_never_counted(owner, tiiny, box_on, sharing_file):
+    tiiny.run(TTS)
+    async with talk(owner) as c:
+        done = [await within(c.post(SPEECH, headers=OWNER, json={"input": "x"})) for _ in range(3)]
+
+    assert [r.status_code for r in done] == [200] * 3
+
+
 async def test_a_guest_gets_no_speech_when_the_box_is_not_lent(door, box_on, tiiny, sharing_file):
     sharing_file.write_text(json.dumps(SHARING))
     async with talk(door) as g:

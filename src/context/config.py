@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from context import pronis
@@ -73,6 +73,9 @@ class Config:
     # port, 0 for none, and the site's origin (`https://<domain>`), which its page calls from.
     web_port: int = 0
     web_origin: str = ""
+    # What Caddy adds as `X-Door-Secret` on every request it forwards; the web listener refuses
+    # a request without it, and every request while it is empty. Never in a repr or a log.
+    web_door_secret: str = field(default="", repr=False)
     # Seconds `OwnLane` waits for another box's door to say how busy it is before it keeps
     # today's order for that pick.
     own_load_s: float = 1.0
@@ -191,6 +194,7 @@ class Config:
             own_load_s=float(pronis.env_in(env, "PRONIS_OWN_LOAD_S", "1.0")),
             web_port=int(pronis.env_in(env, "PRONIS_WEB_PORT", "0")),
             web_origin=pronis.env_in(env, "PRONIS_WEB_ORIGIN", "").rstrip("/"),
+            web_door_secret=pronis.env_in(env, "PRONIS_WEB_DOOR_SECRET", "").strip(),
             door_drain_s=float(pronis.env_in(env, "PRONIS_GUEST_DRAIN_S", DEFAULT_DOOR_DRAIN_S)),
             llama_backend=pronis.env_in(env, "PRONIS_LLAMA_BACKEND", "127.0.0.1:18713"),
             searxng=pronis.env_in(env, "PRONIS_SEARXNG_URL", "http://127.0.0.1:18711").rstrip("/"),

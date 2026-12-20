@@ -1087,6 +1087,27 @@ async def test_a_lent_researchs_own_calls_do_not_count_against_the_login(
     assert (refused.status_code, refused.json()["error"]["code"]) == (429, "busy")
 
 
+async def test_a_lent_researchs_calls_are_limited_per_login_among_themselves(
+    config, owner_app, sharing, model
+):
+    # The key lifts a step from the guest's own count, not from every count: a research child
+    # sending steps in parallel is held to the same requests per login, among its own.
+    researcher = guest_research.Researcher("http://127.0.0.1:18710", LOGIN_HEADER)
+    door = create_guest_app(
+        config, owner_app.state.gate, owner_app.state.client, researcher=researcher
+    )
+    child = {**LOGIN, guest_research.KEY_HEADER: researcher.key}
+    async with talk(door) as guest:
+        first = asyncio.ensure_future(guest.post(CHAT, headers=child, json=chat("slow")))
+        await settle()
+        second = await within(guest.post(CHAT, headers=child, json=chat()))
+        model.go.set()
+        answered = await within(first)
+
+    assert (second.status_code, second.json()["error"]["code"]) == (429, "busy")
+    assert answered.status_code == 200
+
+
 async def test_the_model_learns_what_it_is_and_where_it_runs(door, sharing, model):
     plain = chat()
     with_system = chat()

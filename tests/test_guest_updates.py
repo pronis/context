@@ -10,6 +10,7 @@ from dataclasses import replace
 import httpx
 import pytest
 
+from context.guest_engines import login_tag
 from context.guests import Gate, create_guest_app
 from context.name import NAME
 
@@ -50,7 +51,8 @@ async def test_a_guest_gets_the_manifest_and_the_installer_and_the_check_is_logg
     assert manifest.json() == LATEST
     assert installer.status_code == 200
     assert installer.content == b"MZ installer"
-    assert "guest app check: friend@github runs 1.0.5" in caplog.text
+    assert f"guest app check: {login_tag('friend@github')} runs 1.0.5" in caplog.text
+    assert "friend@github" not in caplog.text
 
 
 async def test_a_manifest_is_never_answered_from_a_cache(door, folder):

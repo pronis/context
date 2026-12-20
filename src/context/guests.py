@@ -97,6 +97,9 @@ DEFAULT_MAX_BODY_BYTES = 4 * 1024 * 1024
 DEFAULT_REQUESTS_PER_LOGIN = 1
 # Web searches one login may run a day through the host's SearXNG (`GET /v1/search`).
 DEFAULT_DAILY_SEARCHES = 200
+# Speech and image calls one login may make a day: they spend no tokens, so the token cap
+# cannot bound them (`POST /v1/audio/*`, `POST /v1/images/generations`).
+DEFAULT_DAILY_MEDIA = 50
 # Under `priority: turns`, owner requests started while a guest waits before the guest goes.
 DEFAULT_GUEST_TURN_AFTER = 3
 # A guest still queued after this long is told so, rather than left waiting.
@@ -218,6 +221,7 @@ class Sharing:
     gpu_unload: bool = True  # another program taking the card unloads the model, once
     gpu_ignore: tuple[str, ...] = ()  # programs the owner knows are fine on the card
     daily_searches: int = DEFAULT_DAILY_SEARCHES  # per login, through `GET /v1/search`
+    daily_media: int = DEFAULT_DAILY_MEDIA  # per login, speech and image calls together
     # Memoryfield categories lent read-only at `POST /mcp`; `[]` lends none.
     pages: tuple[str, ...] = guest_pages.DEFAULT_PAGES
     # The owner's research lent as the `research` tool at `POST /mcp` (`guest_research`).
@@ -349,6 +353,7 @@ def read_sharing(path: Path | None = None) -> Sharing:
         max_body_bytes=_positive(raw.get("max_body_bytes")) or DEFAULT_MAX_BODY_BYTES,
         requests_per_login=_positive(raw.get("requests_per_login")) or DEFAULT_REQUESTS_PER_LOGIN,
         daily_searches=_positive(raw.get("daily_searches")) or DEFAULT_DAILY_SEARCHES,
+        daily_media=_positive(raw.get("daily_media")) or DEFAULT_DAILY_MEDIA,
         pages=guest_pages.categories_of(raw.get("pages")),
         research=raw.get("research") is not False,
         speech=raw.get("speech") is not False,
@@ -438,6 +443,10 @@ class GuestUsage:
         self._db.execute(
             "CREATE TABLE IF NOT EXISTS guest_searches (day TEXT NOT NULL, login TEXT NOT NULL)"
         )
+        # One row per speech or image call: the day and the login, never the content.
+        self._db.execute(
+            "CREATE TABLE IF NOT EXISTS guest_media (day TEXT NOT NULL, login TEXT NOT NULL)"
+        )
         self._db.commit()
 
     def close(self) -> None:
@@ -471,6 +480,18 @@ class GuestUsage:
         day = (now or datetime.now(UTC)).date().isoformat()
         (count,) = self._db.execute(
             "SELECT COUNT(*) FROM guest_searches WHERE day = ? AND login = ?", (day, login)
+        ).fetchone()
+        return int(count)
+
+    def add_media(self, login: str, now: datetime | None = None) -> None:
+        day = (now or datetime.now(UTC)).date().isoformat()
+        self._db.execute("INSERT INTO guest_media VALUES (?, ?)", (day, login))
+        self._db.commit()
+
+    def media_today(self, login: str, now: datetime | None = None) -> int:
+        day = (now or datetime.now(UTC)).date().isoformat()
+        (count,) = self._db.execute(
+            "SELECT COUNT(*) FROM guest_media WHERE day = ? AND login = ?", (day, login)
         ).fetchone()
         return int(count)
 
@@ -870,6 +891,10 @@ def search_params(query: dict[str, str]) -> dict[str, str] | None:
     q = query.get("q", "").strip()
     if not q or len(q) > MAX_QUERY_CHARS:
         return None
+    # `!g`, `!!w` or `!!!w` at a word's start would route the search to an engine they picked.
+    q = " ".join(re.sub(r"(?<!\S)!+\w\S*", " ", q).split())
+    if not q:
+        return None
     params = {"q": q, "format": "json"}
     language = query.get("language", "")
     if _LANGUAGE.fullmatch(language):
@@ -916,6 +941,7 @@ def create_guest_app(
     opened: list[MemoryField | None] = []
     searcher = search_client or httpx.AsyncClient(timeout=httpx.Timeout(15.0))
     busy: dict[str, set[object]] = {}  # login -> the marks of its requests running or queued
+    steps_busy: dict[str, set[object]] = {}  # the same for a lent research's own steps
     # A lent research's model calls come back through this door as the guest who asked.
     lent_research = researcher or guest_research.Researcher(
         f"http://127.0.0.1:{config.confined_port}", LOGIN_HEADER,
@@ -938,10 +964,17 @@ def create_guest_app(
             _remember_window(found.name, n_ctx)
         return found
 
+    def media_capped(settings: Sharing, login: str) -> Response | None:
+        """Speech and images spend no tokens, so each login has a count of their own. Counted
+        before the call runs, like a search: a failing box cannot be retried into a flood."""
+        if usage.media_today(login) >= settings.daily_media:
+            return _error(429, "daily speech and image cap reached", "daily_media_cap")
+        usage.add_media(login)
+        return None
+
     async def speech(request: Request, settings: Sharing, login: str) -> Response:
-        """The owner's box speaks and transcribes for a guest he lends that box to.
-        shortcut: not counted against the daily token cap beyond refusing a spent one; a
-        per-guest speech count joins `guest_usage` if someone leans on it."""
+        """The owner's box speaks and transcribes for a guest he lends that box to. Counted
+        against `daily_media`, not the daily tokens beyond refusing a spent token cap."""
         if boxes is None:
             return _error(403, "the owner does not lend speech", "speech_not_shared")
         lent_box = config.speech_box in settings.boxes
@@ -952,6 +985,8 @@ def create_guest_app(
         left = left_today(settings, login, usage.spent_today(login))
         if left is not None and left <= 0:
             return _error(429, "daily token cap reached", "daily_cap")
+        if (capped := media_capped(settings, login)) is not None:
+            return capped
         if request.url.path == "/v1/audio/speech":
             return await boxes.speak(request, name=config.speech_box, model=config.speech_model,
                                      voice=config.speech_voice, person=True)  # fmt: skip
@@ -970,6 +1005,8 @@ def create_guest_app(
         left = left_today(settings, login, usage.spent_today(login))
         if left is not None and left <= 0:
             return _error(429, "daily token cap reached", "daily_cap")
+        if (capped := media_capped(settings, login)) is not None:
+            return capped
         return await boxes.image(request, name=config.image_box, model=config.image_model,
                                  guest=None if is_owner else login,
                                  wait_s=settings.queue_wait_s, person=True)  # fmt: skip
@@ -989,7 +1026,7 @@ def create_guest_app(
             return _error(404, "no such update", "not_found")
         if path.name == "latest.json":
             # The app sends its own version, so this line is how the owner sees an update land.
-            logger.info("guest app check: %s runs %s", login,
+            logger.info("guest app check: %s runs %s", guest_engines.login_tag(login),
                         request.query_params.get("current", "unknown")[:32])  # fmt: skip
         if path.suffix == ".json":
             # A manifest's URL never changes: without this, an app's cache hides a new release.
@@ -1025,7 +1062,8 @@ def create_guest_app(
             return None
         own = replace(read_sharing(), research=True, speech=True, images=True,
                       boxes=(config.speech_box, config.image_box),
-                      guests={login: sys.maxsize}, daily_searches=sys.maxsize)  # fmt: skip
+                      guests={login: sys.maxsize}, daily_searches=sys.maxsize,
+                      daily_media=sys.maxsize)  # fmt: skip
         if request.url.path == "/mcp":
             return await pages(request, own, login)
         if request.url.path == "/v1/search":
@@ -1364,14 +1402,15 @@ def create_guest_app(
 
         # A lent research's steps come back as the guest who asked, one after another, and must
         # neither be refused for that guest's chat nor refuse it; the research itself runs one
-        # at a time for everyone, so this adds at most one request to a login.
-        if hmac.compare_digest(
+        # at a time for everyone, so this adds at most one request to a login. The steps are
+        # counted among themselves, so the key lifts them from the login's count, not from all.
+        step = hmac.compare_digest(
             request.headers.get(guest_research.KEY_HEADER, "").encode(),
             lent_research.key.encode(),
-        ):
-            marks: set[object] = set()
-        else:
-            marks = busy.setdefault(login, set())
+        )
+        counts = steps_busy if step else busy
+        marks = counts.setdefault(login, set())
+        if not step:
             # The guest's own assistant asked "what are you running on?" answered OpenRouter.
             body["messages"] = stamp_where(body["messages"], model, on_box is not None)
         if len(marks) >= settings.requests_per_login:
@@ -1386,8 +1425,8 @@ def create_guest_app(
         def unmark() -> None:
             # Only this request's mark: a late release must not free the login's next one.
             marks.discard(mark)
-            if not marks and busy.get(login) is marks:
-                del busy[login]
+            if not marks and counts.get(login) is marks:
+                del counts[login]
 
         async def answer(cancel: asyncio.Event) -> Response:
             """The model's answer once the guest holds it, and the box's slot (`Pace`) while
@@ -1777,14 +1816,25 @@ WEB_LOGIN_HEADER = b"x-forwarded-email"
 WEB_ROUTES = re.compile(r"/agent(/.*)?|/reviews|/reviews/owner|/queue", re.DOTALL)
 #: What a browser says of a request's source: the site itself, or an address typed in.
 WEB_SOURCES = (None, b"same-origin", b"none")
+#: What Caddy adds to every request it forwards, after dropping a visitor's copy: any other
+#: local program can reach the loopback port, but does not hold the secret.
+WEB_DOOR_HEADER = b"x-door-secret"
+#: The engine's connector sign-in (`/v1/connectors/<id>/oauth/...`) is wired in a later chunk.
+WEB_CONNECTOR_OAUTH = re.compile(r"/agent/v1/connectors/[^/]+/oauth(/.*)?", re.DOTALL)
 
 
-def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor | None):
+def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor | None,
+             secret: str = ""):
     """The guest door for a browser (D.209), on its own loopback port, which only oauth2-proxy
     calls. There the signed-in email is the login, checked against the same Sharing list and
     limits as a Tailscale login; the tailnet's header is dropped, and the site's own page counts
     as the app. The owner is never signed in this way: his door would be one Google password
-    from the internet. Requests on any other port pass through unchanged."""
+    from the internet. Requests on any other port pass through unchanged.
+
+    Every request there must carry `secret` as `X-Door-Secret`; with no secret set none does."""
+    if not secret:
+        logger.warning("PRONIS_WEB_DOOR_SECRET is empty: every request to the web door is refused")
+    wanted = secret.encode()
 
     async def asgi(scope, receive, send) -> None:
         if scope["type"] == "lifespan" or (scope.get("server") or (None, None))[1] != web_port:
@@ -1792,10 +1842,15 @@ def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor |
         if scope["type"] != "http":  # `/talk` is the owner's phone
             return await send({"type": "websocket.close", "code": 1008})
         given = dict(scope["headers"])
+        if not wanted or not hmac.compare_digest(given.get(WEB_DOOR_HEADER, b""), wanted):
+            return await _error(403, "not through the site", "no_door_secret")(
+                scope, receive, send)
         email = given.get(WEB_LOGIN_HEADER, b"").decode("latin-1").strip().lower()
         refusal = None
         origin = given.get(b"origin")
-        if not WEB_ROUTES.fullmatch(scope["path"]):
+        if not WEB_ROUTES.fullmatch(scope["path"]) or WEB_CONNECTOR_OAUTH.fullmatch(
+            scope["path"]
+        ):
             refusal = _error(404, "not found", "not_found")
         elif (origin is not None and origin != site_origin.encode()) or given.get(
             b"sec-fetch-site"
@@ -1806,7 +1861,7 @@ def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor |
             refusal = _error(403, "the owner uses the tailnet, not the website", "owner_on_web")
         if refusal is not None:
             return await refusal(scope, receive, send)
-        drop = (LOGIN_HEADER.encode(), WEB_LOGIN_HEADER)
+        drop = (LOGIN_HEADER.encode(), WEB_LOGIN_HEADER, WEB_DOOR_HEADER)
         headers = [(k, v) for k, v in scope["headers"] if k not in drop]
         if origin is not None:
             # The site is the app: same origin, so the door's app-only check would refuse it.

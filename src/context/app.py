@@ -812,7 +812,7 @@ def create_app(
         # `guest_sandbox_problem`: why every friend is refused now, or None (the panel's line).
         return JSONResponse(
             {"card": gate.snapshot(), "boxes": boxes, "cloud_in_flight": ledger.in_flight(),
-             "guest_sandbox_problem": await asyncio.to_thread(guest_confine.problem)}
+             "guest_sandbox_problem": await asyncio.to_thread(guest_confine.friend_problem)}
         )
 
     async def guests_busy(request: Request) -> JSONResponse:

@@ -316,6 +316,7 @@ def guest_programs_unconfined(request, monkeypatch) -> None:
     if request.node.get_closest_marker("confined"):
         return
     monkeypatch.setattr("context.guest_confine.problem", lambda: None)
+    monkeypatch.setattr("context.guest_confine.limits_problem", lambda: None)
     monkeypatch.setattr(
         "context.guest_confine.confine",
         lambda cmd, *, env, **_: guest_confine.Confined(list(cmd), dict(env)),

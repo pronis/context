@@ -45,6 +45,17 @@ REFUSAL = "this box cannot run guest assistants safely: {reason}"
 #: (`sandbox.py` says why); only a non-empty list puts the sandbox on pasta's network.
 INTERNET = ("*",)
 
+#: The entries of `/etc` a friend's program sees (read-only); the rest of the host's `/etc`
+#: (machine-id, hostname, service configs, shadow-adjacent files) is not mounted. What the
+#: engine and its research need: TLS roots, name resolution, port and protocol names, the
+#: dynamic loader, user names, the time zone.
+GUEST_ETC = (
+    "ssl", "ca-certificates", "pki", "resolv.conf", "hosts", "nsswitch.conf", "host.conf",
+    "gai.conf", "localtime", "ld.so.cache", "ld.so.conf", "ld.so.conf.d", "alternatives",
+    "passwd", "group", "mime.types", "os-release", "lsb-release", "protocols", "services",
+    "timezone", "locale.conf",
+)
+
 
 class Refused(Exception):
     """The box cannot confine this program; `str` is what the guest is told."""
@@ -134,9 +145,55 @@ LIMITS = ("MemoryMax=1G", "MemorySwapMax=0", "TasksMax=512", "CPUQuota=200%")
 GUEST_SLICE = "pronis-guests.slice"
 
 
-def limits_usable() -> bool:
+#: Where the user manager's cgroup lives; tests point these at a folder of their own.
+CGROUP_ROOT = Path("/sys/fs/cgroup")
+PROC_CGROUP = Path("/proc/self/cgroup")
+#: The controllers a friend's ceilings (LIMITS) need the user manager to hand down.
+CONTROLLERS = ("cpu", "memory", "pids")
+
+
+def _manager_cgroup() -> Path:
+    """The user manager's folder under the cgroup root: found from this process's own cgroup
+    (a login or a service sits below `user@<uid>.service`), else the usual place."""
+    uid = os.getuid()
+    unit = f"user@{uid}.service"
+    try:
+        for line in PROC_CGROUP.read_text(encoding="utf-8").splitlines():
+            path = line.partition("::")[2]
+            if f"/{unit}" in path:
+                return CGROUP_ROOT / (path.partition(f"/{unit}")[0] + f"/{unit}").lstrip("/")
+    except OSError:
+        pass
+    return CGROUP_ROOT / f"user.slice/user-{uid}.slice/{unit}"
+
+
+def limits_problem() -> str | None:
+    """Why a friend's program cannot be put under LIMITS here, or None: no systemd user
+    manager, or one whose cgroup does not delegate every controller the limits use."""
     runtime = os.environ.get("XDG_RUNTIME_DIR", "")
-    return bool(shutil.which("systemd-run") and runtime and os.path.exists(f"{runtime}/bus"))
+    if not shutil.which("systemd-run"):
+        return "systemd-run is not installed, so a friend's program has no limits"
+    if not (runtime and os.path.exists(f"{runtime}/bus")):
+        return "no systemd user manager answers, so a friend's program has no limits"
+    controllers = _manager_cgroup() / "cgroup.controllers"
+    try:
+        listed = controllers.read_text(encoding="utf-8").split()
+    except OSError as exc:
+        return f"the user manager's cgroup cannot be read ({exc.strerror or exc})"
+    missing = [c for c in CONTROLLERS if c not in listed]
+    if missing:
+        return f"the user manager's cgroup does not delegate {', '.join(missing)}"
+    return None
+
+
+def limits_usable() -> bool:
+    return limits_problem() is None
+
+
+def friend_problem() -> str | None:
+    """`problem()`, plus what only a friend's program needs: its limits. The owner's own
+    engine runs outside every limit and is judged by `problem()` alone."""
+    return problem() or limits_problem()
 
 
 async def _set_shared_slice() -> bool:
@@ -178,13 +235,15 @@ class Confined:
         self._scope.close()
 
     async def limited(self) -> tuple[list[str], dict[str, str]]:
-        """A friend's program to start: under LIMITS, inside the guests' shared slice, where the
-        box has a user manager that answers; otherwise as it is, with a warning.
+        """A friend's program to start: under LIMITS, inside the guests' shared slice. Raises
+        `Refused` when the user manager cannot set them: a friend never runs without limits.
         `systemd-run --scope` execs the sandbox itself: the pid and session stay the caller's."""
         env_program = shutil.which("env")
-        if not (limits_usable() and env_program and await _set_shared_slice()):
-            logger.warning("no systemd user manager answers: a guest program runs without limits")
-            return self.argv, self.env
+        reason = limits_problem()
+        if reason or not env_program:
+            raise Refused(reason or "env is not installed")
+        if not await _set_shared_slice():
+            raise Refused("the user manager did not accept the guests' limits")
         run = [shutil.which("systemd-run") or "systemd-run", "--user", "--scope", "--quiet",
                "--collect", f"--slice={GUEST_SLICE}",
                *(f"--property={p}" for p in LIMITS)]  # fmt: skip
@@ -220,6 +279,13 @@ def runtime_binds(program: str) -> list[Path]:
     return binds
 
 
+@functools.cache
+def _warn_whole_etc() -> None:
+    logger.warning(
+        "the composition root's sandbox cannot limit /etc yet: a friend's program sees all of it"
+    )
+
+
 def confine(
     cmd: Sequence[str],
     *,
@@ -229,10 +295,13 @@ def confine(
     ro_binds: Iterable[Path] = (),
     ports: Sequence[int] = (),
     listen: int | None = None,
+    etc: Iterable[str] | None = None,
 ) -> Confined:
     """`cmd` under the sandbox over `writable`: `ports` are the host loopback ports it may
     call, `listen` the one port it serves, forwarded to the host's loopback alone (it must
-    bind 0.0.0.0, since pasta delivers from its own address, never 127.0.0.1)."""
+    bind 0.0.0.0, since pasta delivers from its own address, never 127.0.0.1). `etc` is the list
+    of `/etc` entries it sees; `None` is the whole of `/etc`, which only the owner's own
+    programs get. A root older than that keyword mounts the whole of `/etc`, said once."""
     reason = problem()
     if reason:
         raise Refused(reason)
@@ -241,10 +310,17 @@ def confine(
     scope = contextlib.ExitStack()
     try:
         from_bridge = scope.enter_context(sb.port_bridge(list(ports)))
+        more = {}
+        if etc is not None:
+            if "etc" in inspect.signature(sb.bwrap_argv).parameters:
+                more["etc"] = list(etc)
+            else:
+                _warn_whole_etc()
         argv = sb.bwrap_argv(
             list(cmd), writable, INTERNET, env=dict(env), ro_binds=binds,
             bridge=(from_bridge, list(ports)),
             mount_at=mount_at or sb.SANDBOX_ROOT, home=mount_at or "/tmp", listen=listen,
+            **more,
         )  # fmt: skip
     except BaseException as exc:
         scope.close()
@@ -282,7 +358,8 @@ async def spawn(
 
     try:
         confined = await confine_off_loop(
-            cmd, writable=scratch, env=env, ports=ports, ro_binds=runtime_binds(cmd[0])
+            cmd, writable=scratch, env=env, ports=ports, ro_binds=runtime_binds(cmd[0]),
+            etc=GUEST_ETC,
         )  # fmt: skip
         argv, run_env = await confined.limited()
         proc = await asyncio.create_subprocess_exec(
