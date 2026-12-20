@@ -138,6 +138,20 @@ def test_a_repo_directly_inside_a_repo_is_its_own_capability(tmp_path):
     assert by_name["voice"].usefulness == "The box's own voice."
 
 
+def test_a_folder_it_may_not_read_is_skipped_not_fatal(tmp_path):
+    root = tmp_path / "GitHub"
+    composition = _make_repo(root, "artex")
+    locked = composition / "keys"
+    locked.mkdir()
+    locked.chmod(0)
+    try:
+        names = {c.name for c in code_seed.discover_local_repos(root)}
+    finally:
+        locked.chmod(0o700)
+
+    assert names == {"artex"}
+
+
 def test_curated_clone_is_marked_cloned_not_authored(github_dir):
     capabilities = code_seed.discover_local_repos(github_dir)
 

@@ -149,11 +149,15 @@ def _git_repos(parent: Path) -> list[Path]:
     """Git repos directly under `parent` — a stray file or dotdir is not one."""
     if not parent.is_dir():
         return []
-    return [
-        entry
-        for entry in sorted(parent.iterdir())
-        if entry.is_dir() and not entry.name.startswith(".") and (entry / ".git").exists()
-    ]
+    return [entry for entry in sorted(parent.iterdir()) if _is_repo(entry)]
+
+
+def _is_repo(entry: Path) -> bool:
+    # A folder this user may not read (root's 0700 keys folder) is not a repo, not a crash.
+    try:
+        return entry.is_dir() and not entry.name.startswith(".") and (entry / ".git").exists()
+    except PermissionError:
+        return False
 
 
 def _repo_capability(repo: Path) -> CodeCapability:
