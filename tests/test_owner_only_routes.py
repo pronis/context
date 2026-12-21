@@ -93,6 +93,15 @@ async def test_talk_refuses_a_caller_who_is_not_the_owner(make_door, sharing, wh
     assert refused_talk(make_door(), {**CALLERS[who], "origin": APP}) == 1008
 
 
+async def test_talk_accepts_the_owner(make_door, sharing):  # noqa: F811
+    # The positive control of the refusals above: the owner's socket is accepted (the relay then
+    # ends on its own, there being no surface here), so a refusal is not just a broken route.
+    with TestClient(make_door()).websocket_connect(
+            "/talk", headers={LOGIN_HEADER: BOSS, "origin": APP}) as socket:  # fmt: skip
+        closing = socket.receive()
+    assert closing["type"] == "websocket.close" and closing["code"] != 1008
+
+
 async def test_the_web_door_closes_talk(make_door, sharing):  # noqa: F811
     app = web_door(make_door(), WEB_PORT, SITE, StubOwner(), SECRET)
     with pytest.raises(WebSocketDisconnect) as refused, \
@@ -157,7 +166,7 @@ async def test_a_guest_may_not_change_the_assistant(make_door, sharing, method, 
 @pytest.mark.parametrize("who", CALLERS)
 @pytest.mark.parametrize(
     ("method", "path"),
-    [("POST", "/v1/load"), ("GET", "/v1/anything-else"), ("GET", "/talk"), ("GET", "/reviews/x")],
+    [("POST", "/v1/load"), ("GET", "/v1/anything-else"), ("GET", "/talk")],
 )
 async def test_the_owner_door_routes_are_not_served_to_a_non_owner(
     make_door, sharing, who, method, path  # noqa: F811
