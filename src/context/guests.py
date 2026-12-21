@@ -1222,6 +1222,23 @@ def create_guest_app(
             "friend_answered": seen["friend_answered"],
             "friends_waiting": seen["friends_ahead"]}))
 
+    async def owner_call(request: Request) -> Response:
+        """`GET /owner`, for the app: whether the login on the request is this box's owner, which
+        decides only whether the app shows Talk and owner approvals; every owner route checks the
+        login again itself. Every non-owner gets the same `false`, so it tells a guest list from
+        nothing nowhere. Answered with sharing off too: the owner stays the owner."""
+        origin = request.headers.get("origin")
+        if origin is not None and origin not in guest_engines.APP_ORIGINS:
+            return _error(403, f"only the {NAME} app may ask", "bad_origin")
+        if request.method == "OPTIONS":
+            return engines.preflight(request)
+        if request.method != "GET":
+            return app_readable(request, _error(404, "not found", "not_found"))
+        who = request.headers.get(LOGIN_HEADER, "").strip().lower()
+        is_owner = owner is not None and bool(who) and await owner.is_owner(who)
+        response = JSONResponse({"owner": is_owner}, headers={"cache-control": "no-store"})
+        return app_readable(request, response)
+
     async def door(request: Request) -> Response:
         path = request.url.path
         if path.startswith("/as/"):
@@ -1255,6 +1272,8 @@ def create_guest_app(
             return await review_call(request)
         if path == "/queue":
             return await queue_call(request)
+        if path == "/owner":
+            return await owner_call(request)
         # Tailscale Serve sets this header and strips a client's copy; the listener is loopback
         # only, so nothing else can. The guest's Authorization header is never read.
         login = request.headers.get(LOGIN_HEADER, "").strip().lower()
