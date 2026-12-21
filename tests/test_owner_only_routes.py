@@ -17,6 +17,7 @@ from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from context.guests import LOGIN_HEADER, Gate, create_guest_app, web_door
+from context.name import NAME
 from context.own import OwnerDoor
 from tests.test_guest_engines import (  # noqa: F401
     APP,
@@ -111,7 +112,7 @@ async def test_the_web_door_closes_talk(make_door, sharing):  # noqa: F811
     assert refused.value.code == 1008
 
 
-OWNER_FILES = ("android-owner.json", "Pronis-owner_1.0.31.apk")
+OWNER_FILES = ("android-owner.json", f"{NAME}-owner_1.0.31.apk")
 
 
 @pytest.fixture
