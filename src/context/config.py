@@ -19,6 +19,7 @@ DEFAULT_PORT = 18701
 DEFAULT_GUEST_PORT = 18710
 # What a guest's sandboxed engine and research reach (guests.confined_door): `/as/<key>` only.
 DEFAULT_CONFINED_PORT = 18719
+DEFAULT_GOOGLE_SECRET_FILE = "~/.config/pronis/web/google-client-secret"
 DEFAULT_DOOR_DRAIN_S = 60.0
 # Not 8080: that's the conventional llama.cpp port, and a backend listening there gets
 # picked up by jarvis serve's engine auto-discovery under the same model id this proxy
@@ -76,6 +77,11 @@ class Config:
     # What Caddy adds as `X-Door-Secret` on every request it forwards; the web listener refuses
     # a request without it, and every request while it is empty. Never in a repr or a log.
     web_door_secret: str = field(default="", repr=False)
+    # Google from the site (D.209 chunk 6): the web client's id, which web.sh writes in web.env,
+    # and the file holding its secret, read at each token call and never held: a friend's
+    # engine gets the id and a stand-in, and the door adds the secret on the way to Google.
+    web_google_client_id: str = ""
+    web_google_secret_file: str = ""
     # Seconds `OwnLane` waits for another box's door to say how busy it is before it keeps
     # today's order for that pick.
     own_load_s: float = 1.0
@@ -177,6 +183,11 @@ class Config:
                 f" got {self.web_origin!r}"
             )
 
+    @property
+    def google_on(self) -> bool:
+        """Friends on the site may connect Google: the site is on and has a Google client."""
+        return bool(self.web_port and self.web_origin and self.web_google_client_id)
+
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Config:
         env = os.environ if env is None else env
@@ -195,6 +206,9 @@ class Config:
             web_port=int(pronis.env_in(env, "PRONIS_WEB_PORT", "0")),
             web_origin=pronis.env_in(env, "PRONIS_WEB_ORIGIN", "").rstrip("/"),
             web_door_secret=pronis.env_in(env, "PRONIS_WEB_DOOR_SECRET", "").strip(),
+            web_google_client_id=pronis.env_in(env, "WEB_GOOGLE_CLIENT_ID", "").strip(),
+            web_google_secret_file=pronis.env_in(env, "PRONIS_WEB_GOOGLE_SECRET_FILE",
+                                                 DEFAULT_GOOGLE_SECRET_FILE),  # fmt: skip
             door_drain_s=float(pronis.env_in(env, "PRONIS_GUEST_DRAIN_S", DEFAULT_DOOR_DRAIN_S)),
             llama_backend=pronis.env_in(env, "PRONIS_LLAMA_BACKEND", "127.0.0.1:18713"),
             searxng=pronis.env_in(env, "PRONIS_SEARXNG_URL", "http://127.0.0.1:18711").rstrip("/"),

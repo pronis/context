@@ -50,11 +50,23 @@ GUEST_HOME = "/home/guest"
 # The phone app's WebView origins. A website never is one: it would carry the viewer's
 # Tailscale identity to the owner's engine.
 APP_ORIGINS = ("http://tauri.localhost", "https://tauri.localhost", "tauri://localhost")
-# What the guest's engine may use. No Google tools: their sign-in redirects a browser to the
-# engine, which a phone cannot reach.
+# What the guest's engine may use.
 TOOLS = ("think", "read_document", "compare_documents", "calculator", "web_search",
          "image_generate", "document_write", "pages_search", "pages_read",
          "research")  # fmt: skip
+# Added while the site offers Google (`Config.google_on`): Google's sign-in comes back to the
+# site, which only a browser signed in there reaches. The desktop guest app's own list
+# (EvolveJarvis `GUEST_TOOLS`): reads, plus writes that cannot delete.
+GOOGLE_TOOLS = ("gmail_search_emails", "gmail_get_thread", "gmail_list_unread", "gmail_move",
+                "gmail_draft", "gdrive_search_files", "gdrive_get_document", "gdrive_list_recent",
+                "gdrive_save", "gdrive_bin", "gdocs_append", "gdocs_replace",
+                "calendar_get_events_today", "calendar_search_events", "calendar_next_meeting",
+                "calendar_add_event", "contacts_find", "contacts_get_info")  # fmt: skip
+# What a friend's engine holds in place of the web client's secret; the door swaps in the real
+# one on each token call (`guests.google_token`), so no friend's folder or program holds it.
+GOOGLE_STAND_IN = "added-by-the-door"
+# The one address Google sends a person back to, on the site; the door routes it by its state.
+GOOGLE_CALLBACK = "/agent/oauth/google/callback"
 # What a guest may change on its engine: chat, its approvals, speech, attaching a document and
 # deep research. Everything else that writes stays the owner's: the engine's managed agents take
 # any registered tool (shell_exec, file_write) whatever `[tools] enabled` says, and its MCP,
@@ -126,7 +138,7 @@ def login_dir(login: str) -> str:
     return f"{safe or '_'}-{hashlib.sha256(login.lower().encode()).hexdigest()[:8]}"
 
 
-def toml_config(*, base: str, api_key: str) -> str:
+def toml_config(*, base: str, api_key: str, google: bool = False) -> str:
     """The engine's `config.toml`, owned by the door and rewritten at every start. It mirrors the
     desktop guest build's seed (the door as inference, search, pages and speech) plus a bearer
     so only the door reaches the engine. `json.dumps` of a string is a valid TOML basic string."""
@@ -145,7 +157,7 @@ host = {q(base)}
 api_key = {q(api_key)}
 
 [tools]
-enabled = {q(list(TOOLS))}
+enabled = {q(list(TOOLS + GOOGLE_TOOLS) if google else list(TOOLS))}
 
 [tools.web_search]
 engine = "searxng"
@@ -172,6 +184,16 @@ sink_policy_asks = true
 [analytics]
 enabled = false
 """
+
+
+def google_env(config: Config, base: str) -> dict[str, str]:
+    """What a friend's engine needs to connect Google from the site: the web client's id with a
+    stand-in for its secret, token calls through the door (`base` is the engine's `/as/<key>`),
+    and the site's one callback address."""
+    return {"OPENJARVIS_GOOGLE_CLIENT_ID": config.web_google_client_id,
+            "OPENJARVIS_GOOGLE_CLIENT_SECRET": GOOGLE_STAND_IN,
+            "OPENJARVIS_GOOGLE_TOKEN_URL": f"{base}/google/token",
+            "OPENJARVIS_OAUTH_REDIRECT_URI": config.web_origin + GOOGLE_CALLBACK}  # fmt: skip
 
 
 def _free_port() -> int:
@@ -268,12 +290,15 @@ class GuestEngines:
             base = f"http://127.0.0.1:{self._config.confined_port}/as/{engine.key}"
             config_home = home / ".openjarvis"
             _write_private(config_home / "config.toml",
-                           toml_config(base=base, api_key=engine.api_key))  # fmt: skip
+                           toml_config(base=base, api_key=engine.api_key,
+                                       google=self._config.google_on and not owner))  # fmt: skip
             # No XDG_* here: the engine resolves its folder as OPENJARVIS_HOME first, and an
             # inherited XDG_DATA_HOME would otherwise move it into the owner's own data. The
             # sandbox's PATH is its own; nothing of the owner's environment goes in.
             env = {"LANG": os.environ.get("LANG", "C.UTF-8"), "HOME": GUEST_HOME,
                    "OPENJARVIS_HOME": f"{GUEST_HOME}/.openjarvis"}  # fmt: skip
+            if self._config.google_on and not owner:  # the owner's engine keeps its own client
+                env |= google_env(self._config, base)
             argv = self._argv(engine.port)
             try:
                 # The folder the door wrote the config into, mounted at the neutral path.

@@ -17,12 +17,14 @@ import os
 import re
 import sqlite3
 import sys
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlparse
 
 import anyio
 import httpx
@@ -727,6 +729,53 @@ def _calls(message: object, tool: str) -> bool:
     )
 
 
+GOOGLE_STAND_IN = guest_engines.GOOGLE_STAND_IN
+GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+#: A token call is a short form; anything longer is not one.
+GOOGLE_FORM_BYTES = 16 * 1024
+
+
+async def google_token(request: Request, config: Config, client: httpx.AsyncClient) -> Response:
+    """`POST /as/<key>/google/token`: a friend's engine's call to Google's token endpoint
+    (`OPENJARVIS_GOOGLE_TOKEN_URL`). The door sends on only a refresh, or the exchange of a code
+    whose sign-in came back to the site's own callback, with the web client's id and its secret,
+    read from its file now: the engine holds only a stand-in. Google's answer comes back as is."""
+    body = b""
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > GOOGLE_FORM_BYTES:
+            return _error(413, "not a token call", "too_large")
+    form = parse_qs(body.decode("utf-8", "replace"))
+
+    def one(name: str) -> str:
+        return (form.get(name) or [""])[0]
+
+    grant = one("grant_type")
+    callback = config.web_origin + guest_engines.GOOGLE_CALLBACK
+    if grant == "refresh_token" and one("refresh_token"):
+        data = {"grant_type": grant, "refresh_token": one("refresh_token")}
+    elif grant == "authorization_code" and one("code") and one("redirect_uri") == callback:
+        data = {"grant_type": grant, "code": one("code"), "redirect_uri": callback}
+    else:
+        return _error(400, "only a refresh or a sign-in that came back to the site", "bad_grant")
+    try:
+        secret = Path(config.web_google_secret_file).expanduser().read_text().strip()
+    except OSError:
+        secret = ""
+    if not secret:
+        logger.warning("google token call refused: no secret in %s", config.web_google_secret_file)
+        return _error(503, "Google is not set up on this box", "google_not_set_up")
+    data |= {"client_id": config.web_google_client_id, "client_secret": secret}
+    try:
+        # shortcut: one try; the engine's own call fails and its connector says to try again.
+        answer = await client.post(GOOGLE_TOKEN_URL, data=data)
+    except httpx.HTTPError as exc:
+        logger.warning("google token call failed: %s", type(exc).__name__)
+        return _error(502, "Google could not be reached; try again shortly", "google_unreachable")
+    return Response(answer.content, status_code=answer.status_code,
+                    media_type=answer.headers.get("content-type", "application/json"))  # fmt: skip
+
+
 def _error(status: int, message: str, kind: str) -> JSONResponse:
     return JSONResponse(
         {"error": {"message": message, "type": kind, "code": kind}}, status_code=status
@@ -1248,6 +1297,12 @@ def create_guest_app(
             who = engines.login_for(key) or lent_research.login_for(key)
             if who is None or rest.split("/")[0] in ("as", "agent"):
                 return _error(404, "not found", "not_found")
+            if rest == "google/token":
+                # Only a friend's engine, never a lent research, and only while Google is on.
+                if engines.login_for(key) is None or not config.google_on \
+                        or request.method != "POST":  # fmt: skip
+                    return _error(404, "not found", "not_found")
+                return await google_token(request, config, app.state.google_http)
             scope = dict(request.scope, path="/" + rest, raw_path=("/" + rest).encode(),
                          headers=[(k, v) for k, v in request.scope["headers"]
                                   if k != LOGIN_HEADER.encode()] + [(LOGIN_HEADER.encode(),
@@ -1826,6 +1881,8 @@ def create_guest_app(
     app.state.usage = usage
     app.state.engines = engines
     app.state.gate = gate
+    # Only Google's token endpoint, for a friend's engine (google_token).
+    app.state.google_http = httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0))
     return app
 
 
@@ -1838,19 +1895,102 @@ WEB_SOURCES = (None, b"same-origin", b"none")
 #: What Caddy adds to every request it forwards, after dropping a visitor's copy: any other
 #: local program can reach the loopback port, but does not hold the secret.
 WEB_DOOR_HEADER = b"x-door-secret"
-#: The engine's connector sign-in (`/v1/connectors/<id>/oauth/...`) is wired in a later chunk.
+#: The engine's connector sign-in (`/v1/connectors/<id>/oauth/...`): on the web port only
+#: Google's start is served, while the site offers Google; the sign-in comes back on the site's
+#: one callback (`guest_engines.GOOGLE_CALLBACK`), never on the engine's own path.
 WEB_CONNECTOR_OAUTH = re.compile(r"/agent/v1/connectors/[^/]+/oauth(/.*)?", re.DOTALL)
+WEB_GOOGLE_START = re.compile(
+    r"/agent/v1/connectors/(gcalendar|gdrive|gmail|gcontacts)/oauth/start"
+)
+#: How long a sign-in started on the site may take to come back: the engine's own limit.
+OAUTH_STATE_TTL_S = 600.0
+#: Sign-ins open at once; the oldest is forgotten past it.
+OAUTH_STATES_MAX = 1024
+
+
+def _remember_sign_in(send: Send, record: Callable[[dict, bytes], None]) -> Send:
+    """`send`, holding the response back until its body is whole, so `record` reads the consent
+    page's address (a JSON `auth_url`, or a redirect's Location) before it goes on as it came."""
+    held: dict | None = None
+    body = bytearray()
+
+    async def wrapped(message: dict) -> None:
+        nonlocal held
+        if message["type"] == "http.response.start":
+            held = message
+            return
+        if message["type"] == "http.response.body" and held is not None:
+            body.extend(message.get("body", b""))
+            if message.get("more_body"):
+                return
+            record(held, bytes(body))
+            await send(held)
+            await send({"type": "http.response.body", "body": bytes(body)})
+            return
+        await send(message)
+
+    return wrapped
 
 
 def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor | None,
-             secret: str = ""):
+             secret: str = "", google: bool = False):
     """The guest door for a browser (D.209), on its own loopback port, which only oauth2-proxy
     calls. There the signed-in email is the login, checked against the same Sharing list and
     limits as a Tailscale login; the tailnet's header is dropped, and the site's own page counts
     as the app. The owner is never signed in this way: his door would be one Google password
     from the internet. Requests on any other port pass through unchanged.
 
-    Every request there must carry `secret` as `X-Door-Secret`; with no secret set none does."""
+    Every request there must carry `secret` as `X-Door-Secret`; with no secret set none does.
+
+    With `google` (`Config.google_on`), a friend connects Google from the site: their start is
+    asked for with their signed-in address as Google's `login_hint`, its one-time state is kept
+    with their login, and Google's return to the site's callback reaches that login's engine
+    only, signed in as the same address, once, within OAUTH_STATE_TTL_S."""
+    # state -> (login, connector, started at), for each Google sign-in started here.
+    sign_ins: dict[str, tuple[str, str, float]] = {}
+
+    def started(login: str, connector: str) -> Callable[[dict, bytes], None]:
+        def record(start: dict, body: bytes) -> None:
+            url = ""
+            if start["status"] == 200:
+                try:
+                    url = str(json.loads(body).get("auth_url", ""))
+                except (ValueError, AttributeError):
+                    url = ""
+            elif 300 <= start["status"] < 400:
+                url = dict(start.get("headers", [])).get(b"location", b"").decode("latin-1")
+            state = (parse_qs(urlparse(url).query).get("state") or [""])[0]
+            if not state:
+                return
+            now = time.monotonic()
+            for old, (_, _, at) in list(sign_ins.items()):
+                if now - at > OAUTH_STATE_TTL_S:
+                    sign_ins.pop(old, None)
+            while len(sign_ins) >= OAUTH_STATES_MAX:
+                sign_ins.pop(next(iter(sign_ins)))
+            sign_ins[state] = (login, connector, now)
+
+        return record
+
+    async def came_back(scope, receive, send, email: str) -> None:
+        """Google's return to the site: sent on to the engine of the login that started it."""
+        if scope["method"] != "GET":
+            return await _error(404, "not found", "not_found")(scope, receive, send)
+        query = parse_qs(scope["query_string"].decode("latin-1"))
+        entry = sign_ins.pop((query.get("state") or [""])[0], None)
+        if entry is None or time.monotonic() - entry[2] > OAUTH_STATE_TTL_S:
+            return await _error(400, "this Google sign-in is unknown or expired; start it again"
+                                " from Settings", "bad_state")(scope, receive, send)  # fmt: skip
+        login, connector, _ = entry
+        if login != email:
+            return await _error(403, "this Google sign-in was started by another account",
+                                "other_login")(scope, receive, send)  # fmt: skip
+        path = f"/agent/v1/connectors/{connector}/oauth/callback"
+        drop = (LOGIN_HEADER.encode(), WEB_LOGIN_HEADER, WEB_DOOR_HEADER, b"origin")
+        headers = [(k, v) for k, v in scope["headers"] if k not in drop]
+        headers.append((LOGIN_HEADER.encode(), email.encode()))
+        await app(dict(scope, path=path, raw_path=path.encode(), headers=headers), receive, send)
+
     if not secret:
         logger.warning("PRONIS_WEB_DOOR_SECRET is empty: every request to the web door is refused")
     wanted = secret.encode()
@@ -1865,11 +2005,14 @@ def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor |
             return await _error(403, "not through the site", "no_door_secret")(
                 scope, receive, send)
         email = given.get(WEB_LOGIN_HEADER, b"").decode("latin-1").strip().lower()
+        if google and email and scope["path"] == guest_engines.GOOGLE_CALLBACK:
+            return await came_back(scope, receive, send, email)
+        google_start = WEB_GOOGLE_START.fullmatch(scope["path"]) if google else None
         refusal = None
         origin = given.get(b"origin")
-        if not WEB_ROUTES.fullmatch(scope["path"]) or WEB_CONNECTOR_OAUTH.fullmatch(
-            scope["path"]
-        ):
+        if not WEB_ROUTES.fullmatch(scope["path"]) or scope["path"] == \
+                guest_engines.GOOGLE_CALLBACK or (WEB_CONNECTOR_OAUTH.fullmatch(scope["path"])
+                                                  and not google_start):  # fmt: skip
             refusal = _error(404, "not found", "not_found")
         elif (origin is not None and origin != site_origin.encode()) or given.get(
             b"sec-fetch-site"
@@ -1887,6 +2030,12 @@ def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor |
             headers = [(k, v) for k, v in headers if k != b"origin"]
         if email:
             headers.append((LOGIN_HEADER.encode(), email.encode()))
+        if google_start and email and scope["method"] == "GET":
+            # Google preselects the account signed in on the site; a hint the page sent is not it.
+            query = [(k, v) for k, v in parse_qsl(scope["query_string"].decode("latin-1"))
+                     if k != "login_hint"] + [("login_hint", email)]  # fmt: skip
+            scope = dict(scope, query_string=urlencode(query).encode())
+            send = _remember_sign_in(send, started(email, google_start.group(1)))
         await app(dict(scope, headers=headers), receive, send)
 
     asgi.state = app.state  # type: ignore[attr-defined]
