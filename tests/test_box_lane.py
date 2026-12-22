@@ -1306,3 +1306,46 @@ async def test_a_friend_never_evicts_the_model_the_owner_is_using(owner, door, f
                                        headers=LOGIN))  # fmt: skip
     assert response.status_code == 503 and response.json()["error"]["code"] == "owner_busy"
     assert [r for r in tiiny.seen if r.url.path.endswith(("/stop", "/launch"))] == []
+
+
+def lend(sharing_file, **extra) -> None:
+    guests = {"friend@github": {"daily_tokens": None}}
+    sharing_file.write_text(json.dumps({**SHARING, "boxes": ["tiiny"], "guests": guests,
+                                        **extra}))
+
+
+async def test_a_friend_naming_the_cards_model_never_gets_the_card(door, fixed, llama):
+    async with talk(door) as g:
+        response = await within(g.post(CHAT, json=chat(model="model-a", stream=False),
+                                       headers=LOGIN))  # fmt: skip
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "model_not_shared"
+    assert llama.chats == []
+
+
+@pytest.mark.parametrize("gone", ["not-installed", UNCENSORED])
+async def test_a_guest_model_the_box_cannot_serve_lists_nothing_and_never_falls_to_the_card(
+    door, box_on, tiiny, llama, sharing_file, gone
+):
+    tiiny.installed.append({"id": UNCENSORED, "type": "main", "context_window": 262144})
+    lend(sharing_file, guest_model=gone)
+    async with talk(door) as g:
+        listed = (await within(g.get("/v1/models", headers=LOGIN))).json()["data"]
+        response = await within(g.post(CHAT, json=chat(model="x", stream=False), headers=LOGIN))
+    assert listed == []
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "model_not_shared"
+    assert llama.chats == [] and chats_sent(tiiny) == []
+
+
+async def test_a_guest_model_that_is_the_cards_model_is_listed_and_served_by_the_card(
+    door, box_on, tiiny, llama, sharing_file
+):
+    lend(sharing_file, guest_model="model-a")
+    async with talk(door) as g:
+        listed = (await within(g.get("/v1/models", headers=LOGIN))).json()["data"]
+        response = await within(g.post(CHAT, json=chat(model="model-a", stream=False),
+                                       headers=LOGIN))  # fmt: skip
+    assert [m["id"] for m in listed] == ["model-a"]
+    assert response.status_code == 200 and len(llama.chats) == 1
+    assert chats_sent(tiiny) == []

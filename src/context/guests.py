@@ -878,6 +878,12 @@ def fixed_model(settings: Sharing, login: str) -> bool:
         and login not in settings.pickers  # fmt: skip
 
 
+def card_serves(settings: Sharing, login: str, name: str) -> bool:
+    """The card's model `name` may answer `login`: anyone but a fixed friend, whose one model
+    is `guest_model`, so the card answers for them only when it runs that."""
+    return not fixed_model(settings, login) or name.lower() == _stem(settings.guest_model).lower()
+
+
 async def lent_offers(boxes, settings: Sharing, login: str) -> dict:
     """What `login` may be served on the lent boxes: every model for a picker, the loaded ones
     for anyone else, or, when the owner names a `guest_model`, only that one for a listed guest
@@ -1457,8 +1463,8 @@ def create_guest_app(
                     windows[names[-1]] = boxes.window(box.name, m)
                     loads[names[-1]] = door_load(boxes.gate(box.name),
                                                  boxes.is_running(box.name, m))
-            # The one model a friend gets: the card's own is no second choice beside it.
-            names += [] if offers and fixed_model(settings, login) else card
+            # The one model a friend gets: the card's own is listed only when it is that one.
+            names += [n for n in card if card_serves(settings, login, n)]
             return JSONResponse({"object": "list", "data": [
                 {"id": n, "object": "model", **({"context_length": windows[n]}
                                                 if windows.get(n) else {}),
@@ -1487,6 +1493,12 @@ def create_guest_app(
 
         pictured = image_count(body) > 0
         on_box = pick_box(offers, settings, wanted, strict, pictured)
+        if on_box is None and fixed_model(settings, login) and not any(
+                card_serves(settings, login, _stem(m)) for m in settings.models):
+            # Never the card for a friend whose one model is not on it: not installed on the
+            # box, withheld, or the box unplugged all end here, not in someone else's model.
+            return _error(503, "the model for guests is not available now; retry later",
+                          "model_not_shared")  # fmt: skip
         if on_box is None and pictured and not settings.card_reads_images:
             return _error(400, "this model cannot read pictures", "no_vision")
         if on_box is None:
@@ -1501,6 +1513,9 @@ def create_guest_app(
                 return _error(502, f"the model server did not answer: {type(exc).__name__}",
                               "upstream")  # fmt: skip
             listed = {m.lower() for m in settings.models}
+            if shared is not None and not card_serves(settings, login, shared.name):
+                return _error(503, "the model for guests is not available now; retry later",
+                              "model_not_shared")  # fmt: skip
             if shared is None:
                 return _error(403, "the loaded model is not one the owner shares",
                               "model_not_shared")  # fmt: skip
