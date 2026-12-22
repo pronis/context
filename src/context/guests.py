@@ -212,6 +212,10 @@ class Sharing:
     # on their entry); their pick swaps the box's model only while the owner leaves it alone
     # `swap_idle_s`, and his models are put back after their `swap_restore_s` quiet seconds.
     pickers: frozenset[str] = frozenset()
+    # The one model every guest who is not a picker gets (`"guest_model"`: its id on the lent
+    # box, or its listed name); it is started the way a picker's pick is. Empty lends what the
+    # box has loaded, as before.
+    guest_model: str = ""
     # A box model whose name holds one of these (any case) is never lent, loaded or installed.
     withheld: tuple[str, ...] = DEFAULT_WITHHELD
     swap_idle_s: int = DEFAULT_SWAP_IDLE_S
@@ -346,6 +350,8 @@ def read_sharing(path: Path | None = None) -> Sharing:
         if isinstance(raw.get("boxes"), list) else (),
         guests=guests,
         pickers=frozenset(pickers),
+        guest_model=raw["guest_model"].strip()
+        if isinstance(raw.get("guest_model"), str) else "",
         withheld=tuple(w.strip().lower() for w in raw["withheld_models"]
                        if isinstance(w, str) and w.strip())
         if isinstance(raw.get("withheld_models"), list) else DEFAULT_WITHHELD,
@@ -866,6 +872,32 @@ def door_load(lane, loaded: bool) -> dict:
     return row
 
 
+def fixed_model(settings: Sharing, login: str) -> bool:
+    """`login` is a listed guest who does not pick and so gets the `guest_model`."""
+    return bool(settings.guest_model) and login in settings.guests \
+        and login not in settings.pickers  # fmt: skip
+
+
+async def lent_offers(boxes, settings: Sharing, login: str) -> dict:
+    """What `login` may be served on the lent boxes: every model for a picker, the loaded ones
+    for anyone else, or, when the owner names a `guest_model`, only that one for a listed guest
+    who does not pick (the owner is on no guest list and is not narrowed)."""
+    if boxes is None or not settings.boxes:
+        return {}
+    fixed = fixed_model(settings, login)
+    offers = await boxes.offered(settings.boxes, fixed or login in settings.pickers,
+                                 settings.withheld)  # fmt: skip
+    if not fixed:
+        return offers
+    want = settings.guest_model.lower()
+    return {k: v for k, v in offers.items() if want in (k, v[1].lower())}
+
+
+def swaps(settings: Sharing, login: str) -> bool:
+    """A guest whose request may swap a lent box's model (while the owner leaves it alone)."""
+    return login in settings.pickers or (bool(settings.guest_model) and login in settings.guests)
+
+
 def pick_box(offers: dict, settings: Sharing, wanted: str, strict: bool, image: bool = False):
     """The lent box a chat for `wanted` is served on, or None for the card. A placeholder name
     (not one the owner lists for this card, and not asked strictly) goes to the box lent to
@@ -1275,8 +1307,7 @@ def create_guest_app(
         settings, refusal = refused(who)
         if refusal is not None and not (owner is not None and who and await owner.is_owner(who)):
             return app_readable(request, refusal)
-        offers = await boxes.offered(settings.boxes, who in settings.pickers, settings.withheld) \
-            if boxes is not None and settings.boxes else {}  # fmt: skip
+        offers = await lent_offers(boxes, settings, who)
         strict = _strict(request)
         on_box = pick_box(offers, settings, request.query_params.get("model", "").lower(), strict)
         lane = boxes.gate(on_box[0].name) if on_box is not None and boxes is not None else gate
@@ -1396,8 +1427,7 @@ def create_guest_app(
         if request.url.path == "/v1/images/generations":
             return await images(request, settings, login)
         # A box the owner lends answers for itself; one unplugged or locked lends nothing.
-        offers = await boxes.offered(settings.boxes, login in settings.pickers, settings.withheld) \
-            if boxes is not None and settings.boxes else {}  # fmt: skip
+        offers = await lent_offers(boxes, settings, login)
         if request.method == "GET":
             if await _asleep(config.llama_backend):
                 # Unloaded until needed: the owner's list names what the next request loads,
@@ -1427,7 +1457,8 @@ def create_guest_app(
                     windows[names[-1]] = boxes.window(box.name, m)
                     loads[names[-1]] = door_load(boxes.gate(box.name),
                                                  boxes.is_running(box.name, m))
-            names += card
+            # The one model a friend gets: the card's own is no second choice beside it.
+            names += [] if offers and fixed_model(settings, login) else card
             return JSONResponse({"object": "list", "data": [
                 {"id": n, "object": "model", **({"context_length": windows[n]}
                                                 if windows.get(n) else {}),
@@ -1543,7 +1574,7 @@ def create_guest_app(
                 # An idle box lends the model it last ran; the guest's turn starts it.
                 refused = await boxes.wake(
                     on_box[0], body["model"], (settings.swap_idle_s, settings.swap_restore_s)
-                    if login in settings.pickers else None)  # fmt: skip
+                    if swaps(settings, login) else None)  # fmt: skip
                 if refused is not None:
                     return refused
                 try:
@@ -1592,7 +1623,7 @@ def create_guest_app(
             )
 
         swap = False
-        if on_box is not None and boxes is not None and login in settings.pickers:
+        if on_box is not None and boxes is not None and swaps(settings, login):
             try:
                 running = await boxes.loaded(on_box[0])
             except (httpx.HTTPError, ValueError, AttributeError):

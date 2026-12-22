@@ -1256,3 +1256,51 @@ async def test_a_streamed_caller_still_gets_the_box_stream_untouched(owner, tiin
     assert response.headers["content-type"].startswith("text/event-stream")
     assert response.content.endswith(b"data: [DONE]\n\n")
     assert "stream_options" not in sent_chat(tiiny)
+
+
+@pytest.fixture
+def fixed(sharing_file, box_on, tiiny):
+    """Not a picker: the owner names the model every friend gets, `guest_model`."""
+    guests = {"friend@github": {"daily_tokens": None}}
+    sharing_file.write_text(json.dumps({**SHARING, "boxes": ["tiiny"], "guests": guests,
+                                        "guest_model": QWEN}))
+
+
+async def test_a_friend_without_pick_models_is_listed_only_the_guest_model(door, fixed, tiiny):
+    # Owner, 2026-12-22: only he selects; the others just get the Qwen.
+    async with talk(door) as g:
+        listed = [m["id"] for m in (await within(g.get("/v1/models", headers=LOGIN))).json()["data"]]
+    assert listed == ["Qwen3-8B"]
+
+
+async def test_a_picker_still_sees_every_model_when_a_guest_model_is_set(
+    door, fixed, tiiny, sharing_file
+):
+    guests = {"friend@github": {"daily_tokens": None, "pick_models": True}}
+    sharing_file.write_text(json.dumps({**SHARING, "boxes": ["tiiny"], "guests": guests,
+                                        "guest_model": QWEN}))
+    async with talk(door) as g:
+        listed = [m["id"] for m in (await within(g.get("/v1/models", headers=LOGIN))).json()["data"]]
+    assert listed[:2] == ["Ornith-1.0-35B", "Qwen3-8B"]
+
+
+async def test_a_friend_gets_the_guest_model_once_the_owner_has_left_the_box(
+    owner, door, fixed, tiiny, quick
+):
+    owner_away(owner)
+    async with talk(door) as g:
+        response = await within(g.post(CHAT, json=chat(model="Ornith-1.0-35B", stream=False),
+                                       headers=LOGIN))  # fmt: skip
+    assert response.status_code == 200, response.text
+    assert [r["model_id"] for r in tiiny.running] == ["Qwen-Image", QWEN]
+    sent = [json.loads(r.content)["model"] for r in tiiny.seen
+            if r.url.path.endswith("/chat/completions")]
+    assert sent and set(sent) == {QWEN}
+
+
+async def test_a_friend_never_evicts_the_model_the_owner_is_using(owner, door, fixed, tiiny):
+    async with talk(door) as g:
+        response = await within(g.post(CHAT, json=chat(model="Qwen3-8B", stream=False),
+                                       headers=LOGIN))  # fmt: skip
+    assert response.status_code == 503 and response.json()["error"]["code"] == "owner_busy"
+    assert [r for r in tiiny.seen if r.url.path.endswith(("/stop", "/launch"))] == []
