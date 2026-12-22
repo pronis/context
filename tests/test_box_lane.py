@@ -1349,3 +1349,24 @@ async def test_a_guest_model_that_is_the_cards_model_is_listed_and_served_by_the
     assert [m["id"] for m in listed] == ["model-a"]
     assert response.status_code == 200 and len(llama.chats) == 1
     assert chats_sent(tiiny) == []
+
+
+async def test_a_friend_whose_guest_model_is_the_cards_unloaded_one_gets_nothing(
+    door, box_on, tiiny, llama, sharing_file
+):
+    # The card lists two models and runs model-a; the guest model is model-b, not loaded.
+    lend(sharing_file, models=["model-a", "model-b"], guest_model="model-b")
+    async with talk(door) as g:
+        response = await within(g.post(CHAT, json=chat(model="x", stream=False), headers=LOGIN))
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "model_not_shared"
+    assert llama.chats == []
+
+
+async def test_a_guest_model_written_with_gguf_matches_the_box_model(
+    door, box_on, tiiny, sharing_file
+):
+    lend(sharing_file, guest_model="Qwen3-8B.gguf")
+    async with talk(door) as g:
+        listed = (await within(g.get("/v1/models", headers=LOGIN))).json()["data"]
+    assert [m["id"] for m in listed] == ["Qwen3-8B"]

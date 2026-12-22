@@ -895,7 +895,7 @@ async def lent_offers(boxes, settings: Sharing, login: str) -> dict:
                                  settings.withheld)  # fmt: skip
     if not fixed:
         return offers
-    want = settings.guest_model.lower()
+    want = _stem(settings.guest_model).lower()
     return {k: v for k, v in offers.items() if want in (k, v[1].lower())}
 
 
