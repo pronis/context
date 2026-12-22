@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlencode, urlparse
 
 import httpx
@@ -92,7 +93,8 @@ async def test_a_return_is_refused_unless_its_state_is_this_friends_and_fresh(
     theirs = (await start(app))["state"][0]
     stolen = await back(app, theirs, email=OTHER)
     assert stolen.status_code == 403, stolen.text
-    assert (await back(app, theirs)).status_code == 400  # a refused return uses it up too
+    assert (await back(app, theirs)).status_code == 200  # another's return cancelled nothing
+    assert (await back(app, theirs)).status_code == 400  # used once, gone
 
     monkeypatch.setattr(guests, "OAUTH_STATE_TTL_S", -1.0)
     late = (await start(app))["state"][0]
@@ -292,3 +294,60 @@ async def test_a_friends_engine_has_a_limit_on_google_token_calls(engine_key):
     assert [a.status_code for a in answers] == [200, 200, 429]
     assert answers[2].json()["error"]["type"] == "google_limit"
     assert len(fake.forms) == 2
+
+
+async def test_another_friends_return_with_my_state_never_cancels_my_sign_in(site, sharing):  # noqa: F811
+    _, app = site()
+    mine = (await start(app))["state"][0]
+
+    assert (await back(app, mine, email=OTHER)).status_code == 403
+    assert (await back(app, mine)).status_code == 200
+
+
+def _site_over(answer):
+    """The web door in front of an engine stand-in whose sign-in start answers `answer()`."""
+
+    async def engine(scope, receive, send):
+        status, headers, body = answer()
+        await send({"type": "http.response.start", "status": status, "headers": headers})
+        await send({"type": "http.response.body", "body": body})
+
+    engine.state = SimpleNamespace()  # type: ignore[attr-defined]
+    return guests.web_door(engine, WEB_PORT, SITE, StubOwner(), SECRET, google=True)
+
+
+async def _start_status(app) -> int:
+    resp = await call(app, "/agent/v1/connectors/gcalendar/oauth/start", email=FRIEND,
+                      origin=SITE, accept="application/json")  # fmt: skip
+    return resp.status_code
+
+
+JSON = [(b"content-type", b"application/json")]
+
+
+async def test_a_start_answer_the_door_cannot_keep_reaches_the_page_as_502():
+    same = _site_over(lambda: (200, JSON, b'{"auth_url": "https://accounts.google.com/a?state=s1"}'))
+    huge = _site_over(lambda: (200, JSON, b'{"auth_url": "' + b"x" * guests.START_BODY_BYTES
+                                + b'"}'))  # fmt: skip
+    broken = [
+        _site_over(lambda: (200, JSON, b'{"auth_url": "http://["}')),
+        _site_over(lambda: (302, [(b"location", b"http://[")], b"")),
+    ]
+
+    assert [await _start_status(same) for _ in range(2)] == [200, 502]
+    assert await _start_status(huge) == 502
+    assert [await _start_status(app) for app in broken] == [502, 502]
+
+
+def test_the_token_limit_is_per_login_and_over_an_hour(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(guests.time, "monotonic", lambda: now[0])
+    calls = guests.HourlyCalls()
+
+    assert [calls.allow(FRIEND, 2) for _ in range(3)] == [True, True, False]
+    assert calls.allow(OTHER, 2)
+    now[0] += 3599.0
+    assert not calls.allow(FRIEND, 2)
+    now[0] += 2.0
+    assert calls.allow(FRIEND, 2)
+    assert not calls.allow(FRIEND, 0)

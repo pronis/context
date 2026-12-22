@@ -1952,10 +1952,15 @@ class SignIns:
         self._open[state] = (login, connector, now)
         return True
 
-    def take(self, state: str) -> tuple[str, str, float] | None:
-        entry = self._open.pop(state, None)
+    def get(self, state: str) -> tuple[str, str, float] | None:
+        entry = self._open.get(state)
         if entry is None or time.monotonic() - entry[2] > OAUTH_STATE_TTL_S:
             return None
+        return entry
+
+    def take(self, state: str) -> tuple[str, str, float] | None:
+        entry = self.get(state)
+        self._open.pop(state, None)
         return entry
 
 
@@ -2023,7 +2028,10 @@ def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor |
                     url = ""
             elif 300 <= start["status"] < 400:
                 url = dict(start.get("headers", [])).get(b"location", b"").decode("latin-1")
-            state = (parse_qs(urlparse(url).query).get("state") or [""])[0]
+            try:
+                state = (parse_qs(urlparse(url).query).get("state") or [""])[0]
+            except ValueError:  # an address no browser could open: a bad start, like any other
+                return False
             # An answer with no state (an engine error) goes on as it came; it starts nothing.
             return sign_ins.add(state, login, connector) if state else True
 
@@ -2034,7 +2042,9 @@ def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor |
         if scope["method"] != "GET":
             return await _error(404, "not found", "not_found")(scope, receive, send)
         query = parse_qs(scope["query_string"].decode("latin-1"))
-        entry = sign_ins.take((query.get("state") or [""])[0])
+        state = (query.get("state") or [""])[0]
+        # Looked at first, taken only by its own login: another account's return cancels nothing.
+        entry = sign_ins.get(state)
         if entry is None:
             return await _error(400, "this Google sign-in is unknown or expired; start it again"
                                 " from Settings", "bad_state")(scope, receive, send)  # fmt: skip
@@ -2042,6 +2052,7 @@ def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor |
         if login != email:
             return await _error(403, "this Google sign-in was started by another account",
                                 "other_login")(scope, receive, send)  # fmt: skip
+        sign_ins.take(state)
         path = f"/agent/v1/connectors/{connector}/oauth/callback"
         drop = (LOGIN_HEADER.encode(), WEB_LOGIN_HEADER, WEB_DOOR_HEADER, b"origin")
         headers = [(k, v) for k, v in scope["headers"] if k not in drop]
