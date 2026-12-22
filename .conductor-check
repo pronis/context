@@ -15,6 +15,9 @@ fi
 if [ ! -f uv.lock ]; then
   echo "FAIL: pyproject.toml without a committed uv.lock — run uv lock and commit it"; exit 1
 fi
+# A .venv linked to another checkout's venv would make this sync repoint that checkout's
+# editable install here, and the suite would grade whichever src the link last named.
+[ ! -L .venv ] || { echo "FAIL: .venv is a link to $(readlink .venv); give this checkout its own venv: rm .venv && $UV sync"; exit 1; }
 "$UV" sync --locked --all-extras -q
 "$UV" run --no-sync ruff check .
 # Prose is one line per paragraph, never hard-wrapped: prettier owns Markdown layout (.prettierrc.json).
