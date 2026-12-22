@@ -279,6 +279,7 @@ class GuestEngines:
                     ro_binds=guest_confine.runtime_binds(argv[0]),
                     ports=[self._config.confined_port], listen=engine.port,
                     etc=None if owner else guest_confine.GUEST_ETC,
+                    etc_dir=None if owner else root / ".etc" / login_dir(login),
                 )  # fmt: skip
             except guest_confine.Refused as exc:
                 logger.warning("guest engine for %s not started: %s", login_tag(login), exc)

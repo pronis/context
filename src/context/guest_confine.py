@@ -50,11 +50,42 @@ INTERNET = ("*",)
 #: engine and its research need: TLS roots, name resolution, port and protocol names, the
 #: dynamic loader, user names, the time zone.
 GUEST_ETC = (
-    "ssl", "ca-certificates", "pki", "resolv.conf", "hosts", "nsswitch.conf", "host.conf",
+    "ssl", "ca-certificates", "pki", "resolv.conf", "nsswitch.conf", "host.conf",
     "gai.conf", "localtime", "ld.so.cache", "ld.so.conf", "ld.so.conf.d", "alternatives",
-    "passwd", "group", "mime.types", "os-release", "lsb-release", "protocols", "services",
+    "mime.types", "os-release", "lsb-release", "protocols", "services",
     "timezone", "locale.conf",
 )
+
+#: The `/etc` files a friend's program gets generated instead of the box's: the real hosts file
+#: names the box, the real users database its people.
+GENERATED_ETC = ("hosts", "passwd", "group")
+
+
+def generated_etc(folder: Path, home: str) -> list[tuple[Path, str]]:
+    """Write a minimal `hosts`, `passwd` and `group` into `folder` (0700, files 0600) and return
+    them as read-only binds over `/etc`. Under pasta the program runs as uid 0 inside its own user
+    namespace, without it as the box's uid: root has the sandbox's `home` for the first, `guest`
+    for the second, so either way the box's user names never appear."""
+    uid, gid = os.getuid(), os.getgid()
+    passwd = [f"root:x:0:0:root:{home}:/bin/sh"]
+    group = ["root:x:0:"]
+    if gid:
+        group.append(f"guest:x:{gid}:")
+    if uid:
+        passwd.append(f"guest:x:{uid}:{gid}:guest:{home}:/bin/sh")
+    texts = {"hosts": "127.0.0.1 localhost\n::1 localhost\n",
+             "passwd": "\n".join(passwd) + "\n", "group": "\n".join(group) + "\n"}
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    folder.chmod(0o700)
+    binds = []
+    for name, text in texts.items():
+        tmp = folder / f"{name}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, folder / name)
+        binds.append((folder / name, f"/etc/{name}"))
+    return binds
 
 
 class Refused(Exception):
@@ -296,12 +327,16 @@ def confine(
     ports: Sequence[int] = (),
     listen: int | None = None,
     etc: Iterable[str] | None = None,
+    etc_dir: Path | None = None,
 ) -> Confined:
     """`cmd` under the sandbox over `writable`: `ports` are the host loopback ports it may
     call, `listen` the one port it serves, forwarded to the host's loopback alone (it must
     bind 0.0.0.0, since pasta delivers from its own address, never 127.0.0.1). `etc` is the list
     of `/etc` entries it sees; `None` is the whole of `/etc`, which only the owner's own
-    programs get. A root older than that keyword mounts the whole of `/etc`, said once."""
+    programs get. A friend's `hosts`, `passwd` and `group` are generated into `etc_dir` (a
+    private folder under the engine's state; by default one made for this call and removed on
+    `close`), never the box's. A root older than that keyword mounts the whole of `/etc`, said
+    once."""
     reason = problem()
     if reason:
         raise Refused(reason)
@@ -309,6 +344,11 @@ def confine(
     binds = [(p, str(p)) for p in dict.fromkeys(ro_binds)]
     scope = contextlib.ExitStack()
     try:
+        if etc is not None:
+            if etc_dir is None:
+                made = tempfile.TemporaryDirectory(prefix="pronis-etc-")
+                etc_dir = Path(scope.enter_context(made))
+            binds += generated_etc(etc_dir, mount_at or "/tmp")
         from_bridge = scope.enter_context(sb.port_bridge(list(ports)))
         more = {}
         if etc is not None:

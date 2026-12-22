@@ -130,7 +130,9 @@ def test_a_friend_gets_named_etc_entries_and_the_owner_the_whole_of_etc(tmp_path
     assert "/etc" in owner
     assert "/etc" not in friend and friend, friend
     assert not {"/etc/machine-id", "/etc/hostname", "/etc/shadow"} & set(friend)
-    assert set(friend) <= {f"/etc/{name}" for name in guest_confine.GUEST_ETC}
+    allowed = (*guest_confine.GUEST_ETC, *guest_confine.GENERATED_ETC)
+    assert set(friend) <= {f"/etc/{name}" for name in allowed}
+    assert {"/etc/hosts", "/etc/passwd", "/etc/group"} <= set(friend)
 
 
 def test_a_root_without_the_etc_keyword_gives_the_whole_of_etc_and_one_warning(
@@ -173,6 +175,10 @@ async def test_a_friends_engine_asks_for_the_named_etc_and_the_owners_does_not(
             await app.state.engines._start(FRIEND, owner)
 
     assert [k.get("etc") for k in seen] == [guest_confine.GUEST_ETC, None]
+    friend_dir = seen[0]["etc_dir"]
+    assert friend_dir.parent.name == ".etc", friend_dir
+    assert seen[0]["writable"] not in friend_dir.parents, "the guest could rewrite its own /etc"
+    assert seen[1].get("etc_dir") is None
 
 
 def test_a_folder_that_covers_a_denied_root_is_refused(tmp_path, monkeypatch):
@@ -469,6 +475,36 @@ def test_a_friends_sandbox_has_no_machine_id_or_hostname_inside(usable, tmp_path
     assert set(present) <= set(owner), results["owner"].stderr
     assert not set(present) & set(friend), friend
     assert "SSL-OK" in friend and "os-release" in friend, results["friend"].stderr
+
+
+def test_a_friends_sandbox_names_neither_the_box_nor_its_users(usable, tmp_path):
+    import getpass
+    box, user = socket.gethostname(), getpass.getuser()
+    if box == "localhost" or user in ("guest", "root"):
+        pytest.skip("the box's own names are the generic ones, nothing to tell apart")
+    script = "cat /etc/hosts; echo ==; cat /etc/passwd; echo ==; cat /etc/group"
+    probe = "import getpass, os, pwd; print(getpass.getuser(), pwd.getpwuid(os.getuid()).pw_dir)"
+    runs = {}
+    for name, cmd in (("files", ["sh", "-c", script]), ("py", ["/usr/bin/python3", "-c", probe])):
+        confined = guest_confine.confine(
+            cmd, writable=tmp_path, env={}, ports=[18710], etc=guest_confine.GUEST_ETC
+        )
+        try:
+            runs[name] = subprocess.run(
+                confined.argv, capture_output=True, text=True, timeout=60,
+                stdin=subprocess.DEVNULL,
+            )
+        finally:
+            confined.close()
+
+    files = runs["files"].stdout
+    assert "127.0.0.1" in files and "localhost" in files, runs["files"].stderr
+    assert box not in files and user not in files, files
+    hosts, passwd, _ = files.split("==")
+    assert [row.split() for row in hosts.strip().splitlines()] == [
+        ["127.0.0.1", "localhost"], ["::1", "localhost"]]
+    assert {row.split(":")[0] for row in passwd.strip().splitlines()} == {"root", "guest"}
+    assert runs["py"].stdout.split() in (["root", "/tmp"], ["guest", "/tmp"]), runs["py"].stderr
 
 
 async def test_an_engine_runs_confined_for_a_login_and_is_reached_from_the_door(
