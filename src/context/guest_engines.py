@@ -44,6 +44,9 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_COMMAND = "../engine/.venv/bin/jarvis"
 DEFAULT_ROOT = "~/.local/state/pronis/guest-engines"
+# Where the engine sees its own folder: the host's path sits under the box user's home, and
+# the user name would reach the engine's environment, working folder and mount table.
+GUEST_HOME = "/home/guest"
 # The phone app's WebView origins. A website never is one: it would carry the viewer's
 # Tailscale identity to the owner's engine.
 APP_ORIGINS = ("http://tauri.localhost", "https://tauri.localhost", "tauri://localhost")
@@ -269,13 +272,13 @@ class GuestEngines:
             # No XDG_* here: the engine resolves its folder as OPENJARVIS_HOME first, and an
             # inherited XDG_DATA_HOME would otherwise move it into the owner's own data. The
             # sandbox's PATH is its own; nothing of the owner's environment goes in.
-            env = {"LANG": os.environ.get("LANG", "C.UTF-8"),
-                   "HOME": str(home), "OPENJARVIS_HOME": str(config_home)}  # fmt: skip
+            env = {"LANG": os.environ.get("LANG", "C.UTF-8"), "HOME": GUEST_HOME,
+                   "OPENJARVIS_HOME": f"{GUEST_HOME}/.openjarvis"}  # fmt: skip
             argv = self._argv(engine.port)
             try:
-                # The same path inside as out, so the config the door wrote reads as written.
+                # The folder the door wrote the config into, mounted at the neutral path.
                 engine.confined = await guest_confine.confine_off_loop(
-                    argv, writable=home, mount_at=str(home), env=env,
+                    argv, writable=home, mount_at=GUEST_HOME, env=env,
                     ro_binds=guest_confine.runtime_binds(argv[0]),
                     ports=[self._config.confined_port], listen=engine.port,
                     etc=None if owner else guest_confine.GUEST_ETC,

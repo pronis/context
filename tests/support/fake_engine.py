@@ -62,6 +62,9 @@ class Handler(BaseHTTPRequestHandler):
             "pid": os.getpid(),
             "env": {k: v for k, v in os.environ.items()},
             "argv": argv,
+            "cwd": os.getcwd(),
+            "passwd": Path("/etc/passwd").read_text(),
+            "mountinfo": Path("/proc/self/mountinfo").read_text(),
         }  # fmt: skip
         return self._send(200, "application/json", json.dumps(seen).encode())
 

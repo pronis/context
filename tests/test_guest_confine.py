@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from context import guest_confine, guest_research
+from context import guest_confine, guest_engines, guest_research
 from context.guests import LOGIN_HEADER
 from tests.test_guest_engines import (  # noqa: F401  (fixtures)
     FAKE,
@@ -520,7 +520,8 @@ async def test_an_engine_runs_confined_for_a_login_and_is_reached_from_the_door(
 
     assert first.status_code == 200 and other.status_code == 200
     assert seen["argv"][seen["argv"].index("--host") + 1] == "0.0.0.0"
-    assert seen["env"]["HOME"] == str(engine.home) != seen_other["env"]["HOME"]
+    assert seen["env"]["HOME"] == guest_engines.GUEST_HOME == seen_other["env"]["HOME"]
+    assert seen["env"]["OPENJARVIS_HOME"] == f"{guest_engines.GUEST_HOME}/.openjarvis"
     assert "OWNER_SECRET" not in seen["env"]
     assert (engine.home / "engine.log").exists()
     # Stopping the door stops the sandbox, pasta included: the engine's port stops answering.
@@ -541,6 +542,41 @@ async def test_an_engine_runs_confined_for_a_login_and_is_reached_from_the_door(
         held = subprocess.run(["ss", "-ltnpH", f"sport = :{engine.port}"],
                               capture_output=True, text=True).stdout  # fmt: skip
     pytest.fail(f"port {engine.port} still answers after the door stopped: {held}")
+
+
+async def test_a_friends_engine_never_sees_the_boxs_user_name(
+    make_door, sharing, usable, monkeypatch
+):
+    """The door's folder for the engine sits under the box user's home (the real DEFAULT_ROOT
+    does; pytest's tmp_path carries the user name too), and the engine must not learn it."""
+    import getpass
+    user = getpass.getuser()
+    if user in ("root", "guest"):
+        pytest.skip("the box's user name is a generic one")
+    monkeypatch.setenv("LOGNAME", user)
+    app = make_door(guest_engine_command=str(FAKE))
+    engine_root = Path(app.state.engines._config.guest_engine_root)
+    assert user in str(engine_root), "the fixture root must hold the user name to prove anything"
+    reply = await agent(app, path="/agent/echo", login=FRIEND)
+    seen = reply.json()
+    assert reply.status_code == 200, reply.text
+    channels = {"env": json.dumps(seen["env"]), "passwd": seen["passwd"], "cwd": seen["cwd"]}
+    assert {name: user in text for name, text in channels.items()} == {
+        "env": False, "passwd": False, "cwd": False}
+    assert seen["cwd"] == guest_engines.GUEST_HOME
+
+
+@pytest.mark.xfail(strict=True, reason="mountinfo gives every bind's host source path: the "
+                   "sandbox's own tools, the engine's venv and sources, the door's folders. "
+                   "Closing it needs sandbox.py to stage binds, not a change in context")
+async def test_the_mount_table_holds_no_host_path_with_the_user_name(
+    make_door, sharing, usable
+):
+    import getpass
+    user = getpass.getuser()
+    app = make_door(guest_engine_command=str(FAKE))
+    seen = (await agent(app, path="/agent/echo", login=FRIEND)).json()
+    assert user not in seen["mountinfo"]
 
 
 async def test_a_start_cancelled_while_the_sandbox_is_made_still_closes_its_bridge(monkeypatch):

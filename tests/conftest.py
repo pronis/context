@@ -317,10 +317,14 @@ def guest_programs_unconfined(request, monkeypatch) -> None:
         return
     monkeypatch.setattr("context.guest_confine.problem", lambda: None)
     monkeypatch.setattr("context.guest_confine.limits_problem", lambda: None)
-    monkeypatch.setattr(
-        "context.guest_confine.confine",
-        lambda cmd, *, env, **_: guest_confine.Confined(list(cmd), dict(env)),
-    )
+
+    def unconfined(cmd, *, env, writable=None, mount_at=None, **_):
+        # What the sandbox's mount does: the folder the door wrote is where the program looks.
+        if mount_at:
+            env = {k: v.replace(mount_at, str(writable)) for k, v in env.items()}
+        return guest_confine.Confined(list(cmd), dict(env))
+
+    monkeypatch.setattr("context.guest_confine.confine", unconfined)
 
     async def as_is(self):
         as_is.friends.append(self.argv)

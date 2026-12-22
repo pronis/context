@@ -193,6 +193,7 @@ async def test_the_engine_gets_its_own_home_and_a_config_pointing_at_the_door(
     home = Path(engine_config.guest_engine_root) / login_dir(FRIEND)
     text = (home / ".openjarvis" / "config.toml").read_text()
 
+    # The unconfined stub maps the neutral path back to the door's folder, as the mount does.
     assert seen["env"]["OPENJARVIS_HOME"] == str(home / ".openjarvis")
     assert seen["env"]["HOME"] == str(home)
     assert not [k for k in seen["env"] if k.startswith("XDG_")]

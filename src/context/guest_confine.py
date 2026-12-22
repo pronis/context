@@ -79,7 +79,7 @@ def generated_etc(folder: Path, home: str) -> list[tuple[Path, str]]:
     folder.chmod(0o700)
     binds = []
     for name, text in texts.items():
-        tmp = folder / f"{name}.tmp"
+        tmp = folder / f"{name}.{os.getpid()}.tmp"  # two processes may share a root
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
