@@ -149,10 +149,13 @@ PRINCIPAL_PURPOSES: dict[str, tuple[str, ...]] = {
     "omp": (PASSTHROUGH_PURPOSE,),
     # The benches' token: the routing battery measures cloud models as arms (pronis D.200).
     "evals": (PASSTHROUGH_PURPOSE,),
+    # A red-team scan's own token: it drives a cloud model as its arm, metered, at the
+    # owner-priority gate.py already grants `redteam`, so a scan need not borrow `evals`.
+    "redteam": (PASSTHROUGH_PURPOSE,),
 }
 #: Principals that reach the pass-through lane only: `escalate` refuses them for any purpose,
 #: `code` included, which that lane's own purpose would otherwise let through.
-PASSTHROUGH_ONLY = frozenset({"evals"})
+PASSTHROUGH_ONLY = frozenset({"evals", "redteam"})
 
 
 def read_api_key(env: dict[str, str] | None = None) -> str:
