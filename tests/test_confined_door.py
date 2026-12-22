@@ -63,9 +63,10 @@ async def test_an_engine_bridges_the_confined_port_and_not_the_guest_door(
 ):
     seen = {}
 
-    def confine(cmd, *, env, ports, **_):
+    def confine(cmd, *, env, ports, writable, mount_at, **_):
         seen["ports"] = list(ports)
-        return guest_confine.Confined(list(cmd), dict(env))
+        env = {k: v.replace(mount_at, str(writable)) for k, v in env.items()}  # as the mount does
+        return guest_confine.Confined(list(cmd), env)
 
     monkeypatch.setattr("context.guest_confine.confine", confine)
     app = make_door()
