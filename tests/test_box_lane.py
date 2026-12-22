@@ -1269,7 +1269,8 @@ def fixed(sharing_file, box_on, tiiny):
 async def test_a_friend_without_pick_models_is_listed_only_the_guest_model(door, fixed, tiiny):
     # Owner, 2026-12-22: only he selects; the others just get the Qwen.
     async with talk(door) as g:
-        listed = [m["id"] for m in (await within(g.get("/v1/models", headers=LOGIN))).json()["data"]]
+        answer = await within(g.get("/v1/models", headers=LOGIN))
+    listed = [m["id"] for m in answer.json()["data"]]
     assert listed == ["Qwen3-8B"]
 
 
@@ -1280,7 +1281,8 @@ async def test_a_picker_still_sees_every_model_when_a_guest_model_is_set(
     sharing_file.write_text(json.dumps({**SHARING, "boxes": ["tiiny"], "guests": guests,
                                         "guest_model": QWEN}))
     async with talk(door) as g:
-        listed = [m["id"] for m in (await within(g.get("/v1/models", headers=LOGIN))).json()["data"]]
+        answer = await within(g.get("/v1/models", headers=LOGIN))
+    listed = [m["id"] for m in answer.json()["data"]]
     assert listed[:2] == ["Ornith-1.0-35B", "Qwen3-8B"]
 
 
