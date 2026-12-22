@@ -161,7 +161,8 @@ async def serve(config: Config) -> None:
     confined = confined_listener(config.confined_port)
     if web:
         guests = web_door(guests, config.web_port, config.web_origin, owner,
-                          config.web_door_secret)
+                          config.web_door_secret, google=config.google_on,
+                          sign_ins_per_login=config.web_google_sign_ins_per_login)
     if confined:
         guests = confined_door(guests, config.confined_port)
     door = _QuietServer(door_config(guests, config.guest_port, config.door_drain_s))

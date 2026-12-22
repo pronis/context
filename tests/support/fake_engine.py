@@ -4,11 +4,13 @@ under OPENJARVIS_HOME, as the real engine does, and echoes what it is sent."""
 
 import json
 import os
+import secrets
 import sys
 import time
 import tomllib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urlparse
 
 argv = sys.argv[1:]
 port = int(argv[argv.index("--port") + 1])
@@ -56,6 +58,13 @@ class Handler(BaseHTTPRequestHandler):
                 time.sleep(0.5 if self.path.startswith("/slow") else 0)
             self.wfile.write(b"0\r\n\r\n")
             return None
+        if "/oauth/start" in self.path:  # the consent page's address, as the engine names it
+            query = parse_qs(urlparse(self.path).query)
+            auth = urlencode({"state": secrets.token_urlsafe(16),
+                              "login_hint": query.get("login_hint", [""])[0],
+                              "redirect_uri": os.environ.get("OPENJARVIS_OAUTH_REDIRECT_URI", "")})
+            body = json.dumps({"auth_url": f"https://accounts.google.com/o/oauth2/v2/auth?{auth}"})
+            return self._send(200, "application/json", body.encode())
         seen = {
             "method": self.command, "path": self.path, "body": body,
             "headers": {k.lower(): v for k, v in self.headers.items()},
