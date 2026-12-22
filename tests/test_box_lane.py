@@ -1256,3 +1256,136 @@ async def test_a_streamed_caller_still_gets_the_box_stream_untouched(owner, tiin
     assert response.headers["content-type"].startswith("text/event-stream")
     assert response.content.endswith(b"data: [DONE]\n\n")
     assert "stream_options" not in sent_chat(tiiny)
+
+
+@pytest.fixture
+def fixed(sharing_file, box_on, tiiny):
+    """Not a picker: the owner names the model every friend gets, `guest_model`."""
+    guests = {"friend@github": {"daily_tokens": None}}
+    sharing_file.write_text(json.dumps({**SHARING, "boxes": ["tiiny"], "guests": guests,
+                                        "guest_model": QWEN}))
+
+
+async def test_a_friend_without_pick_models_is_listed_only_the_guest_model(door, fixed, tiiny):
+    # Owner, 2026-12-22: only he selects; the others just get the Qwen.
+    async with talk(door) as g:
+        answer = await within(g.get("/v1/models", headers=LOGIN))
+    listed = [m["id"] for m in answer.json()["data"]]
+    assert listed == ["Qwen3-8B"]
+
+
+async def test_a_picker_still_sees_every_model_when_a_guest_model_is_set(
+    door, fixed, tiiny, sharing_file
+):
+    guests = {"friend@github": {"daily_tokens": None, "pick_models": True}}
+    sharing_file.write_text(json.dumps({**SHARING, "boxes": ["tiiny"], "guests": guests,
+                                        "guest_model": QWEN}))
+    async with talk(door) as g:
+        answer = await within(g.get("/v1/models", headers=LOGIN))
+    listed = [m["id"] for m in answer.json()["data"]]
+    assert listed[:2] == ["Ornith-1.0-35B", "Qwen3-8B"]
+
+
+async def test_a_friend_gets_the_guest_model_once_the_owner_has_left_the_box(
+    owner, door, fixed, tiiny, quick
+):
+    owner_away(owner)
+    async with talk(door) as g:
+        response = await within(g.post(CHAT, json=chat(model="Ornith-1.0-35B", stream=False),
+                                       headers=LOGIN))  # fmt: skip
+    assert response.status_code == 200, response.text
+    assert [r["model_id"] for r in tiiny.running] == ["Qwen-Image", QWEN]
+    sent = [json.loads(r.content)["model"] for r in tiiny.seen
+            if r.url.path.endswith("/chat/completions")]
+    assert sent and set(sent) == {QWEN}
+
+
+async def test_a_friend_never_evicts_the_model_the_owner_is_using(owner, door, fixed, tiiny):
+    async with talk(door) as g:
+        response = await within(g.post(CHAT, json=chat(model="Qwen3-8B", stream=False),
+                                       headers=LOGIN))  # fmt: skip
+    assert response.status_code == 503 and response.json()["error"]["code"] == "owner_busy"
+    assert [r for r in tiiny.seen if r.url.path.endswith(("/stop", "/launch"))] == []
+
+
+def lend(sharing_file, **extra) -> None:
+    guests = {"friend@github": {"daily_tokens": None}}
+    sharing_file.write_text(json.dumps({**SHARING, "boxes": ["tiiny"], "guests": guests,
+                                        **extra}))
+
+
+async def test_a_friend_naming_the_cards_model_never_gets_the_card(door, fixed, llama):
+    async with talk(door) as g:
+        response = await within(g.post(CHAT, json=chat(model="model-a", stream=False),
+                                       headers=LOGIN))  # fmt: skip
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "model_not_shared"
+    assert llama.chats == []
+
+
+@pytest.mark.parametrize("gone", ["not-installed", UNCENSORED])
+async def test_a_guest_model_the_box_cannot_serve_lists_nothing_and_never_falls_to_the_card(
+    door, box_on, tiiny, llama, sharing_file, gone
+):
+    tiiny.installed.append({"id": UNCENSORED, "type": "main", "context_window": 262144})
+    lend(sharing_file, guest_model=gone)
+    async with talk(door) as g:
+        listed = (await within(g.get("/v1/models", headers=LOGIN))).json()["data"]
+        response = await within(g.post(CHAT, json=chat(model="x", stream=False), headers=LOGIN))
+    assert listed == []
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "model_not_shared"
+    assert llama.chats == [] and chats_sent(tiiny) == []
+
+
+async def test_a_guest_model_that_is_the_cards_model_is_listed_and_served_by_the_card(
+    door, box_on, tiiny, llama, sharing_file
+):
+    lend(sharing_file, guest_model="model-a")
+    async with talk(door) as g:
+        listed = (await within(g.get("/v1/models", headers=LOGIN))).json()["data"]
+        response = await within(g.post(CHAT, json=chat(model="model-a", stream=False),
+                                       headers=LOGIN))  # fmt: skip
+    assert [m["id"] for m in listed] == ["model-a"]
+    assert response.status_code == 200 and len(llama.chats) == 1
+    assert chats_sent(tiiny) == []
+
+
+async def test_a_friend_whose_guest_model_is_the_cards_unloaded_one_gets_nothing(
+    door, box_on, tiiny, llama, sharing_file
+):
+    # The card lists two models and runs model-a; the guest model is model-b, not loaded.
+    lend(sharing_file, models=["model-a", "model-b"], guest_model="model-b")
+    async with talk(door) as g:
+        response = await within(g.post(CHAT, json=chat(model="x", stream=False), headers=LOGIN))
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "model_not_shared"
+    assert llama.chats == []
+
+
+async def test_a_guest_model_written_with_gguf_matches_the_box_model(
+    door, box_on, tiiny, sharing_file
+):
+    lend(sharing_file, guest_model="Qwen3-8B.gguf")
+    async with talk(door) as g:
+        listed = (await within(g.get("/v1/models", headers=LOGIN))).json()["data"]
+    assert [m["id"] for m in listed] == ["Qwen3-8B"]
+
+
+@pytest.mark.parametrize("given", ["Foo.gguf", "Foo", "foo.GGUF"])
+async def test_a_guest_model_matches_a_box_id_ending_in_gguf_with_or_without_the_suffix(
+    door, box_on, tiiny, sharing_file, given
+):
+    tiiny.installed.append({"id": "Foo.gguf", "type": "main", "context_window": 4096})
+    lend(sharing_file, guest_model=given)
+    async with talk(door) as g:
+        listed = (await within(g.get("/v1/models", headers=LOGIN))).json()["data"]
+    assert [m["id"].lower().removesuffix(".gguf") for m in listed] == ["foo"]
+
+
+async def test_a_guest_model_is_an_exact_match_never_a_prefix(door, box_on, tiiny, sharing_file):
+    tiiny.installed.append({"id": "Foo.gguf", "type": "main", "context_window": 4096})
+    lend(sharing_file, guest_model="Fo")
+    async with talk(door) as g:
+        listed = (await within(g.get("/v1/models", headers=LOGIN))).json()["data"]
+    assert listed == []
