@@ -735,6 +735,23 @@ GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_FORM_BYTES = 16 * 1024
 
 
+class HourlyCalls:
+    """Per login, the times of its calls in the last hour: `allow` counts one more unless the login
+    already made `limit` (0 or less: none allowed)."""
+
+    def __init__(self) -> None:
+        self._times: dict[str, list[float]] = {}
+
+    def allow(self, login: str, limit: int) -> bool:
+        now = time.monotonic()
+        recent = [t for t in self._times.get(login, []) if now - t < 3600.0]
+        if len(recent) >= limit:
+            self._times[login] = recent
+            return False
+        self._times[login] = [*recent, now]
+        return True
+
+
 async def google_token(request: Request, config: Config, client: httpx.AsyncClient) -> Response:
     """`POST /as/<key>/google/token`: a friend's engine's call to Google's token endpoint
     (`OPENJARVIS_GOOGLE_TOKEN_URL`). The door sends on only a refresh, or the exchange of a code
@@ -1302,6 +1319,10 @@ def create_guest_app(
                 if engines.login_for(key) is None or not config.google_on \
                         or request.method != "POST":  # fmt: skip
                     return _error(404, "not found", "not_found")
+                login = engines.login_for(key)
+                if not app.state.google_calls.allow(login, config.web_google_token_calls_per_hour):
+                    return _error(429, "too many Google token calls from this assistant; it"
+                                  " tries again later", "google_limit")  # fmt: skip
                 return await google_token(request, config, app.state.google_http)
             scope = dict(request.scope, path="/" + rest, raw_path=("/" + rest).encode(),
                          headers=[(k, v) for k, v in request.scope["headers"]
@@ -1883,6 +1904,7 @@ def create_guest_app(
     app.state.gate = gate
     # Only Google's token endpoint, for a friend's engine (google_token).
     app.state.google_http = httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0))
+    app.state.google_calls = HourlyCalls()
     return app
 
 
@@ -1904,15 +1926,52 @@ WEB_GOOGLE_START = re.compile(
 )
 #: How long a sign-in started on the site may take to come back: the engine's own limit.
 OAUTH_STATE_TTL_S = 600.0
-#: Sign-ins open at once; the oldest is forgotten past it.
-OAUTH_STATES_MAX = 1024
+#: The engine's answer to a sign-in start is a short JSON address; anything longer is refused.
+START_BODY_BYTES = 64 * 1024
 
 
-def _remember_sign_in(send: Send, record: Callable[[dict, bytes], None]) -> Send:
+class SignIns:
+    """The Google sign-ins started on the site and not yet back: state -> (login, connector,
+    started at). Each login holds at most `per_login`, its own oldest dropped past it, so one
+    friend's starts never push out another's; a state already open is refused, never replaced."""
+
+    def __init__(self, per_login: int) -> None:
+        self.per_login = max(1, per_login)
+        self._open: dict[str, tuple[str, str, float]] = {}
+
+    def add(self, state: str, login: str, connector: str) -> bool:
+        now = time.monotonic()
+        for old, (_, _, at) in list(self._open.items()):
+            if now - at > OAUTH_STATE_TTL_S:
+                del self._open[old]
+        if state in self._open:
+            return False
+        mine = [s for s, (who, _, _) in self._open.items() if who == login]
+        for old in mine[: max(0, len(mine) - self.per_login + 1)]:
+            del self._open[old]
+        self._open[state] = (login, connector, now)
+        return True
+
+    def take(self, state: str) -> tuple[str, str, float] | None:
+        entry = self._open.pop(state, None)
+        if entry is None or time.monotonic() - entry[2] > OAUTH_STATE_TTL_S:
+            return None
+        return entry
+
+
+def _remember_sign_in(send: Send, record: Callable[[dict, bytes], bool]) -> Send:
     """`send`, holding the response back until its body is whole, so `record` reads the consent
-    page's address (a JSON `auth_url`, or a redirect's Location) before it goes on as it came."""
+    page's address (a JSON `auth_url`, or a redirect's Location) before it goes on as it came.
+    An answer past START_BODY_BYTES, or one `record` refuses, reaches the page as a 502."""
     held: dict | None = None
     body = bytearray()
+
+    async def refuse() -> None:
+        await send({"type": "http.response.start", "status": 502,
+                    "headers": [(b"content-type", b"application/json")]})  # fmt: skip
+        await send({"type": "http.response.body", "body": json.dumps({"error": {
+            "message": "Google sign-in could not start; try again", "type": "bad_start",
+            "code": "bad_start"}}).encode()})  # fmt: skip
 
     async def wrapped(message: dict) -> None:
         nonlocal held
@@ -1920,10 +1979,16 @@ def _remember_sign_in(send: Send, record: Callable[[dict, bytes], None]) -> Send
             held = message
             return
         if message["type"] == "http.response.body" and held is not None:
+            if held.get("status") == 0:  # already refused: drop the rest of the body
+                return
             body.extend(message.get("body", b""))
+            if len(body) > START_BODY_BYTES:
+                held = {"status": 0}
+                return await refuse()
             if message.get("more_body"):
                 return
-            record(held, bytes(body))
+            if not record(held, bytes(body)):
+                return await refuse()
             await send(held)
             await send({"type": "http.response.body", "body": bytes(body)})
             return
@@ -1933,7 +1998,7 @@ def _remember_sign_in(send: Send, record: Callable[[dict, bytes], None]) -> Send
 
 
 def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor | None,
-             secret: str = "", google: bool = False):
+             secret: str = "", google: bool = False, sign_ins_per_login: int = 8):
     """The guest door for a browser (D.209), on its own loopback port, which only oauth2-proxy
     calls. There the signed-in email is the login, checked against the same Sharing list and
     limits as a Tailscale login; the tailnet's header is dropped, and the site's own page counts
@@ -1946,11 +2011,10 @@ def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor |
     asked for with their signed-in address as Google's `login_hint`, its one-time state is kept
     with their login, and Google's return to the site's callback reaches that login's engine
     only, signed in as the same address, once, within OAUTH_STATE_TTL_S."""
-    # state -> (login, connector, started at), for each Google sign-in started here.
-    sign_ins: dict[str, tuple[str, str, float]] = {}
+    sign_ins = SignIns(sign_ins_per_login)
 
-    def started(login: str, connector: str) -> Callable[[dict, bytes], None]:
-        def record(start: dict, body: bytes) -> None:
+    def started(login: str, connector: str) -> Callable[[dict, bytes], bool]:
+        def record(start: dict, body: bytes) -> bool:
             url = ""
             if start["status"] == 200:
                 try:
@@ -1960,15 +2024,8 @@ def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor |
             elif 300 <= start["status"] < 400:
                 url = dict(start.get("headers", [])).get(b"location", b"").decode("latin-1")
             state = (parse_qs(urlparse(url).query).get("state") or [""])[0]
-            if not state:
-                return
-            now = time.monotonic()
-            for old, (_, _, at) in list(sign_ins.items()):
-                if now - at > OAUTH_STATE_TTL_S:
-                    sign_ins.pop(old, None)
-            while len(sign_ins) >= OAUTH_STATES_MAX:
-                sign_ins.pop(next(iter(sign_ins)))
-            sign_ins[state] = (login, connector, now)
+            # An answer with no state (an engine error) goes on as it came; it starts nothing.
+            return sign_ins.add(state, login, connector) if state else True
 
         return record
 
@@ -1977,8 +2034,8 @@ def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor |
         if scope["method"] != "GET":
             return await _error(404, "not found", "not_found")(scope, receive, send)
         query = parse_qs(scope["query_string"].decode("latin-1"))
-        entry = sign_ins.pop((query.get("state") or [""])[0], None)
-        if entry is None or time.monotonic() - entry[2] > OAUTH_STATE_TTL_S:
+        entry = sign_ins.take((query.get("state") or [""])[0])
+        if entry is None:
             return await _error(400, "this Google sign-in is unknown or expired; start it again"
                                 " from Settings", "bad_state")(scope, receive, send)  # fmt: skip
         login, connector, _ = entry

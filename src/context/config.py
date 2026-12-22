@@ -82,6 +82,10 @@ class Config:
     # engine gets the id and a stand-in, and the door adds the secret on the way to Google.
     web_google_client_id: str = ""
     web_google_secret_file: str = ""
+    # What one friend may hold of the shared Google client: sign-ins open at once, and token
+    # calls (refreshes and code exchanges) through the door per hour.
+    web_google_sign_ins_per_login: int = 8
+    web_google_token_calls_per_hour: int = 60
     # Seconds `OwnLane` waits for another box's door to say how busy it is before it keeps
     # today's order for that pick.
     own_load_s: float = 1.0
@@ -209,6 +213,10 @@ class Config:
             web_google_client_id=pronis.env_in(env, "WEB_GOOGLE_CLIENT_ID", "").strip(),
             web_google_secret_file=pronis.env_in(env, "PRONIS_WEB_GOOGLE_SECRET_FILE",
                                                  DEFAULT_GOOGLE_SECRET_FILE),  # fmt: skip
+            web_google_sign_ins_per_login=int(pronis.env_in(env, "PRONIS_WEB_GOOGLE_SIGN_INS",
+                                                            "8")),  # fmt: skip
+            web_google_token_calls_per_hour=int(pronis.env_in(
+                env, "PRONIS_WEB_GOOGLE_TOKEN_CALLS_PER_HOUR", "60")),  # fmt: skip
             door_drain_s=float(pronis.env_in(env, "PRONIS_GUEST_DRAIN_S", DEFAULT_DOOR_DRAIN_S)),
             llama_backend=pronis.env_in(env, "PRONIS_LLAMA_BACKEND", "127.0.0.1:18713"),
             searxng=pronis.env_in(env, "PRONIS_SEARXNG_URL", "http://127.0.0.1:18711").rstrip("/"),

@@ -42,13 +42,14 @@ def secret_file(tmp_path) -> Path:
 def site(make_door, secret_file):  # noqa: F811
     """The guest door behind the web listener, with Google on unless told otherwise."""
 
-    def build(google: bool = True):
-        changes = {"web_port": WEB_PORT, "web_origin": SITE}
+    def build(google: bool = True, sign_ins_per_login: int = 8, **more):
+        changes = {"web_port": WEB_PORT, "web_origin": SITE, **more}
         if google:
             changes |= {"web_google_client_id": CLIENT_ID,
                         "web_google_secret_file": str(secret_file)}  # fmt: skip
         inner = make_door(**changes)
-        return inner, web_door(inner, WEB_PORT, SITE, StubOwner(), SECRET, google=google)
+        return inner, web_door(inner, WEB_PORT, SITE, StubOwner(), SECRET, google=google,
+                               sign_ins_per_login=sign_ins_per_login)  # fmt: skip
 
     return build
 
@@ -172,8 +173,8 @@ async def token(inner, key: str, form: dict[str, str]) -> httpx.Response:
 
 @pytest.fixture
 async def engine_key(site, sharing):  # noqa: F811
-    async def make(google: bool = True, fake: FakeGoogle | None = None):
-        inner, app = site(google)
+    async def make(google: bool = True, fake: FakeGoogle | None = None, **more):
+        inner, app = site(google, **more)
         assert (await call(app, "/agent/echo", origin=SITE)).status_code == 200
         transport = httpx.MockTransport(fake or FakeGoogle())
         inner.state.google_http = httpx.AsyncClient(transport=transport)
@@ -241,3 +242,53 @@ async def test_the_owners_own_engine_keeps_its_own_google_client(site, sharing):
 
     assert not [k for k in env if "GOOGLE" in k or "OAUTH" in k]
     assert "gmail_search_emails" not in enabled
+
+
+# -- what one friend may hold of the door's shared state -----------------------------------------
+
+
+async def test_a_friend_starting_many_sign_ins_never_drops_another_friends(site, sharing):  # noqa: F811
+    _, app = site(sign_ins_per_login=2)
+    theirs = (await start(app))["state"][0]
+    spam = [(await start(app, email=OTHER))["state"][0] for _ in range(3)]
+
+    assert (await back(app, theirs)).status_code == 200
+    assert (await back(app, spam[0], email=OTHER)).status_code == 400  # that login's oldest
+    assert (await back(app, spam[-1], email=OTHER)).status_code == 200
+
+
+def test_a_state_already_open_is_refused_not_overwritten():
+    store = guests.SignIns(per_login=8)
+
+    assert store.add("s1", FRIEND, "gcalendar")
+    assert not store.add("s1", OTHER, "gmail")
+    assert store.take("s1")[:2] == (FRIEND, "gcalendar")
+
+
+async def test_a_start_answer_too_large_or_already_open_never_reaches_the_page():
+    sent: list[dict] = []
+
+    async def send(message):
+        sent.append(message)
+
+    big = guests._remember_sign_in(send, lambda start, body: True)
+    await big({"type": "http.response.start", "status": 200, "headers": []})
+    await big({"type": "http.response.body", "body": b"x" * (guests.START_BODY_BYTES + 1)})
+    refused = guests._remember_sign_in(send, lambda start, body: False)
+    await refused({"type": "http.response.start", "status": 200, "headers": []})
+    await refused({"type": "http.response.body", "body": b'{"auth_url": "x"}'})
+
+    statuses = [m["status"] for m in sent if m["type"] == "http.response.start"]
+    assert statuses == [502, 502]
+    assert not any(b"x" * 100 in m.get("body", b"") for m in sent)
+
+
+async def test_a_friends_engine_has_a_limit_on_google_token_calls(engine_key):
+    fake = FakeGoogle()
+    inner, key = await engine_key(fake=fake, web_google_token_calls_per_hour=2)
+    form = {"grant_type": "refresh_token", "refresh_token": "1//test"}
+    answers = [await token(inner, key, form) for _ in range(3)]
+
+    assert [a.status_code for a in answers] == [200, 200, 429]
+    assert answers[2].json()["error"]["type"] == "google_limit"
+    assert len(fake.forms) == 2
