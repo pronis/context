@@ -329,14 +329,17 @@ async def test_a_start_answer_the_door_cannot_keep_reaches_the_page_as_502():
     same = _site_over(lambda: (200, JSON, b'{"auth_url": "https://accounts.google.com/a?state=s1"}'))
     huge = _site_over(lambda: (200, JSON, b'{"auth_url": "' + b"x" * guests.START_BODY_BYTES
                                 + b'"}'))  # fmt: skip
+    # A state is in each address, so a return with it shows whether anything was kept.
     broken = [
-        _site_over(lambda: (200, JSON, b'{"auth_url": "http://["}')),
-        _site_over(lambda: (302, [(b"location", b"http://[")], b"")),
+        _site_over(lambda: (200, JSON, b'{"auth_url": "http://[?state=s2"}')),
+        _site_over(lambda: (302, [(b"location", b"http://[?state=s3")], b"")),
     ]
 
     assert [await _start_status(same) for _ in range(2)] == [200, 502]
     assert await _start_status(huge) == 502
     assert [await _start_status(app) for app in broken] == [502, 502]
+    assert [(await back(app, state)).status_code
+            for app, state in zip(broken, ("s2", "s3"), strict=True)] == [400, 400]  # fmt: skip
 
 
 def test_the_token_limit_is_per_login_and_over_an_hour(monkeypatch):
