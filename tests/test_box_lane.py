@@ -1370,3 +1370,22 @@ async def test_a_guest_model_written_with_gguf_matches_the_box_model(
     async with talk(door) as g:
         listed = (await within(g.get("/v1/models", headers=LOGIN))).json()["data"]
     assert [m["id"] for m in listed] == ["Qwen3-8B"]
+
+
+@pytest.mark.parametrize("given", ["Foo.gguf", "Foo", "foo.GGUF"])
+async def test_a_guest_model_matches_a_box_id_ending_in_gguf_with_or_without_the_suffix(
+    door, box_on, tiiny, sharing_file, given
+):
+    tiiny.installed.append({"id": "Foo.gguf", "type": "main", "context_window": 4096})
+    lend(sharing_file, guest_model=given)
+    async with talk(door) as g:
+        listed = (await within(g.get("/v1/models", headers=LOGIN))).json()["data"]
+    assert [m["id"].lower().removesuffix(".gguf") for m in listed] == ["foo"]
+
+
+async def test_a_guest_model_is_an_exact_match_never_a_prefix(door, box_on, tiiny, sharing_file):
+    tiiny.installed.append({"id": "Foo.gguf", "type": "main", "context_window": 4096})
+    lend(sharing_file, guest_model="Fo")
+    async with talk(door) as g:
+        listed = (await within(g.get("/v1/models", headers=LOGIN))).json()["data"]
+    assert listed == []

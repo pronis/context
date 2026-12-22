@@ -896,7 +896,7 @@ async def lent_offers(boxes, settings: Sharing, login: str) -> dict:
     if not fixed:
         return offers
     want = _stem(settings.guest_model).lower()
-    return {k: v for k, v in offers.items() if want in (k, v[1].lower())}
+    return {k: v for k, v in offers.items() if want in (_stem(k), _stem(v[1]).lower())}
 
 
 def swaps(settings: Sharing, login: str) -> bool:
