@@ -15,7 +15,7 @@ from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-KEEP = timedelta(hours=24)
+KEEP = timedelta(hours=72)
 FIELDS = ("question", "answer", "model", "app_version")
 LIMITS = {"question": 32000, "answer": 32000, "model": 200, "app_version": 200}
 # A whole chat, sent from its share button (app 1.0.18 on): the turns in order, nothing else.

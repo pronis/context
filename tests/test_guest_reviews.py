@@ -124,22 +124,23 @@ async def test_the_limits_themselves_are_accepted(door):
     assert (await post(door, top)).status_code == 204
 
 
-def test_a_row_past_a_day_is_gone_after_a_write_and_after_a_read(tmp_path):
+def test_a_row_past_72_hours_is_gone_after_a_write_and_after_a_read(tmp_path):
+    """A report is kept 72 hours (owner, 2026-12-23): long enough to read after a weekend."""
     store = Reviews(tmp_path / "r.sqlite3")
     now = datetime(2026, 11, 10, 18, 30, tzinfo=UTC)
-    store.add(GOOD | {"question": "old"}, now - timedelta(hours=24, minutes=29))
-    store.add(GOOD | {"question": "fresh"}, now - timedelta(hours=5))
-    # A write at `now` drops the one whose hour is a day old.
+    store.add(GOOD | {"question": "old"}, now - timedelta(hours=72, minutes=29))
+    store.add(GOOD | {"question": "day old"}, now - timedelta(hours=30))
+    # A write at `now` drops the one whose hour is 72 hours old, and keeps one a day old.
     store.add(GOOD | {"question": "new"}, now)
-    assert sorted(r["question"] for r in store.read(now)) == ["fresh", "new"]
-    # A read alone drops what a day has passed over since.
-    assert [r["question"] for r in store.read(now + timedelta(hours=20))] == ["new"]
-    assert store.read(now + timedelta(hours=24)) == []
+    assert sorted(r["question"] for r in store.read(now)) == ["day old", "new"]
+    # A read alone drops what 72 hours have passed over since.
+    assert [r["question"] for r in store.read(now + timedelta(hours=60))] == ["new"]
+    assert store.read(now + timedelta(hours=72)) == []
 
 
-def test_a_row_past_a_day_is_gone_when_the_store_opens(tmp_path):
+def test_a_row_past_72_hours_is_gone_when_the_store_opens(tmp_path):
     path = tmp_path / "r.sqlite3"
-    Reviews(path).add(GOOD, datetime.now(UTC) - timedelta(hours=30))
+    Reviews(path).add(GOOD, datetime.now(UTC) - timedelta(hours=74))
     Reviews(path)
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT COUNT(*) FROM reviews").fetchone() == (0,)
@@ -234,7 +235,7 @@ def test_an_expired_text_is_gone_from_the_file_bytes(tmp_path):
     path = tmp_path / "r.sqlite3"
     now = datetime(2026, 11, 10, 18, 30, tzinfo=UTC)
     store = Reviews(path)
-    store.add(GOOD | {"question": "a-secret-question-" * 40}, now - timedelta(hours=30))
+    store.add(GOOD | {"question": "a-secret-question-" * 40}, now - timedelta(hours=74))
     store.add(GOOD, now)
     assert b"a-secret-question-" not in path.read_bytes()
 
