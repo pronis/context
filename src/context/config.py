@@ -20,6 +20,7 @@ DEFAULT_GUEST_PORT = 18710
 # What a guest's sandboxed engine and research reach (guests.confined_door): `/as/<key>` only.
 DEFAULT_CONFINED_PORT = 18719
 DEFAULT_GOOGLE_SECRET_FILE = "~/.config/pronis/web/google-client-secret"
+DEFAULT_WEB_DEVICES_FILE = "~/.local/state/pronis/web-devices.json"
 DEFAULT_DOOR_DRAIN_S = 60.0
 # Not 8080: that's the conventional llama.cpp port, and a backend listening there gets
 # picked up by jarvis serve's engine auto-discovery under the same model id this proxy
@@ -86,6 +87,12 @@ class Config:
     # calls (refreshes and code exchanges) through the door per hour.
     web_google_sign_ins_per_login: int = 8
     web_google_token_calls_per_hour: int = 60
+    # The app's device tokens (D.212): the file holding their hashes (`~` expanded when read),
+    # how many one login keeps (the least recently used goes first) and the days unused after
+    # which a token stops working.
+    web_devices_file: str = DEFAULT_WEB_DEVICES_FILE
+    web_devices_per_login: int = 5
+    web_device_idle_days: int = 30
     # Seconds `OwnLane` waits for another box's door to say how busy it is before it keeps
     # today's order for that pick.
     own_load_s: float = 1.0
@@ -217,6 +224,12 @@ class Config:
                                                             "8")),  # fmt: skip
             web_google_token_calls_per_hour=int(pronis.env_in(
                 env, "PRONIS_WEB_GOOGLE_TOKEN_CALLS_PER_HOUR", "60")),  # fmt: skip
+            web_devices_file=pronis.env_in(env, "PRONIS_WEB_DEVICES_FILE",
+                                           DEFAULT_WEB_DEVICES_FILE),  # fmt: skip
+            web_devices_per_login=max(1, int(pronis.env_in(env, "PRONIS_WEB_DEVICES_PER_LOGIN",
+                                                           "5"))),  # fmt: skip
+            web_device_idle_days=max(1, int(pronis.env_in(env, "PRONIS_WEB_DEVICE_IDLE_DAYS",
+                                                          "30"))),  # fmt: skip
             door_drain_s=float(pronis.env_in(env, "PRONIS_GUEST_DRAIN_S", DEFAULT_DOOR_DRAIN_S)),
             llama_backend=pronis.env_in(env, "PRONIS_LLAMA_BACKEND", "127.0.0.1:18713"),
             searxng=pronis.env_in(env, "PRONIS_SEARXNG_URL", "http://127.0.0.1:18711").rstrip("/"),
