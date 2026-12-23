@@ -141,7 +141,8 @@ async def test_preflight_answers_the_app_origins_only_and_needs_no_identity(make
         assert r.status_code == 204
         assert r.headers["access-control-allow-origin"] == origin
         assert r.headers["vary"] == "Origin"
-        assert r.headers["access-control-allow-headers"] == "content-type, authorization, accept, x-openjarvis-timezone"
+        assert r.headers["access-control-allow-headers"] == (
+            "content-type, authorization, accept, x-openjarvis-timezone")
         assert r.headers["access-control-allow-methods"] == "GET, POST, PUT, PATCH, DELETE, OPTIONS"
         assert r.headers["access-control-max-age"] == "600"
     assert "access-control-allow-origin" not in answers["https://evil.example"].headers
