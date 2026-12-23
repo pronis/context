@@ -110,6 +110,7 @@ from context.store import TranscriptStore
 from context.tokenjuice import JuiceStash, parse_range, squeeze
 from context.tokens import TokenCounter, estimate
 from context.toolschemas import compact_tools
+from context.web_devices import HEX12, Devices, Unreadable
 from context.window import WindowProbe
 
 logger = logging.getLogger(__name__)
@@ -814,6 +815,42 @@ def create_app(
             {"card": gate.snapshot(), "boxes": boxes, "cloud_in_flight": ledger.in_flight(),
              "guest_sandbox_problem": await asyncio.to_thread(guest_confine.friend_problem)}
         )
+
+    def surface_only(request: Request) -> JSONResponse | None:
+        who = principal(request.headers, config.tokens)
+        if who is None:
+            return _error(401, "local token missing or wrong", "invalid_api_key")
+        if who != SURFACE:
+            return _error(403, f"principal {who!r} may not manage the app's devices: that is "
+                          f"the {SURFACE}'s", "principal_forbidden")  # fmt: skip
+        return None
+
+    async def guests_devices(request: Request) -> Response:
+        """The devices friends linked through the site, for the Sharing panel: an id (the
+        first 12 characters of the token's hash), the login, the device's name and unix times.
+        Never a token."""
+        if (refusal := surface_only(request)) is not None:
+            return refusal
+        try:
+            return JSONResponse({"devices": devices.listing()})
+        except Unreadable:
+            return _error(503, "the device tokens file cannot be read", "devices_unreadable")
+
+    async def guests_devices_revoke(request: Request) -> Response:
+        """`{"id": "<12 hex>"}` takes that device's token away: 204, 404 when none matches."""
+        if (refusal := surface_only(request)) is not None:
+            return refusal
+        try:
+            short = (await request.json()).get("id")
+        except (ValueError, AttributeError):
+            short = None
+        if not isinstance(short, str) or not HEX12.fullmatch(short):
+            return _error(400, "expected {\"id\": <12 hex characters>}", "invalid_request")
+        try:
+            gone = devices.revoke_prefix(short)
+        except Unreadable:
+            return _error(503, "the device tokens file cannot be read", "devices_unreadable")
+        return Response(status_code=204) if gone else _error(404, "no such device", "not_found")
 
     async def guests_busy(request: Request) -> JSONResponse:
         """A long job declares when it expects to free a lane: `{"box": "<name>"|"card",
@@ -2274,6 +2311,8 @@ def create_app(
             ledger.close()
             guest_usage.close()
 
+    devices = Devices(config.web_devices_file, config.web_devices_per_login,
+                      config.web_device_idle_days)  # fmt: skip
     app = Starlette(
         routes=[
             Route("/healthz", health),
@@ -2294,6 +2333,8 @@ def create_app(
             Route("/v1/guests/busy", guests_busy, methods=["POST"]),
             Route("/v1/guests/hold", guests_hold, methods=["POST"]),
             Route("/v1/guests/queue", guests_queue),
+            Route("/v1/guests/devices", guests_devices, methods=["GET"]),
+            Route("/v1/guests/devices/revoke", guests_devices_revoke, methods=["POST"]),
             Route("/v1/guests/reviews", guests_reviews),
             Route("/v1/models", models_route, methods=["GET"]),
             Route("/v1/window", window_route, methods=["GET"]),
@@ -2309,6 +2350,7 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.config = config
+    app.state.devices = devices
     app.state.store = store
     app.state.scroll = scroll
     app.state.juice = juice
