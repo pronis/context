@@ -30,7 +30,13 @@ import anyio
 import httpx
 from starlette.applications import Starlette
 from starlette.requests import ClientDisconnect, Request
-from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from starlette.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    Response,
+    StreamingResponse,
+)
 from starlette.routing import Route, WebSocketRoute
 from starlette.types import Receive, Scope, Send
 from starlette.websockets import WebSocket, WebSocketDisconnect
@@ -55,6 +61,16 @@ from context.instructions import stamp_system
 from context.memory.memoryfield import MemoryField, field_from_env
 from context.name import NAME
 from context.reviews import Reviews, valid
+from context.web_devices import (
+    PAGE_HEADERS,
+    TOKEN_PREFIX,
+    Devices,
+    Unreadable,
+    consent_page,
+    invalid_page,
+    parse_link,
+    redirect_to,
+)
 from context.wire import both
 
 if TYPE_CHECKING:
@@ -1413,11 +1429,7 @@ def create_guest_app(
                 response.headers["vary"] = "Origin"
             return response
         route = (request.method, request.url.path)
-        if not update and route not in (
-            ("GET", "/v1/models"), ("POST", "/v1/chat/completions"), ("GET", "/v1/search"),
-            ("POST", "/mcp"), ("POST", "/v1/audio/speech"), ("POST", "/v1/audio/transcriptions"),
-            ("POST", "/v1/images/generations"),
-        ):
+        if not update and route not in DEVICE_CORE_ROUTES:
             return _error(404, "not found", "not_found")
         settings, refusal = refused(login)
         if refusal is not None:
@@ -1946,6 +1958,7 @@ def create_guest_app(
         lifespan=lifespan,
     )
     app.state.usage = usage
+    app.state.refused = refused  # the web door judges a device token's login by it
     app.state.engines = engines
     app.state.gate = gate
     # Only Google's token endpoint, for a friend's engine (google_token).
@@ -1957,7 +1970,18 @@ def create_guest_app(
 #: The verified email oauth2-proxy passes on (`--pass-user-headers`); it replaces a client's copy.
 WEB_LOGIN_HEADER = b"x-forwarded-email"
 #: All the site calls; oauth2-proxy sends nothing else here (pronis-web-auth.service upstreams).
-WEB_ROUTES = re.compile(r"/agent(/.*)?|/reviews|/reviews/owner|/queue", re.DOTALL)
+_SITE_ROUTES = r"/agent(/.*)?|/reviews|/reviews/owner|/queue"
+#: `/app/link` is the consent page the app opens in the browser.
+WEB_ROUTES = re.compile(_SITE_ROUTES + r"|/app/link", re.DOTALL)
+#: What a device token reaches: the site's calls, and what a tailnet guest's app calls.
+DEVICE_ROUTES = re.compile(_SITE_ROUTES, re.DOTALL)
+DEVICE_CORE_ROUTES = (
+    ("GET", "/v1/models"), ("POST", "/v1/chat/completions"), ("GET", "/v1/search"),
+    ("POST", "/mcp"), ("POST", "/v1/audio/speech"), ("POST", "/v1/audio/transcriptions"),
+    ("POST", "/v1/images/generations"),
+)  # fmt: skip
+#: The body of `/app/link`'s form and `/app/token`'s JSON: a few hundred bytes.
+APP_BODY_BYTES = 4096
 #: What a browser says of a request's source: the site itself, or an address typed in.
 WEB_SOURCES = (None, b"same-origin", b"none")
 #: What Caddy adds to every request it forwards, after dropping a visitor's copy: any other
@@ -2049,7 +2073,8 @@ def _remember_sign_in(send: Send, record: Callable[[dict, bytes], bool]) -> Send
 
 
 def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor | None,
-             secret: str = "", google: bool = False, sign_ins_per_login: int = 8):
+             secret: str = "", google: bool = False, sign_ins_per_login: int = 8,
+             devices: Devices | None = None):
     """The guest door for a browser (D.209), on its own loopback port, which only oauth2-proxy
     calls. There the signed-in email is the login, checked against the same Sharing list and
     limits as a Tailscale login; the tailnet's header is dropped, and the site's own page counts
@@ -2061,7 +2086,13 @@ def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor |
     With `google` (`Config.google_on`), a friend connects Google from the site: their start is
     asked for with their signed-in address as Google's `login_hint`, its one-time state is kept
     with their login, and Google's return to the site's callback reaches that login's engine
-    only, signed in as the same address, once, within OAUTH_STATE_TTL_S."""
+    only, signed in as the same address, once, within OAUTH_STATE_TTL_S.
+
+    With `devices` (D.212), the app signs in through the site: `/app/link` (consent page, then a
+    one-time code), `/app/token` (the code and the app's PKCE verifier for a device token), and
+    any request carrying `Authorization: Bearer pdt_...` is that token's login, on the routes a
+    tailnet guest's app calls. That path comes by Caddy without oauth2-proxy, so a bearer is
+    never sent on with an email; the Authorization header never reaches the door or an engine."""
     sign_ins = SignIns(sign_ins_per_login)
 
     def started(login: str, connector: str) -> Callable[[dict, bytes], bool]:
@@ -2100,7 +2131,8 @@ def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor |
                                 "other_login")(scope, receive, send)  # fmt: skip
         sign_ins.take(state)
         path = f"/agent/v1/connectors/{connector}/oauth/callback"
-        drop = (LOGIN_HEADER.encode(), WEB_LOGIN_HEADER, WEB_DOOR_HEADER, b"origin")
+        drop = (LOGIN_HEADER.encode(), WEB_LOGIN_HEADER, WEB_DOOR_HEADER, b"origin",
+                b"authorization")
         headers = [(k, v) for k, v in scope["headers"] if k not in drop]
         headers.append((LOGIN_HEADER.encode(), email.encode()))
         await app(dict(scope, path=path, raw_path=path.encode(), headers=headers), receive, send)
@@ -2109,37 +2141,28 @@ def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor |
         logger.warning("PRONIS_WEB_DOOR_SECRET is empty: every request to the web door is refused")
     wanted = secret.encode()
 
-    async def asgi(scope, receive, send) -> None:
-        if scope["type"] == "lifespan" or (scope.get("server") or (None, None))[1] != web_port:
-            return await app(scope, receive, send)
-        if scope["type"] != "http":  # `/talk` is the owner's phone
-            return await send({"type": "websocket.close", "code": 1008})
-        given = dict(scope["headers"])
-        if not wanted or not hmac.compare_digest(given.get(WEB_DOOR_HEADER, b""), wanted):
-            return await _error(403, "not through the site", "no_door_secret")(
-                scope, receive, send)
-        email = given.get(WEB_LOGIN_HEADER, b"").decode("latin-1").strip().lower()
-        if google and email and scope["path"] == guest_engines.GOOGLE_CALLBACK:
-            return await came_back(scope, receive, send, email)
-        google_start = WEB_GOOGLE_START.fullmatch(scope["path"]) if google else None
-        refusal = None
-        origin = given.get(b"origin")
-        if not WEB_ROUTES.fullmatch(scope["path"]) or scope["path"] == \
-                guest_engines.GOOGLE_CALLBACK or (WEB_CONNECTOR_OAUTH.fullmatch(scope["path"])
-                                                  and not google_start):  # fmt: skip
-            refusal = _error(404, "not found", "not_found")
-        elif (origin is not None and origin != site_origin.encode()) or given.get(
-            b"sec-fetch-site"
-        ) not in WEB_SOURCES:
-            # Another site's link or form carries the sign-in cookie (SameSite=Lax) with no Origin.
-            refusal = _error(403, "only the site itself may call", "bad_origin")
-        elif owner is not None and email and await owner.is_owner(email):
-            refusal = _error(403, "the owner uses the tailnet, not the website", "owner_on_web")
-        if refusal is not None:
-            return await refusal(scope, receive, send)
-        drop = (LOGIN_HEADER.encode(), WEB_LOGIN_HEADER, WEB_DOOR_HEADER)
+    def with_cors(send: Send, origin: bytes | None) -> Send:
+        """The app's WebView reads an answer only with its own origin allowed, errors too; the
+        core sets it for `/agent` alone. Never another origin, never `*`."""
+        if origin is None or origin.decode("latin-1") not in guest_engines.APP_ORIGINS:
+            return send
+
+        async def wrapped(message: dict) -> None:
+            if message["type"] == "http.response.start":
+                names = {k.lower() for k, _ in message.get("headers", [])}
+                extra = [] if b"access-control-allow-origin" in names else [
+                    (b"access-control-allow-origin", origin), (b"vary", b"Origin")]
+                message = dict(message, headers=[*message.get("headers", []), *extra])
+            await send(message)
+
+        return wrapped
+
+    async def call_core(scope, receive, send, email: str, *, google_start=None,
+                        keep_origin: bool = False) -> None:
+        # Authorization never goes on: the door does not read it and an engine must not hold it.
+        drop = (LOGIN_HEADER.encode(), WEB_LOGIN_HEADER, WEB_DOOR_HEADER, b"authorization")
         headers = [(k, v) for k, v in scope["headers"] if k not in drop]
-        if origin is not None:
+        if not keep_origin:
             # The site is the app: same origin, so the door's app-only check would refuse it.
             headers = [(k, v) for k, v in headers if k != b"origin"]
         if email:
@@ -2151,6 +2174,177 @@ def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor |
             scope = dict(scope, query_string=urlencode(query).encode())
             send = _remember_sign_in(send, started(email, google_start.group(1)))
         await app(dict(scope, headers=headers), receive, send)
+
+    async def app_body(scope, receive) -> bytes | None:
+        """The small body of `/app/link` or `/app/token`, or None past APP_BODY_BYTES."""
+        try:
+            raw = await _read_capped(Request(scope, receive), APP_BODY_BYTES)
+        except ClientDisconnect:
+            return None
+        return raw
+
+    def same_site(given: dict) -> bool:
+        origin = given.get(b"origin")
+        return (origin is None or origin == site_origin.encode()) \
+            and given.get(b"sec-fetch-site") in WEB_SOURCES  # fmt: skip
+
+    async def link(scope, receive, send, given: dict, email: str) -> None:
+        """The consent page (GET) and its Allow (POST), reached through oauth2-proxy."""
+        method = scope["method"]
+        if method not in ("GET", "POST"):
+            return await _error(404, "not found", "not_found")(scope, receive, send)
+        if not email:
+            return await _error(401, "sign in first", "unauthenticated")(scope, receive, send)
+        if method == "POST" and not same_site(given):
+            return await _error(403, "only the site itself may call", "bad_origin")(
+                scope, receive, send)
+        if method == "GET":
+            fields = parse_qs(scope["query_string"].decode("latin-1"), keep_blank_values=True)
+        else:
+            raw = await app_body(scope, receive)
+            fields = parse_qs((raw or b"").decode("latin-1"), keep_blank_values=True)
+        chosen = parse_link(fields)
+        if chosen is None:  # no redirect to an address nobody checked
+            return await HTMLResponse(invalid_page(), 400, PAGE_HEADERS)(scope, receive, send)
+        if owner is not None and await owner.is_owner(email):
+            return await _error(403, "the owner uses the tailnet, not the website",
+                                "owner_on_web")(scope, receive, send)  # fmt: skip
+        _, refusal = app.state.refused(email)
+        if refusal is not None:
+            return await refusal(scope, receive, send)
+        if method == "GET":
+            return await HTMLResponse(consent_page(email, chosen), 200, PAGE_HEADERS)(
+                scope, receive, send)
+        code = devices.new_code(email, chosen)
+        await Response(status_code=303, headers={
+            **PAGE_HEADERS, "location": redirect_to(chosen["redirect"], code=code,
+                                                    state=chosen["state"])})(scope, receive, send)
+
+    def bad_code() -> JSONResponse:
+        return _error(400, "this sign-in code is unknown, used or expired; sign in again",
+                      "bad_code")
+
+    def signed_out() -> JSONResponse:
+        out = _error(401, "this device is signed out; sign in again", "signed_out")
+        out.headers["www-authenticate"] = "Bearer"
+        return out
+
+    def unreadable() -> JSONResponse:
+        return _error(503, "device sign-in is unavailable on this box right now",
+                      "devices_unreadable")
+
+    async def exchange(scope, receive, send) -> None:
+        """`POST /app/token`: the code and the app's verifier for a device token."""
+        raw = await app_body(scope, receive)
+        try:
+            body = json.loads(raw) if raw else None
+            code, verifier = body["code"], body["verifier"]
+        except (ValueError, KeyError, TypeError):
+            code = verifier = None
+        if not devices.readable():
+            return await unreadable()(scope, receive, send)
+        entry = devices.take_code(code, verifier) if isinstance(code, str) and isinstance(
+            verifier, str) else None  # fmt: skip
+        if entry is not None:
+            login = entry["login"]
+            _, refusal = app.state.refused(login)
+            if refusal is not None or (owner is not None and await owner.is_owner(login)):
+                entry = None
+        if entry is None:
+            return await bad_code()(scope, receive, send)
+        try:
+            token = devices.add(login, entry["device"])
+        except (Unreadable, OSError):
+            return await unreadable()(scope, receive, send)
+        await JSONResponse({"token": token, "login": login, "device": entry["device"],
+                            "idle_days": devices.idle_days},
+                           headers={"cache-control": "no-store"})(scope, receive, send)  # fmt: skip
+
+    async def by_device(scope, receive, send, given: dict, token: str | None) -> None:
+        """A request carrying a device token, or `DELETE /app/token`."""
+        origin = given.get(b"origin")
+        send = with_cors(send, origin)
+        if given.get(WEB_LOGIN_HEADER, b"").strip():
+            return await _error(400, "one identity only: the site's or a device's",
+                                "both_identities")(scope, receive, send)  # fmt: skip
+        try:
+            found = devices.lookup(token) if token else None
+        except Unreadable:
+            return await unreadable()(scope, receive, send)
+        if found is None:
+            return await signed_out()(scope, receive, send)
+        key, entry = found
+        login, path, method = entry["login"], scope["path"], scope["method"]
+        if owner is not None and await owner.is_owner(login):
+            return await _error(403, "the owner uses the tailnet, not the website",
+                                "owner_on_web")(scope, receive, send)  # fmt: skip
+        if path == "/app/token" and method == "DELETE":
+            try:
+                devices.remove(key)
+            except (Unreadable, OSError):
+                return await unreadable()(scope, receive, send)
+            return await Response(status_code=204)(scope, receive, send)
+        google_start = WEB_GOOGLE_START.fullmatch(path) if google else None
+        if not ((DEVICE_ROUTES.fullmatch(path) and path != guest_engines.GOOGLE_CALLBACK
+                 and not (WEB_CONNECTOR_OAUTH.fullmatch(path) and not google_start))
+                or (method, path) in DEVICE_CORE_ROUTES):  # fmt: skip
+            return await _error(404, "not found", "not_found")(scope, receive, send)
+        if origin is not None and origin.decode("latin-1") not in guest_engines.APP_ORIGINS:
+            return await _error(403, f"only the {NAME} app may call", "bad_origin")(
+                scope, receive, send)
+        # No Sec-Fetch-Site check: a bearer is not ambient, so another site cannot ride it.
+        await call_core(scope, receive, send, login, google_start=google_start, keep_origin=True)
+
+    def bearer_of(given: dict) -> str | None:
+        scheme, _, value = given.get(b"authorization", b"").decode("latin-1").partition(" ")
+        value = value.strip()
+        return value if scheme.lower() == "bearer" and value.startswith(TOKEN_PREFIX) else None
+
+    async def asgi(scope, receive, send) -> None:
+        if scope["type"] == "lifespan" or (scope.get("server") or (None, None))[1] != web_port:
+            return await app(scope, receive, send)
+        if scope["type"] != "http":  # `/talk` is the owner's phone
+            return await send({"type": "websocket.close", "code": 1008})
+        given = dict(scope["headers"])
+        if not wanted or not hmac.compare_digest(given.get(WEB_DOOR_HEADER, b""), wanted):
+            return await _error(403, "not through the site", "no_door_secret")(
+                scope, receive, send)
+        email = given.get(WEB_LOGIN_HEADER, b"").decode("latin-1").strip().lower()
+        path = scope["path"]
+        if devices is not None:
+            token = bearer_of(given)
+            if path == "/app/link":
+                return await link(scope, receive, send, given, email)
+            if path == "/app/token" and scope["method"] == "POST":
+                return await exchange(scope, receive, with_cors(send, given.get(b"origin")))
+            if path == "/app/token" and scope["method"] == "OPTIONS":
+                return await guest_engines.GuestEngines.preflight(Request(scope))(
+                    scope, receive, send)
+            if path == "/app/token" and scope["method"] == "DELETE" or token:
+                return await by_device(scope, receive, send, given, token)
+            if scope["method"] == "OPTIONS" and not email and (
+                    DEVICE_ROUTES.fullmatch(path) or any(path == p for _, p in DEVICE_CORE_ROUTES)):
+                return await guest_engines.GuestEngines.preflight(Request(scope))(
+                    scope, receive, send)
+        if google and email and path == guest_engines.GOOGLE_CALLBACK:
+            return await came_back(scope, receive, send, email)
+        google_start = WEB_GOOGLE_START.fullmatch(path) if google else None
+        refusal = None
+        origin = given.get(b"origin")
+        if not WEB_ROUTES.fullmatch(path) or path == \
+                guest_engines.GOOGLE_CALLBACK or (WEB_CONNECTOR_OAUTH.fullmatch(path)
+                                                  and not google_start):  # fmt: skip
+            refusal = _error(404, "not found", "not_found")
+        elif (origin is not None and origin != site_origin.encode()) or given.get(
+            b"sec-fetch-site"
+        ) not in WEB_SOURCES:
+            # Another site's link or form carries the sign-in cookie (SameSite=Lax) with no Origin.
+            refusal = _error(403, "only the site itself may call", "bad_origin")
+        elif owner is not None and email and await owner.is_owner(email):
+            refusal = _error(403, "the owner uses the tailnet, not the website", "owner_on_web")
+        if refusal is not None:
+            return await refusal(scope, receive, send)
+        await call_core(scope, receive, send, email, google_start=google_start)
 
     asgi.state = app.state  # type: ignore[attr-defined]
     return asgi
