@@ -460,3 +460,14 @@ async def test_the_owners_phone_engine_gets_his_research_whatever_he_lends_guest
     assert tools.status_code == 200
     assert "research" in [t["name"] for t in tools.json()["result"]["tools"]]
     assert chat.json() == {"owned": "boss@github"}  # the rest still goes to OwnerDoor
+
+
+def test_a_mail_address_does_not_make_a_friends_web_search_ask():
+    """A friend's mail is full of addresses: the built-in patterns tainted every search after
+    reading it as PII, and each search waited ten minutes on an approval and expired (owner's
+    report, 2026-12-22). The injection guard stays: tracking and the ask for a risky target."""
+    import tomllib
+
+    security = tomllib.loads(guest_engines.toml_config(base="http://x", api_key="k"))["security"]
+    assert security["taint_generic_patterns"] is False
+    assert security["taint_tracking"] is True and security["sink_policy_asks"] is True

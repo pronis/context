@@ -180,6 +180,8 @@ api_base = {q(base + "/v1")}
 taint_tracking = true
 pii_scanner = false
 sink_policy_asks = true
+# A friend's mail is full of addresses: the built-in patterns made every later search ask.
+taint_generic_patterns = false
 
 [analytics]
 enabled = false
