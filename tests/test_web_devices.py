@@ -822,3 +822,17 @@ async def test_a_read_error_that_passes_answers_503_then_recovers(site, devices_
 
     assert failing.status_code == 503
     assert back.status_code == 200
+
+
+@pytest.mark.parametrize("origin", ["http://tauri.localhost", "https://tauri.localhost", "tauri://localhost"])
+async def test_the_app_without_a_key_reads_a_sign_in_answer(site, origin):
+    # The phone's first Connect asks /agent/health with no key: unreadable, its fetch throws and
+    # it says "could not reach"; readable, it starts the sign-in.
+    got = await site.req("GET", "/agent/health", headers={"origin": origin})
+    assert got.status_code == 401 and got.json()["error"]["type"] == "signed_out"
+    assert got.headers["access-control-allow-origin"] == origin
+
+
+async def test_another_origin_without_a_login_gets_no_cors(site):
+    got = await site.req("GET", "/agent/health", headers={"origin": "https://evil.example"})
+    assert got.status_code == 401 and "access-control-allow-origin" not in got.headers

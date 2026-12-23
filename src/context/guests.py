@@ -2367,7 +2367,9 @@ def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor |
                 return await guest_engines.GuestEngines.preflight(Request(scope))(
                     scope, receive, send)
         if not email:  # oauth2-proxy always names one; without it the request skipped the sign-in
-            return await _error(401, "sign in through the site", "signed_out")(scope, receive, send)
+            # The app without a key, routed here by its origin, must read this to start a sign-in.
+            return await _error(401, "sign in through the site", "signed_out")(
+                scope, receive, with_cors(send, given.get(b"origin")))
         if google and email and path == guest_engines.GOOGLE_CALLBACK:
             return await came_back(scope, receive, send, email)
         google_start = WEB_GOOGLE_START.fullmatch(path) if google else None
