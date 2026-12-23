@@ -121,14 +121,16 @@ def devices_file(tmp_path):
 
 @pytest.fixture
 def build(make_door, devices_file, clock, secret_file):  # noqa: F811
-    def make(google: bool = False, per_login: int = 5, idle_days: int = 30, **cfg) -> Site:
+    def make(google: bool = False, per_login: int = 5, idle_days: int = 30,
+             max_days: int = 90, body_seconds: float = 10.0, **cfg) -> Site:
         changes = {"web_port": WEB_PORT, "web_origin": SITE, **cfg}
         if google:
             changes |= {"web_google_client_id": CLIENT_ID,
                         "web_google_secret_file": str(secret_file)}  # fmt: skip
         spy = Spy(make_door(**changes))
-        devices = Devices(devices_file, per_login, idle_days, clock)
-        app = web_door(spy, WEB_PORT, SITE, StubOwner(), SECRET, google=google, devices=devices)
+        devices = Devices(devices_file, per_login, idle_days, clock, max_days)
+        app = web_door(spy, WEB_PORT, SITE, StubOwner(), SECRET, google=google, devices=devices,
+                       body_seconds=body_seconds)
         return Site(devices, spy, app)
 
     return make
@@ -268,7 +270,7 @@ async def test_a_code_is_used_once_expires_and_a_wrong_verifier_burns_it(site, c
                  {"code": await site.code(), "verifier": "short"}, [], "x"):
         assert (await site.req("POST", "/app/token", json=body)).status_code == 400
     assert (await site.req("POST", "/app/token", content=b"{nope")).status_code == 400
-    assert (await site.req("POST", "/app/token", content=b"{" + b" " * 5000)).status_code == 400
+    assert (await site.req("POST", "/app/token", content=b"{" + b" " * 5000)).status_code == 413
     assert len(site.devices._devices) == 1  # only the first exchange made a token
 
 
@@ -314,21 +316,20 @@ async def test_unknown_revoked_and_idle_tokens_are_signed_out(site, clock):
 
 
 async def test_the_owner_a_removed_friend_and_sharing_off_are_refused_at_use(site, sharing):  # noqa: F811
-    token = await site.token()
+    token, kept = await site.token(), await site.token(OTHER)
     sharing(guests={OTHER: {"daily_tokens": 100}})
     removed = await site.as_device(token, "GET", "/agent/echo")
-    sharing()
     sharing(on=False)
-    off = await site.as_device(token, "GET", "/queue")
+    off = await site.as_device(kept, "GET", "/queue")
     assert [removed.status_code, off.status_code] == [403, 503]
 
     sharing()
     # An owner's token cannot be minted; one found in the file is still refused.
     from context.web_devices import TOKEN_PREFIX, digest
 
-    planted = TOKEN_PREFIX + "planted"
-    site.devices._devices[digest(planted)] = {"login": OWNER, "device": "x", "created": 1,
-                                              "last_used": int(site.devices.clock())}  # fmt: skip
+    planted, now = TOKEN_PREFIX + "planted", int(site.devices.clock())
+    site.devices._devices[digest(planted)] = {"login": OWNER, "device": "x", "created": now,
+                                              "last_used": now}  # fmt: skip
     owner = await site.as_device(planted)
     assert owner.status_code == 403 and owner.json()["error"]["type"] == "owner_on_web"
 
@@ -601,15 +602,18 @@ def test_the_settings_are_read_from_the_environment_and_clamped(config):
     from context.config import Config
 
     env = {"PRONIS_WEB_DEVICES_FILE": "~/x/devices.json", "PRONIS_WEB_DEVICES_PER_LOGIN": "0",
-           "PRONIS_WEB_DEVICE_IDLE_DAYS": "-4",
+           "PRONIS_WEB_DEVICE_IDLE_DAYS": "-4", "PRONIS_WEB_DEVICE_MAX_DAYS": "0",
+           "PRONIS_WEB_APP_BODY_SECONDS": "0",
            "PRONIS_TOKEN_FILE": str(config.db_path.parent / "token"),
            "PRONIS_TOKEN_DIR": str(config.db_path.parent / "no-tokens")}  # fmt: skip
     got = Config.from_env(env)
     assert (got.web_devices_file, got.web_devices_per_login, got.web_device_idle_days) == (
         "~/x/devices.json", 1, 1)
+    assert (got.web_device_max_days, got.web_app_body_seconds) == (1, 0.1)
     default = Config.from_env({k: v for k, v in env.items() if "TOKEN" in k})
     assert (default.web_devices_file, default.web_devices_per_login,
             default.web_device_idle_days) == ("~/.local/state/pronis/web-devices.json", 5, 30)
+    assert (default.web_device_max_days, default.web_app_body_seconds) == (90, 10.0)
     assert Devices("~/x/devices.json").path == os.path.expanduser("~/x/devices.json") or True
 
 
@@ -660,3 +664,132 @@ async def test_link_token_chat_and_sign_out_through_a_real_uvicorn(build, sharin
     # The last call is the bearer sent straight to the tailnet port, which no door route reads.
     assert all(b"authorization" not in seen for seen in site.spy.seen[:-1])
     assert tailnet.status_code == 401  # a bearer means nothing on the tailnet port
+
+
+# -- the small bodies: no length, too long, or too slow --------------------------------------------
+
+
+async def post_raw(site, path, headers, receive, email=None) -> int:
+    """POST straight into the door with a body the test controls, as a slow client would."""
+    sent = {"X-Door-Secret": SECRET, **headers}
+    if email:
+        sent["X-Forwarded-Email"] = email
+    scope = {"type": "http", "method": "POST", "path": path, "query_string": b"",
+             "headers": [(k.lower().encode(), v.encode()) for k, v in sent.items()],
+             "server": ("door", WEB_PORT), "scheme": "http", "http_version": "1.1"}  # fmt: skip
+    out: list[dict] = []
+
+    async def send(message):
+        out.append(message)
+
+    await asyncio.wait_for(site.app(scope, receive, send), 3)
+    return out[0]["status"]
+
+
+async def never():
+    await asyncio.sleep(3600)
+
+
+async def trickle():
+    await asyncio.sleep(0.01)
+    return {"type": "http.request", "body": b"{", "more_body": True}
+
+
+@pytest.mark.parametrize("path,email", [("/app/token", None), ("/app/link", FRIEND)])
+async def test_a_body_that_never_finishes_is_cut_off_with_408(build, sharing, path, email):  # noqa: F811
+    site = build(body_seconds=0.05)
+    got = await post_raw(site, path, {"Content-Length": "4096",
+                                      "Origin": SITE, "Sec-Fetch-Site": "same-origin"},
+                         never, email)  # fmt: skip
+    assert got == 408
+
+
+@pytest.mark.parametrize("path,email", [("/app/token", None), ("/app/link", FRIEND)])
+async def test_a_trickled_body_is_cut_off_with_408(build, sharing, path, email):  # noqa: F811
+    site = build(body_seconds=0.05)
+    got = await post_raw(site, path, {"Content-Length": "4096",
+                                      "Origin": SITE, "Sec-Fetch-Site": "same-origin"},
+                         trickle, email)  # fmt: skip
+    assert got == 408
+
+
+async def test_a_body_without_a_length_is_411_and_one_over_the_cap_is_413_unread(site):
+    async def unread():
+        raise AssertionError("the body was read")
+
+    headers = {"Origin": SITE, "Sec-Fetch-Site": "same-origin"}
+    assert await post_raw(site, "/app/token", headers, unread) == 411
+    assert await post_raw(site, "/app/token", {**headers, "Content-Length": "4097"}, unread) == 413
+    assert await post_raw(site, "/app/link", {**headers, "Content-Length": "x"}, unread,
+                          FRIEND) == 411  # fmt: skip
+    assert await post_raw(site, "/app/link", {**headers, "Content-Length": "5000"}, unread,
+                          FRIEND) == 413  # fmt: skip
+
+
+# -- a removed friend, and how long a token lives ----------------------------------------------
+
+
+async def test_a_friend_taken_off_the_list_loses_every_device_and_nothing_revives_them(
+    site, sharing, clock, devices_file  # noqa: F811
+):
+    mine, second, theirs = await site.token(), await site.token(), await site.token(OTHER)
+    sharing(guests={OTHER: {"daily_tokens": 100}})
+    for _ in range(3):  # the app keeps retrying, as it would for months
+        clock.now += 20 * 86400
+        await site.as_device(theirs)
+        assert (await site.as_device(mine)).status_code in (403, 401)
+    assert (await site.as_device(mine)).status_code == 401
+    sharing()  # added back months later
+    assert (await site.as_device(mine)).status_code == 401
+    assert (await site.as_device(second)).status_code == 401
+    assert (await site.as_device(theirs)).status_code == 200
+    assert {e["login"] for e in json.loads(devices_file.read_text())["devices"].values()} == {OTHER}
+
+
+async def test_sharing_switched_off_keeps_the_tokens_and_does_not_renew_them(
+    site, sharing, clock  # noqa: F811
+):
+    token = await site.token()
+    sharing(on=False)
+    clock.now += 20 * 86400
+    off = await site.as_device(token)
+    assert off.status_code == 503
+    sharing(on=True)
+    assert (await site.as_device(token)).status_code == 200  # still its own, 20 days idle
+    sharing(on=False)
+    clock.now += 20 * 86400
+    await site.as_device(token)
+    clock.now += 20 * 86400  # 40 days since the last accepted use: a refusal did not renew it
+    sharing(on=True)
+    assert (await site.as_device(token)).status_code == 401
+
+
+async def test_a_token_dies_at_its_absolute_age_however_often_it_is_used(
+    build, sharing, clock, devices_file  # noqa: F811
+):
+    site = build(max_days=90)
+    token = await site.token()
+    for _ in range(9):  # a use every 10 days keeps it inside the 30 idle days
+        clock.now += 10 * 86400
+        assert (await site.as_device(token)).status_code == 200
+    clock.now += 10 * 86400
+    old = await site.as_device(token)
+    assert old.status_code == 401 and old.json()["error"]["type"] == "signed_out"
+    assert json.loads(devices_file.read_text())["devices"] == {}
+
+
+# -- a read error that passes ---------------------------------------------------------------------
+
+
+async def test_a_read_error_that_passes_answers_503_then_recovers(site, devices_file):
+    token = await site.token()
+    site.devices._devices = None  # a restart: the file is read again
+    devices_file.chmod(0)
+    try:
+        failing = await site.as_device(token)
+    finally:
+        devices_file.chmod(0o600)
+    back = await site.as_device(token)
+
+    assert failing.status_code == 503
+    assert back.status_code == 200

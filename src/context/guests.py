@@ -2074,7 +2074,7 @@ def _remember_sign_in(send: Send, record: Callable[[dict, bytes], bool]) -> Send
 
 def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor | None,
              secret: str = "", google: bool = False, sign_ins_per_login: int = 8,
-             devices: Devices | None = None):
+             devices: Devices | None = None, body_seconds: float = 10.0):
     """The guest door for a browser (D.209), on its own loopback port, which only oauth2-proxy
     calls. There the signed-in email is the login, checked against the same Sharing list and
     limits as a Tailscale login; the tailnet's header is dropped, and the site's own page counts
@@ -2175,13 +2175,23 @@ def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor |
             send = _remember_sign_in(send, started(email, google_start.group(1)))
         await app(dict(scope, headers=headers), receive, send)
 
-    async def app_body(scope, receive) -> bytes | None:
-        """The small body of `/app/link` or `/app/token`, or None past APP_BODY_BYTES."""
+    async def app_body(scope, receive, given: dict) -> bytes | Response:
+        """The small body of `/app/link` or `/app/token`, or the refusal: 411 with no length,
+        413 past APP_BODY_BYTES (neither read), 408 when it is not all in within `body_seconds`
+        (a stranger may call `/app/token`, so a slow body must not hold a connection)."""
+        length = given.get(b"content-length", b"")
+        if not length.isdigit():
+            return _error(411, "send the body with a Content-Length", "length_required")
+        if int(length) > APP_BODY_BYTES:
+            return _error(413, "that body is too large", "body_too_large")
         try:
-            raw = await _read_capped(Request(scope, receive), APP_BODY_BYTES)
+            raw = await asyncio.wait_for(
+                _read_capped(Request(scope, receive), APP_BODY_BYTES), body_seconds)
+        except TimeoutError:
+            return _error(408, "the body did not arrive in time", "body_timeout")
         except ClientDisconnect:
-            return None
-        return raw
+            return b""
+        return _error(413, "that body is too large", "body_too_large") if raw is None else raw
 
     def same_site(given: dict) -> bool:
         origin = given.get(b"origin")
@@ -2201,8 +2211,10 @@ def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor |
         if method == "GET":
             fields = parse_qs(scope["query_string"].decode("latin-1"), keep_blank_values=True)
         else:
-            raw = await app_body(scope, receive)
-            fields = parse_qs((raw or b"").decode("latin-1"), keep_blank_values=True)
+            raw = await app_body(scope, receive, given)
+            if isinstance(raw, Response):
+                return await raw(scope, receive, send)
+            fields = parse_qs(raw.decode("latin-1"), keep_blank_values=True)
         chosen = parse_link(fields)
         if chosen is None:  # no redirect to an address nobody checked
             return await HTMLResponse(invalid_page(), 400, PAGE_HEADERS)(scope, receive, send)
@@ -2233,9 +2245,11 @@ def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor |
         return _error(503, "device sign-in is unavailable on this box right now",
                       "devices_unreadable")
 
-    async def exchange(scope, receive, send) -> None:
+    async def exchange(scope, receive, send, given: dict) -> None:
         """`POST /app/token`: the code and the app's verifier for a device token."""
-        raw = await app_body(scope, receive)
+        raw = await app_body(scope, receive, given)
+        if isinstance(raw, Response):
+            return await raw(scope, receive, send)
         try:
             body = json.loads(raw) if raw else None
             code, verifier = body["code"], body["verifier"]
@@ -2284,6 +2298,15 @@ def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor |
             except (Unreadable, OSError):
                 return await unreadable()(scope, receive, send)
             return await Response(status_code=204)(scope, receive, send)
+        _, refusal = app.state.refused(login)
+        if refusal is not None:
+            if refusal.status_code == 403:  # off the list: only removal ends a device's tokens
+                try:
+                    devices.remove_login(login)
+                except (Unreadable, OSError):
+                    return await unreadable()(scope, receive, send)
+            return await refusal(scope, receive, send)
+        devices.used(key)
         google_start = WEB_GOOGLE_START.fullmatch(path) if google else None
         if not ((DEVICE_ROUTES.fullmatch(path) and path != guest_engines.GOOGLE_CALLBACK
                  and not (WEB_CONNECTOR_OAUTH.fullmatch(path) and not google_start))
@@ -2320,7 +2343,8 @@ def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor |
             if path == "/app/link":
                 return await link(scope, receive, send, given, email)
             if path == "/app/token" and scope["method"] == "POST":
-                return await exchange(scope, receive, with_cors(send, given.get(b"origin")))
+                return await exchange(scope, receive, with_cors(send, given.get(b"origin")),
+                                      given)
             if path == "/app/token" and scope["method"] == "OPTIONS":
                 return await guest_engines.GuestEngines.preflight(Request(scope))(
                     scope, receive, send)

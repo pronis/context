@@ -93,6 +93,8 @@ class Config:
     web_devices_file: str = DEFAULT_WEB_DEVICES_FILE
     web_devices_per_login: int = 5
     web_device_idle_days: int = 30
+    web_device_max_days: int = 90
+    web_app_body_seconds: float = 10.0
     # Seconds `OwnLane` waits for another box's door to say how busy it is before it keeps
     # today's order for that pick.
     own_load_s: float = 1.0
@@ -230,6 +232,10 @@ class Config:
                                                            "5"))),  # fmt: skip
             web_device_idle_days=max(1, int(pronis.env_in(env, "PRONIS_WEB_DEVICE_IDLE_DAYS",
                                                           "30"))),  # fmt: skip
+            web_device_max_days=max(1, int(pronis.env_in(env, "PRONIS_WEB_DEVICE_MAX_DAYS",
+                                                         "90"))),  # fmt: skip
+            web_app_body_seconds=max(0.1, float(pronis.env_in(env, "PRONIS_WEB_APP_BODY_SECONDS",
+                                                              "10"))),  # fmt: skip
             door_drain_s=float(pronis.env_in(env, "PRONIS_GUEST_DRAIN_S", DEFAULT_DOOR_DRAIN_S)),
             llama_backend=pronis.env_in(env, "PRONIS_LLAMA_BACKEND", "127.0.0.1:18713"),
             searxng=pronis.env_in(env, "PRONIS_SEARXNG_URL", "http://127.0.0.1:18711").rstrip("/"),

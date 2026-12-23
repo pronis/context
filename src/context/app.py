@@ -2312,7 +2312,7 @@ def create_app(
             guest_usage.close()
 
     devices = Devices(config.web_devices_file, config.web_devices_per_login,
-                      config.web_device_idle_days)  # fmt: skip
+                      config.web_device_idle_days, max_days=config.web_device_max_days)  # fmt: skip
     app = Starlette(
         routes=[
             Route("/healthz", health),

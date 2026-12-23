@@ -129,14 +129,16 @@ def consent_page(email: str, link: dict[str, str]) -> str:
 class Devices:
     """The linked devices (token hash -> login, device, created, last used) and the sign-in
     codes waiting to be exchanged. One object is shared by the web listener and the owner's
-    routes. The file is read once, lazily; a file that cannot be read stays unread and is
-    never written, and every token is then refused (`Unreadable`)."""
+    routes. The file is read once, lazily; a file whose content is not ours stays unread and is
+    never written, and every token is then refused (`Unreadable`); a read that fails with an
+    OS error refuses only that request and is tried again on the next."""
 
     def __init__(self, path: str | Path, per_login: int = 5, idle_days: int = 30,
-                 clock: Callable[[], float] = time.time) -> None:
+                 clock: Callable[[], float] = time.time, max_days: int = 90) -> None:
         self.path = Path(path).expanduser()
         self.per_login = max(1, per_login)
         self.idle_days = max(1, idle_days)
+        self.max_days = max(1, max_days)
         self.clock = clock
         self._devices: dict[str, dict] | None = None
         self._failed = False
@@ -149,10 +151,16 @@ class Devices:
         if self._devices is not None:
             return self._devices
         try:
-            try:
-                raw = json.loads(self.path.read_text(encoding="utf-8"))
-            except FileNotFoundError:
-                raw = {"version": 1, "devices": {}}
+            text = self.path.read_bytes()
+        except FileNotFoundError:
+            text = None
+        except OSError as exc:  # a read that fails today may work next request: nothing sticks
+            logger.warning("the device tokens file %s could not be read this time (%s)",
+                           self.path, type(exc).__name__)
+            raise Unreadable from exc
+        try:
+            raw = ({"version": 1, "devices": {}} if text is None
+                   else json.loads(text.decode("utf-8")))
             devices = raw["devices"]
             if raw.get("version") != 1 or not isinstance(devices, dict):
                 raise ValueError("shape")
@@ -162,7 +170,7 @@ class Devices:
                         and all(isinstance(entry[f], int | float)
                                 for f in ("created", "last_used"))):  # fmt: skip
                     raise ValueError("entry")
-        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
             self._failed = True
             logger.error("the device tokens file %s cannot be read (%s); every device token is "
                          "refused and the file is left as it is", self.path, type(exc).__name__)
@@ -236,13 +244,25 @@ class Devices:
         return token
 
     def lookup(self, token: str) -> tuple[str, dict] | None:
-        """(hash, entry) of a live token, or None for an unknown or idle one. Marks it used."""
+        """(hash, entry) of a live token, or None for an unknown, idle or too old one; a too old
+        one is removed. Does not mark it used: the caller does, once the login is accepted."""
         devices = self._load()
         key = digest(token)
         entry = devices.get(key)
         now = self.clock()
         if entry is None or now - entry["last_used"] > self.idle_days * DAY_S:
             return None
+        if now - entry["created"] > self.max_days * DAY_S:
+            self.remove(key)
+            return None
+        return key, entry
+
+    def used(self, key: str) -> None:
+        """Record a use of an accepted login; the file is written at most hourly."""
+        entry = self._load().get(key)
+        if entry is None:
+            return
+        now = self.clock()
         entry["last_used"] = int(now)
         if now - self._saved.get(key, 0) >= PERSIST_EVERY_S:
             try:
@@ -250,7 +270,15 @@ class Devices:
             except OSError as exc:  # a last-used date is not worth refusing the request over
                 logger.warning("the device tokens file could not record a last use (%s)",
                                type(exc).__name__)
-        return key, entry
+
+    def remove_login(self, login: str) -> None:
+        """Every token of a login the owner took off the list."""
+        devices = self._load()
+        gone = [k for k, e in devices.items() if e["login"] == login]
+        for key in gone:
+            del devices[key]
+        if gone:
+            self._save()
 
     def remove(self, key: str) -> bool:
         devices = self._load()
