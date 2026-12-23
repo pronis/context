@@ -41,7 +41,7 @@ STATE = re.compile(r"[A-Za-z0-9_-]{16,128}")
 VERIFIER = re.compile(r"[A-Za-z0-9._~-]{43,128}")
 # Loopback with a port the desktop app picked, or the Android deep link; nothing else is a
 # place a code may be sent. No query, fragment or userinfo can match.
-LOOPBACK = re.compile(r"http://(?:127\.0\.0\.1|localhost):([1-9]\d{3,4})/callback")
+LOOPBACK = re.compile(r"http://127\.0\.0\.1:([1-9][0-9]{3,4})/callback")
 DEEP_LINK = "pronis://link"
 DEVICE_MAX = 60
 HEX12 = re.compile(r"[0-9a-f]{12}")
@@ -245,7 +245,11 @@ class Devices:
             return None
         entry["last_used"] = int(now)
         if now - self._saved.get(key, 0) >= PERSIST_EVERY_S:
-            self._save()
+            try:
+                self._save()
+            except OSError as exc:  # a last-used date is not worth refusing the request over
+                logger.warning("the device tokens file could not record a last use (%s)",
+                               type(exc).__name__)
         return key, entry
 
     def remove(self, key: str) -> bool:

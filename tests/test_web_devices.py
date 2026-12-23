@@ -204,6 +204,8 @@ async def test_the_exchange_answers_with_the_token_login_device_and_idle_days(si
     {"challenge": "A" * 42},
     {"challenge": "A" * 44},
     {"challenge": "A" * 42 + "="},
+    {"redirect": "http://127.0.0.1:5\u0660\u0660\u0660/callback"},
+    {"redirect": "http://localhost:51789/callback"},
 ])
 async def test_a_bad_link_is_refused_with_a_page_and_no_redirect(site, over):
     shown = await site.get_link(**over)
@@ -216,8 +218,8 @@ async def test_a_bad_link_is_refused_with_a_page_and_no_redirect(site, over):
     assert not site.devices._codes
 
 
-@pytest.mark.parametrize("redirect", [REDIRECT, "http://localhost:1024/callback",
-                                      "http://localhost:65535/callback", "pronis://link"])
+@pytest.mark.parametrize("redirect", [REDIRECT, "http://127.0.0.1:1024/callback",
+                                      "http://127.0.0.1:65535/callback", "pronis://link"])
 async def test_the_redirects_the_apps_use_are_accepted(site, redirect):
     code = await site.code(redirect=redirect)
     done = await site.allow(redirect=redirect)
@@ -436,7 +438,8 @@ async def test_a_preflight_from_the_app_is_answered_for_the_device_routes_and_th
     foreign = await site.req("OPTIONS", "/v1/chat/completions", headers={**asked, "origin": "https://evil.example"})
     assert foreign.status_code == 204
     assert not [h for h in foreign.headers if h.startswith("access-control")]
-    assert (await site.req("OPTIONS", "/updates/x", headers=asked)).status_code == 404
+    # Not a device route and no signed-in email: refused before any route is looked at.
+    assert (await site.req("OPTIONS", "/updates/x", headers=asked)).status_code == 401
 
 
 async def test_every_device_answer_lets_the_app_read_it_and_no_other_origin(site):
@@ -494,6 +497,34 @@ async def test_last_used_reaches_the_file_at_most_hourly(site, devices_file, clo
     clock.now += 3000
     await site.as_device(token)
     assert on_disk() == int(clock.now)
+
+
+async def test_a_last_used_that_cannot_be_written_still_answers(site, devices_file, clock):
+    token = await site.token()
+    devices_file.parent.chmod(0o500)
+    try:
+        clock.now += 3601
+        first = await site.as_device(token)
+        second = await site.as_device(token)
+    finally:
+        devices_file.parent.chmod(0o700)
+
+    assert first.status_code == second.status_code == 200
+
+
+async def test_two_authorization_headers_are_refused_and_no_login_reaches_the_core(site):
+    token = await site.token()
+    seen = len(site.spy.seen)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=site.app),
+                                 base_url=f"http://door:{WEB_PORT}") as client:  # fmt: skip
+        doubled = await client.get("/queue", headers=[
+            ("x-door-secret", SECRET), ("authorization", f"Bearer {token}"),
+            ("authorization", "Basic eA==")])  # fmt: skip
+    nobody = await site.req("GET", "/queue")
+
+    assert doubled.status_code == 400
+    assert nobody.status_code == 401
+    assert len(site.spy.seen) == seen
 
 
 @pytest.mark.parametrize("content", [b"{not json", b"[]", b'{"version":2,"devices":{}}',

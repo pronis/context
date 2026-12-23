@@ -2309,6 +2309,10 @@ def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor |
         if not wanted or not hmac.compare_digest(given.get(WEB_DOOR_HEADER, b""), wanted):
             return await _error(403, "not through the site", "no_door_secret")(
                 scope, receive, send)
+        # Caddy routes on any Authorization value matching, this listener reads one: never both.
+        if sum(name == b"authorization" for name, _ in scope["headers"]) > 1:
+            return await _error(400, "one Authorization header only", "invalid_request")(
+                scope, receive, send)
         email = given.get(WEB_LOGIN_HEADER, b"").decode("latin-1").strip().lower()
         path = scope["path"]
         if devices is not None:
@@ -2326,6 +2330,8 @@ def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor |
                     DEVICE_ROUTES.fullmatch(path) or any(path == p for _, p in DEVICE_CORE_ROUTES)):
                 return await guest_engines.GuestEngines.preflight(Request(scope))(
                     scope, receive, send)
+        if not email:  # oauth2-proxy always names one; without it the request skipped the sign-in
+            return await _error(401, "sign in through the site", "signed_out")(scope, receive, send)
         if google and email and path == guest_engines.GOOGLE_CALLBACK:
             return await came_back(scope, receive, send, email)
         google_start = WEB_GOOGLE_START.fullmatch(path) if google else None
