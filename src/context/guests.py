@@ -2327,7 +2327,8 @@ def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor |
             if path == "/app/token" and scope["method"] == "DELETE" or token:
                 return await by_device(scope, receive, send, given, token)
             if scope["method"] == "OPTIONS" and not email and (
-                    DEVICE_ROUTES.fullmatch(path) or any(path == p for _, p in DEVICE_CORE_ROUTES)):
+                    DEVICE_ROUTES.fullmatch(path) or any(path == p for _, p in DEVICE_CORE_ROUTES)
+                    or path == "/owner"):  # the app's owner check, answered 404 to a device
                 return await guest_engines.GuestEngines.preflight(Request(scope))(
                     scope, receive, send)
         if not email:  # oauth2-proxy always names one; without it the request skipped the sign-in

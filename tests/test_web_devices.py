@@ -435,6 +435,9 @@ async def test_a_preflight_from_the_app_is_answered_for_the_device_routes_and_th
         assert "content-type" in got.headers["access-control-allow-headers"]
         allowed = got.headers["access-control-allow-methods"]
         assert "POST" in allowed and "DELETE" in allowed
+    # The app asks /owner of every door: its preflight must pass so the 404 can be read.
+    owner = await site.req("OPTIONS", "/owner", headers=asked)
+    assert owner.status_code == 204 and owner.headers["access-control-allow-origin"] == APP
     foreign = await site.req("OPTIONS", "/v1/chat/completions", headers={**asked, "origin": "https://evil.example"})
     assert foreign.status_code == 204
     assert not [h for h in foreign.headers if h.startswith("access-control")]
