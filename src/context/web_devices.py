@@ -253,7 +253,11 @@ class Devices:
         if entry is None or now - entry["last_used"] > self.idle_days * DAY_S:
             return None
         if now - entry["created"] > self.max_days * DAY_S:
-            self.remove(key)
+            try:
+                self.remove(key)
+            except OSError as exc:  # still refused: the age check runs on every use
+                logger.warning("the device tokens file could not drop an old token (%s)",
+                               type(exc).__name__)
             return None
         return key, entry
 

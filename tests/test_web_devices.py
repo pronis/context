@@ -270,7 +270,8 @@ async def test_a_code_is_used_once_expires_and_a_wrong_verifier_burns_it(site, c
                  {"code": await site.code(), "verifier": "short"}, [], "x"):
         assert (await site.req("POST", "/app/token", json=body)).status_code == 400
     assert (await site.req("POST", "/app/token", content=b"{nope")).status_code == 400
-    assert (await site.req("POST", "/app/token", content=b"{" + b" " * 5000)).status_code == 413
+    big = await site.req("POST", "/app/token", content=b"{" + b" " * 5000)
+    assert big.status_code == 413 and big.headers["connection"] == "close"  # left unread
     assert len(site.devices._devices) == 1  # only the first exchange made a token
 
 
@@ -744,6 +745,34 @@ async def test_a_friend_taken_off_the_list_loses_every_device_and_nothing_revive
     assert (await site.as_device(second)).status_code == 401
     assert (await site.as_device(theirs)).status_code == 200
     assert {e["login"] for e in json.loads(devices_file.read_text())["devices"].values()} == {OTHER}
+
+
+async def test_a_broken_or_zeroed_entry_refuses_but_keeps_the_friend_s_devices(
+    site, sharing  # noqa: F811
+):
+    token = await site.token()
+    for entry in ({"daily_tokens": 0}, {"daily_tokens": "lots"}, "not an entry"):
+        sharing(guests={FRIEND: entry, OTHER: {"daily_tokens": 100}})
+        assert (await site.as_device(token)).status_code == 403
+        sharing()  # the owner fixes the entry: still named, so nothing was removed
+        assert (await site.as_device(token)).status_code == 200, entry
+
+
+async def test_an_old_token_that_cannot_be_crossed_out_still_answers_signed_out(
+    build, sharing, clock, devices_file  # noqa: F811
+):
+    site = build(max_days=90)
+    token = await site.token()
+    for _ in range(3):  # used every 23 days: never idle
+        clock.now += 23 * 86400
+        assert (await site.as_device(token)).status_code == 200
+    clock.now += 23 * 86400  # 92 days old
+    devices_file.parent.chmod(0o500)
+    try:
+        old = await site.as_device(token)
+    finally:
+        devices_file.parent.chmod(0o700)
+    assert old.status_code == 401 and old.json()["error"]["type"] == "signed_out"
 
 
 async def test_sharing_switched_off_keeps_the_tokens_and_does_not_renew_them(

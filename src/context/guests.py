@@ -224,6 +224,8 @@ class Sharing:
     boxes: tuple[str, ...] = ()
     # lowercased login -> daily tokens; None is the owner's explicit `null`: no daily cap
     guests: dict[str, int | None] = field(default_factory=dict)
+    # Every login the file names, a broken entry's too: only a login absent from it was removed.
+    named: frozenset[str] = frozenset()
     # Guests the owner lets pick any chat model installed on a lent box (`"pick_models": true`
     # on their entry); their pick swaps the box's model only while the owner leaves it alone
     # `swap_idle_s`, and his models are put back after their `swap_restore_s` quiet seconds.
@@ -348,6 +350,8 @@ def read_sharing(path: Path | None = None) -> Sharing:
     models = raw.get("models")
     guests: dict[str, int | None] = {}
     pickers: set[str] = set()
+    named = frozenset(str(k).strip().lower() for k in raw["guests"]) \
+        if isinstance(raw.get("guests"), dict) else frozenset()
     if isinstance(raw.get("guests"), dict):
         for login, entry in raw["guests"].items():
             if not isinstance(entry, dict) or "daily_tokens" not in entry:
@@ -365,6 +369,7 @@ def read_sharing(path: Path | None = None) -> Sharing:
         boxes=tuple(b for b in raw["boxes"] if isinstance(b, str))
         if isinstance(raw.get("boxes"), list) else (),
         guests=guests,
+        named=named,
         pickers=frozenset(pickers),
         guest_model=raw["guest_model"].strip()
         if isinstance(raw.get("guest_model"), str) else "",
@@ -2175,20 +2180,25 @@ def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor |
             send = _remember_sign_in(send, started(email, google_start.group(1)))
         await app(dict(scope, headers=headers), receive, send)
 
+    def closing(response: Response) -> Response:
+        """A refused body is left unread: the connection ends with the answer."""
+        response.headers["connection"] = "close"
+        return response
+
     async def app_body(scope, receive, given: dict) -> bytes | Response:
         """The small body of `/app/link` or `/app/token`, or the refusal: 411 with no length,
         413 past APP_BODY_BYTES (neither read), 408 when it is not all in within `body_seconds`
         (a stranger may call `/app/token`, so a slow body must not hold a connection)."""
         length = given.get(b"content-length", b"")
         if not length.isdigit():
-            return _error(411, "send the body with a Content-Length", "length_required")
+            return closing(_error(411, "send the body with a Content-Length", "length_required"))
         if int(length) > APP_BODY_BYTES:
-            return _error(413, "that body is too large", "body_too_large")
+            return closing(_error(413, "that body is too large", "body_too_large"))
         try:
             raw = await asyncio.wait_for(
                 _read_capped(Request(scope, receive), APP_BODY_BYTES), body_seconds)
         except TimeoutError:
-            return _error(408, "the body did not arrive in time", "body_timeout")
+            return closing(_error(408, "the body did not arrive in time", "body_timeout"))
         except ClientDisconnect:
             return b""
         return _error(413, "that body is too large", "body_too_large") if raw is None else raw
@@ -2298,9 +2308,10 @@ def web_door(app: Starlette, web_port: int, site_origin: str, owner: OwnerDoor |
             except (Unreadable, OSError):
                 return await unreadable()(scope, receive, send)
             return await Response(status_code=204)(scope, receive, send)
-        _, refusal = app.state.refused(login)
+        settings, refusal = app.state.refused(login)
         if refusal is not None:
-            if refusal.status_code == 403:  # off the list: only removal ends a device's tokens
+            # off the list: only removal ends a device's tokens, never a broken or zeroed entry
+            if refusal.status_code == 403 and login not in settings.named:
                 try:
                     devices.remove_login(login)
                 except (Unreadable, OSError):
