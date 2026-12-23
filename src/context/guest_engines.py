@@ -423,7 +423,8 @@ class GuestEngines:
         return Response(status_code=204, headers={
             "access-control-allow-origin": origin, "vary": "Origin",
             "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-            "access-control-allow-headers": "content-type, authorization, accept",
+            "access-control-allow-headers":
+                "content-type, authorization, accept, x-openjarvis-timezone",
             "access-control-max-age": "600",
         })  # fmt: skip
 
