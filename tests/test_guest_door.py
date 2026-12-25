@@ -1126,3 +1126,6 @@ async def test_the_model_learns_what_it_is_and_where_it_runs(door, sharing, mode
     for stamp in (first[0]["content"], second[0]["content"]):
         assert "model-a" in stamp and "host's computer" in stamp
         assert "guide-guest-app" in stamp and "not a cloud service" in stamp
+        # A friend on the website asks about "this website": the model must know it is one.
+        assert "website" in stamp and "cannot see their screen" in stamp
+        assert "person's own device" not in stamp  # untrue on the website and the phone

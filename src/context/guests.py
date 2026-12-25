@@ -863,9 +863,13 @@ def where_line(model: str, on_box: bool) -> str:
     host = "a separate AI box the host owns" if on_box else "the host's computer"
     return (
         f"Where you run: your model is {model}, running on {host}, not a cloud service. "
-        "The app reaches it over the host's private network (Tailscale); your tools, files "
-        "and conversations stay on the person's own device. Before answering any question "
-        f"about this app, OpenJarvis, {NAME}, or the model and where it runs, read the guide "
+        f"You are the host's {NAME} assistant (built on OpenJarvis), which the host shares with "
+        "this friend. The friend talks to you through the host's website in a browser, or "
+        f"through the {NAME} app on a computer or a phone; when they say \"this website\" or "
+        "\"this app\", they mean that interface, and you cannot see their screen. In the "
+        "computer app your tools run on the friend's own computer; on the website and in the "
+        "phone app they run on the host's computer. Before answering any question about this "
+        f"website or app, OpenJarvis, {NAME}, or the model and where it runs, read the guide "
         "with pages_read (page_id guide-guest-app, or guide-borrowed-ai for how borrowing a "
         "model works) and answer from it."
     )
