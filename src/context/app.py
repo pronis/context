@@ -2294,7 +2294,15 @@ def create_app(
             except sqlite3.Error as exc:  # another process holds the file, say
                 return _error(503, f"chat log not emptied: {exc}", "store_busy")
             if not dropped:
-                return JSONResponse({"emptied": emptied, "more": False})
+                # Emptied text leaves free pages inside the file; give them back to the disk.
+                try:
+                    left = store.reclaim()
+                    while left and time.monotonic() < deadline:
+                        await asyncio.sleep(0.02)
+                        left = store.reclaim()
+                except sqlite3.Error as exc:
+                    return _error(503, f"chat log emptied but not shrunk: {exc}", "store_busy")
+                return JSONResponse({"emptied": emptied, "more": bool(left)})
             emptied += dropped
             await asyncio.sleep(0.02)
         return JSONResponse({"emptied": emptied, "more": True})

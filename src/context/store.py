@@ -4,6 +4,7 @@ call took. The bytes can be given a limited life (`drop_text`); the row itself s
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
@@ -106,6 +107,8 @@ class TranscriptStore:
             path.parent.mkdir(parents=True, exist_ok=True)
         # One connection, one process, short writes: sqlite's own locking is enough.
         self._db = sqlite3.connect(path, check_same_thread=False)
+        # Takes effect only on a new file: a log from before is switched by `reclaim`.
+        self._db.execute("PRAGMA auto_vacuum = INCREMENTAL")
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(SCHEMA)
         for table, column, definition in ADDED_COLUMNS:
@@ -193,6 +196,27 @@ class TranscriptStore:
         finally:
             self._db.execute(f"PRAGMA synchronous = {synced}")
         return len(rows)
+
+    def reclaim(self, *, pages: int = 2048) -> int:
+        """Give up to `pages` of the room `drop_text` freed back to the disk and say how many free
+        pages are left. Without it the file never shrinks. A log from before incremental vacuum
+        is rewritten whole once (VACUUM: about a minute for 5 GB, every other write waiting),
+        and only when the disk has room for a second copy; otherwise nothing changes."""
+        if str(self.path) == ":memory:":
+            return 0
+        if self._db.execute("PRAGMA auto_vacuum").fetchone()[0] != 2:
+            if not self._db.execute("PRAGMA freelist_count").fetchone()[0]:
+                return 0
+            if shutil.disk_usage(self.path.parent).free < 2 * self.path.stat().st_size:
+                return 0
+            self._db.execute("PRAGMA auto_vacuum = INCREMENTAL")
+            self._db.execute("VACUUM")
+        else:
+            self._db.execute(f"PRAGMA incremental_vacuum({int(pages)})").fetchall()
+        left = self._db.execute("PRAGMA freelist_count").fetchone()[0]
+        if not left:  # the file shrinks only when the WAL is written back
+            self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        return left
 
     def exchanges(self) -> list[sqlite3.Row]:
         self._db.row_factory = sqlite3.Row

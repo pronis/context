@@ -89,6 +89,56 @@ def test_a_log_from_before_the_columns_opens_and_is_counted(path):
     store.close()
 
 
+def fill(path, rows: int, *, auto_vacuum: int) -> None:
+    """A log holding `rows` old calls of 64 KB each, written with the given auto_vacuum."""
+    raw = sqlite3.connect(path)
+    raw.execute(f"PRAGMA auto_vacuum = {auto_vacuum}")
+    raw.execute("CREATE TABLE made_before (x)")  # the setting holds once the file has a table
+    raw.close()
+    store = TranscriptStore(path)
+    for _ in range(rows):
+        xid = store.begin(method="POST", path="/", upstream="u", headers={}, body=b"x" * 65536)
+        store._db.execute("UPDATE exchanges SET started_at = ? WHERE id = ?", (OLD, xid))
+    store._db.commit()
+    store.close()
+
+
+def test_a_new_log_can_give_freed_pages_back(path):
+    store = TranscriptStore(path)
+    assert store._db.execute("PRAGMA auto_vacuum").fetchone() == (2,)
+    store.close()
+
+
+@pytest.mark.parametrize("auto_vacuum", [0, 2], ids=["log-from-before", "new-log"])
+def test_emptied_text_gives_its_room_back_to_the_disk(path, auto_vacuum):
+    fill(path, 100, auto_vacuum=auto_vacuum)
+    store = TranscriptStore(path)
+    opened = store._db.execute("PRAGMA auto_vacuum").fetchone()
+    assert opened == (auto_vacuum,), "opening rewrote it"
+    full = path.stat().st_size
+    assert full > 6_000_000
+    while store.drop_text(before=CUT):
+        pass
+    while store.reclaim(pages=64):
+        pass
+    assert store._db.execute("PRAGMA auto_vacuum").fetchone() == (2,)
+    assert store._db.execute("PRAGMA freelist_count").fetchone() == (0,)
+    store.close()
+    assert path.stat().st_size < full / 10
+    assert len(rows(path)) == 100
+
+
+def test_no_room_for_the_one_rewrite_leaves_the_log_as_it_is(path, monkeypatch):
+    fill(path, 20, auto_vacuum=0)
+    store = TranscriptStore(path)
+    while store.drop_text(before=CUT):
+        pass
+    monkeypatch.setattr("context.store.shutil.disk_usage", lambda _: type("U", (), {"free": 0})())
+    assert store.reclaim() == 0
+    assert store._db.execute("PRAGMA auto_vacuum").fetchone() == (0,)
+    store.close()
+
+
 def test_the_days_total_is_read_off_the_index(path):
     store = TranscriptStore(path)
     plan = store._db.execute(
@@ -127,6 +177,14 @@ async def test_the_background_job_empties_text_past_its_days_and_nothing_newer(c
     assert [r["request_body"] for r in rows(config.db_path)] == [b"", b"", b'{"messages": []}']
     again = await ctx.post(DROP, **as_scheduler(7))
     assert again.json() == {"emptied": 0, "more": False}, "a row already emptied came up again"
+
+
+async def test_the_background_job_shrinks_a_log_from_before(config, ctx):
+    fill(config.db_path, 100, auto_vacuum=0)
+    full = config.db_path.stat().st_size
+    answer = await ctx.post(DROP, **as_scheduler(7))
+    assert answer.json() == {"emptied": 100, "more": False}
+    assert config.db_path.stat().st_size < full / 10
 
 
 async def test_the_service_never_empties_text_by_itself(config):
