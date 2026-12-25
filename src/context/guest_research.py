@@ -141,19 +141,28 @@ def loopback_ports(*urls: str) -> list[int]:
 
 
 def answer(result: dict[str, Any]) -> str:
-    """The digest, then each finding with the page it came from."""
+    """The digest, the findings citing their pages by number, then each page once."""
     lines = [str(result.get("digest") or "").strip()]
     claims = [c for c in result.get("claims") or [] if isinstance(c, dict) and c.get("text")]
+    # Each page is listed once and cited by number: a URL and a quote under every finding made
+    # the answer twice as long and said each thing twice (friend's report, 2026-12-24).
+    cited: dict[str, int] = {}
     if claims:
-        lines += ["", "Findings, each with the page it comes from:"]
+        lines += ["", "Findings:"]
         for n, claim in enumerate(claims[:MAX_CLAIMS], 1):
-            lines.append(f"{n}. {claim['text']} ({claim.get('url') or 'no link'})")
-            if claim.get("quote"):
-                lines.append(f'   "{claim["quote"]}"')
+            url = claim.get("url")
+            mark = f" [{cited.setdefault(url, len(cited) + 1)}]" if url else ""
+            lines.append(f"{n}. {claim['text']}{mark}")
+    if cited:
+        lines += ["", "Sources:", *(f"[{n}] {url}" for url, n in cited.items())]
+    footer = [f"Pages read: {len(result.get('sources') or [])}."]
     angles = [a for a in result.get("angles") or [] if isinstance(a, str)]
     if len(angles) > 1:
-        lines += ["", "Angles researched: " + "; ".join(angles)]
-    lines.append(f"Pages read: {len(result.get('sources') or [])}.")
+        footer.append(f"Angles searched: {len(angles)}.")
+    tokens = result.get("tokens")
+    if isinstance(tokens, dict) and isinstance(tokens.get("total"), int) and tokens["total"] > 0:
+        footer.append(f"Model tokens used: {tokens['total']:,}.")
+    lines += ["", " ".join(footer)]
     return "\n".join(lines).strip()
 
 

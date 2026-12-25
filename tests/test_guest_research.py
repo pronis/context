@@ -28,6 +28,7 @@ RESULT = {
     ],
     "angles": ["how bees signal direction", "how bees signal distance"],
     "sources": [{"url": "https://a.example/bees"}, {"url": "https://b.example/dist"}],
+    "tokens": {"prompt": 12000, "completion": 345, "total": 12345},
 }  # fmt: skip
 
 # A stand-in for research's CLI: records its argv and the door's variables, then answers.
@@ -132,11 +133,12 @@ async def test_a_run_is_web_only_unsaved_without_critic_and_calls_the_model_as_t
     assert reply["result"]["isError"] is False
     text = reply["result"]["content"][0]["text"]
     assert text.startswith("Bees dance to show where food is.")
-    assert "1. The waggle run points at the food. (https://a.example/bees)" in text
-    assert '   "the waggle run points"' in text
-    assert "2. Its length gives the distance. (https://b.example/dist)" in text
-    assert "Angles researched: how bees signal direction; how bees signal distance" in text
-    assert text.endswith("Pages read: 2.")
+    # Each page once, cited by number; the quote that restated each finding is gone.
+    assert "Findings:\n1. The waggle run points at the food. [1]\n" in text
+    assert "2. Its length gives the distance. [2]\n" in text
+    assert "Sources:\n[1] https://a.example/bees\n[2] https://b.example/dist\n" in text
+    assert "the waggle run points" not in text
+    assert text.endswith("Pages read: 2. Angles searched: 2. Model tokens used: 12,345.")
 
 
 async def test_the_door_built_as_served_hands_the_run_its_searxng(
@@ -274,3 +276,16 @@ async def test_a_stopped_run_tells_the_agent_to_report_it(config, sharing, fake_
     async with talk(door(config, fake_cli("slow"))) as guest:
         reply = (await guest.post(MCP, headers=LOGIN, json=call(1, question="bees"))).json()
     assert reply["result"]["content"][0]["text"].endswith(guest_research.REPORT)
+
+
+def test_a_page_cited_twice_is_listed_once_and_a_finding_without_one_has_no_number():
+    text = guest_research.answer({
+        "digest": "D.",
+        "claims": [{"text": "A.", "url": "https://a.example"}, {"text": "B.", "url": None},
+                   {"text": "C.", "url": "https://a.example"}],
+        "sources": [{"url": "https://a.example"}],
+    })  # fmt: skip
+    assert text == (
+        "D.\n\nFindings:\n1. A. [1]\n2. B.\n3. C. [1]\n\nSources:\n[1] https://a.example"
+        "\n\nPages read: 1."
+    )
