@@ -208,6 +208,8 @@ async def test_the_engine_gets_its_own_home_and_a_config_pointing_at_the_door(
     assert f'api_key = "{engine.api_key}"' in text
     # image_generate reaches the door through `[speech] api_base` (asserted above)
     assert "image_generate" in text and "image_generate" in guest_engines.TOOLS
+    # video_generate goes the same way; the Video chip sends a turn only this tool can act on.
+    assert "video_generate" in text and "video_generate" in guest_engines.TOOLS
     assert "gmail" not in text
     assert (home / "engine.log").is_file()
     assert (home / ".openjarvis" / "config.toml").stat().st_mode & 0o077 == 0

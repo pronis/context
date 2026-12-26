@@ -52,7 +52,7 @@ GUEST_HOME = "/home/guest"
 APP_ORIGINS = ("http://tauri.localhost", "https://tauri.localhost", "tauri://localhost")
 # What the guest's engine may use.
 TOOLS = ("think", "read_document", "compare_documents", "calculator", "web_search",
-         "image_generate", "document_write", "pages_search", "pages_read",
+         "image_generate", "video_generate", "document_write", "pages_search", "pages_read",
          "research")  # fmt: skip
 # Added while the site offers Google (`Config.google_on`): Google's sign-in comes back to the
 # site, which only a browser signed in there reaches. The desktop guest app's own list
