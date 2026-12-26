@@ -1117,11 +1117,17 @@ def create_guest_app(
             _remember_window(found.name, n_ctx)
         return found
 
+    def media_over(settings: Sharing, login: str) -> Response | None:
+        """The 429 once a login's media calls of the day are spent, else None."""
+        if usage.media_today(login) >= settings.daily_media:
+            return _error(429, "daily speech, image and video cap reached", "daily_media_cap")
+        return None
+
     def media_capped(settings: Sharing, login: str) -> Response | None:
         """Speech and images spend no tokens, so each login has a count of their own. Counted
         before the call runs, like a search: a failing box cannot be retried into a flood."""
-        if usage.media_today(login) >= settings.daily_media:
-            return _error(429, "daily speech and image cap reached", "daily_media_cap")
+        if (over := media_over(settings, login)) is not None:
+            return over
         usage.add_media(login)
         return None
 
@@ -1188,9 +1194,12 @@ def create_guest_app(
         left = left_today(settings, login, usage.spent_today(login))
         if left is not None and left <= 0:
             return _error(429, "daily token cap reached", "daily_cap")
-        if (capped := media_capped(settings, login)) is not None:
-            return capped
-        return await boxes.video(request, name=config.video_box, model=config.video_model,
+        if (over := media_over(settings, login)) is not None:
+            return over
+        # Counted once the request is valid and about to go to the box (`count`): a refusal the
+        # caller can fix costs no call, and a failing box still cannot be retried into a flood.
+        return await boxes.video(request, count=lambda: usage.add_media(login),
+                                 name=config.video_box, model=config.video_model,
                                  timeout_s=config.video_timeout_s, poll_s=config.video_poll_s,
                                  guest=None if is_owner else login,
                                  wait_s=settings.queue_wait_s, person=True,

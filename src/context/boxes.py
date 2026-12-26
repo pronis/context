@@ -1509,7 +1509,7 @@ class BoxLane:
 
     async def video(self, request: Request, *, name: str, model: str, timeout_s: float,
                     poll_s: float, guest: str | None = None, wait_s: float | None = None,
-                    person: bool,
+                    person: bool, count: Callable[[], None] | None = None,
                     image_max_bytes: int = DEFAULT_VIDEO_IMAGE_MAX_BYTES,
                     image_max_side: int = DEFAULT_MAX_SIDE) -> Response:  # fmt: skip
         """`POST /v1/videos/generations`: one MP4 made by the box's video model, answered as
@@ -1520,6 +1520,8 @@ class BoxLane:
         one clip at a time and for minutes, so, as `image` does, this holds the box's gate for
         the whole job: as the owner (`guest` None) or as that guest's turn, waiting at most
         `wait_s` for it; the job is given up on, and deleted on the box, after `timeout_s`.
+        `count`, when given, is called once the body, the picture and the model are checked and
+        before the gate is waited for: the caller's tally of calls (a guest's `daily_media`).
         shortcut: pictures are forwarded as JSON data URIs (no multipart `input_reference`) and
         the clip is held in memory; add a size cap on the download when a caller needs it."""
         cap = video_body_cap(image_max_bytes)
@@ -1562,6 +1564,8 @@ class BoxLane:
         if not picked:
             return _error(404, NO_VIDEO_MODEL, "no_video_model")
         model = picked
+        if count is not None:  # `count`: the caller's tally, taken once the request is valid
+            count()
         gate = self.gate(name)
         if guest is None and person:
             release = gate.owner_start()

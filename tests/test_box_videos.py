@@ -602,3 +602,39 @@ async def test_a_length_that_is_no_number_is_a_bad_request_not_a_crash(owner, ti
                                        content=b"{}"))
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "invalid_request"
+
+
+# -- what counts against the daily media cap ------------------------------------------------
+
+
+async def test_the_media_cap_message_names_videos_too(door, filmed, tiiny, sharing_file):
+    with_media_cap(sharing_file, 1)
+    async with talk(door) as g:
+        for _ in range(2):
+            response = await within(g.post(VIDEOS, headers=LOGIN, json={"prompt": "x"}))
+    assert response.status_code == 429
+    assert "video" in response.json()["error"]["message"]
+
+
+@pytest.mark.parametrize("body", [{"prompt": ""}, {"prompt": "x", "seconds": 600},
+                                  {"prompt": "x", "size": "big"}])
+async def test_a_refused_video_request_costs_no_media_call(door, filmed, tiiny, body):
+    async with talk(door) as g:
+        response = await within(g.post(VIDEOS, headers=LOGIN, json=body))
+    assert response.status_code in (400, 413)
+    assert door.state.usage.media_today(GUEST) == 0
+
+
+async def test_no_installed_video_model_costs_no_media_call(door, filmed, tiiny):
+    tiiny.video_rows = []
+    async with talk(door) as g:
+        response = await within(g.post(VIDEOS, headers=LOGIN, json={"prompt": "x"}))
+    assert response.json()["error"]["code"] == "no_video_model"
+    assert door.state.usage.media_today(GUEST) == 0
+
+
+async def test_a_video_that_goes_to_the_box_costs_one_media_call(door, filmed, tiiny):
+    async with talk(door) as g:
+        response = await within(g.post(VIDEOS, headers=LOGIN, json={"prompt": "x"}))
+    assert response.status_code == 200
+    assert door.state.usage.media_today(GUEST) == 1
