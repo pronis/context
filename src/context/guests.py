@@ -1201,6 +1201,7 @@ def create_guest_app(
         return await boxes.video(request, count=lambda: usage.add_media(login),
                                  name=config.video_box, model=config.video_model,
                                  timeout_s=config.video_timeout_s, poll_s=config.video_poll_s,
+                                 poll_tries=config.video_poll_tries,
                                  guest=None if is_owner else login,
                                  wait_s=settings.queue_wait_s, person=True,
                                  image_max_bytes=config.video_image_max_bytes,

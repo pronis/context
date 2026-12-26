@@ -7,6 +7,7 @@ from dataclasses import replace
 
 import pytest
 
+import context.boxes
 import tests.test_box_lane as lane
 from tests.test_box_images import OWNER_LOGIN
 from tests.test_box_videos import (
@@ -220,10 +221,11 @@ async def test_the_listing_says_which_pictures_the_model_takes(owner, own_door, 
 
 
 async def test_a_picture_on_a_cold_box_starts_the_model_then_reads_its_canvases(
-        owner, own_door, tiiny, box_on):
+        owner, own_door, tiiny, box_on, monkeypatch):
     """Info is readable only while the model runs: start it, read the info, then pick the canvas."""
     tiiny.canvases = [{"width": 704, "height": 1280}, {"width": 1280, "height": 704}]
     tiiny.info_more = {"inputs": {"media_combinations": [["image"], ["image", "last_frame"]]}}
+    monkeypatch.setattr(context.boxes, "LOAD_POLL_S", 0.01)  # the start is part of the budget
     assert WAN not in [r["model_id"] for r in tiiny.running]  # cold
     async with talk(own_door) as c:
         response = await within(c.post(VIDEOS, headers=OWNER_LOGIN, json={

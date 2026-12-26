@@ -48,6 +48,9 @@ class FilmingTiiny(DrawingTiiny):
         self.clip = MP4
         self.canvases = [{"width": 1280, "height": 704}, {"width": 832, "height": 480}]
         self.deleted: list[str] = []
+        self.submit_delay = 0.0  # seconds a submit takes before the box answers
+        self.poll_errors = 0  # polls that fail to connect before the box answers again
+        self.after_submit = None  # called once a job is queued
         self.info_more: dict = {}  # `inputs`, `conditioning`...: what else the info says
         self.info_down = False  # the info answers 503 (the model is not running yet)
         # The catalogue's video rows as TiinyOS lists them; a row with no `status` says what the
@@ -87,12 +90,19 @@ class FilmingTiiny(DrawingTiiny):
             job = f"video_{len(self.jobs):032x}"
             self.jobs[job] = {"polls": 0, "sent": sent}
             self.drawing.set()
+            if self.after_submit:
+                self.after_submit()
+            if self.submit_delay:
+                await asyncio.sleep(self.submit_delay)
             return self.reply(200, {"id": job, "object": "video", "status": "queued",
                                     "progress": 0, "error": None})
         job = path.removeprefix("/v1/videos/").removesuffix("/content")
         if request.method == "DELETE":
             self.deleted.append(job)
             return self.reply(200, {"id": job, "object": "video.deleted", "deleted": True})
+        if self.poll_errors and not path.endswith("/content"):
+            self.poll_errors -= 1
+            raise httpx.ConnectError("the box dropped the connection")
         if self.lost or job not in self.jobs:
             return self.reply(404, {"error": {"message": "video not found", "code": "not_found"}})
         if path.endswith("/content"):
@@ -107,6 +117,8 @@ class FilmingTiiny(DrawingTiiny):
         if self.ends == "failed":
             return self.reply(200, {"id": job, "status": "failed", "progress": 40, "error": {
                 "code": "runtime_failure", "message": "the model ran out of memory"}})
+        if self.ends not in ("completed", "never"):  # cancelled, expired...: a status of its own
+            return self.reply(200, {"id": job, "status": self.ends, "progress": 40, "error": None})
         return self.reply(200, {"id": job, "status": "completed", "progress": 100, "error": None})
 
 
@@ -179,7 +191,9 @@ async def test_the_defaults_are_the_largest_canvas_and_five_seconds(owner, own_d
     assert (body["size"], body["seconds"]) == ("1280x704", 5)
 
 
-async def test_a_model_not_running_is_started_then_films(owner, own_door, tiiny, box_on):
+async def test_a_model_not_running_is_started_then_films(owner, own_door, tiiny, box_on,
+                                                         monkeypatch):
+    monkeypatch.setattr(context.boxes, "LOAD_POLL_S", 0.01)  # the start is part of the budget
     async with talk(own_door) as c:
         response = await within(c.post(VIDEOS, headers=OWNER_LOGIN, json={"prompt": "x"}))
     assert response.status_code == 200, response.text
@@ -638,3 +652,100 @@ async def test_a_video_that_goes_to_the_box_costs_one_media_call(door, filmed, t
         response = await within(g.post(VIDEOS, headers=LOGIN, json={"prompt": "x"}))
     assert response.status_code == 200
     assert door.state.usage.media_today(GUEST) == 1
+
+
+# -- the job: one budget, passing failures, every exit ------------------------------------
+
+
+async def test_the_timeout_is_the_whole_requests_budget_not_the_pollings(owner, own_door, tiiny,
+                                                                         box_on):
+    import time
+
+    tiiny.run(WAN)
+    tiiny.ends = "never"
+    tiiny.submit_delay = 0.3  # the box takes its time to take the job: it is part of the 0.5 s
+    started = time.perf_counter()
+    async with talk(own_door) as c:
+        response = await within(c.post(VIDEOS, headers=OWNER_LOGIN, json={"prompt": "x"}))
+    assert response.status_code == 504
+    assert time.perf_counter() - started < 0.7
+    released(owner)
+
+
+async def test_one_failed_poll_does_not_give_the_job_up(owner, own_door, tiiny, box_on):
+    tiiny.run(WAN)
+    tiiny.poll_errors = 1
+    async with talk(own_door) as c:
+        response = await within(c.post(VIDEOS, headers=OWNER_LOGIN, json={"prompt": "x"}))
+    assert response.status_code == 200, response.text
+    assert response.content == MP4
+    released(owner)
+
+
+async def test_polls_that_keep_failing_end_in_an_error_and_the_job_is_deleted(
+        owner, own_door, tiiny, box_on):
+    tiiny.run(WAN)
+    tiiny.poll_errors = 100
+    async with talk(own_door) as c:
+        response = await within(c.post(VIDEOS, headers=OWNER_LOGIN, json={"prompt": "x"}))
+    assert (response.status_code, response.json()["error"]["code"]) == (502, "box_unreachable")
+    assert len(tiiny.jobs) == 1
+    assert tiiny.poll_errors < 100 - 1  # tried more than once
+    released(owner)
+
+
+async def test_a_box_dropped_from_boxes_json_mid_job_still_has_its_job_deleted(
+        owner, own_door, tiiny, box_on, boxes_file):
+    tiiny.run(WAN)
+    tiiny.after_submit = lambda: boxes_file.write_text(json.dumps({"boxes": {}}))
+    async with talk(own_door) as c:
+        response = await within(c.post(VIDEOS, headers=OWNER_LOGIN, json={"prompt": "x"}))
+    assert response.status_code == 200, response.text
+    assert len(tiiny.deleted) == 1
+    released(owner)
+
+
+@pytest.mark.parametrize("status", ["cancelled", "expired", "error", "something_new"])
+async def test_a_status_that_is_not_in_progress_ends_the_job(owner, own_door, tiiny, box_on,
+                                                              status):
+    import time
+
+    tiiny.run(WAN)
+    tiiny.ends = status
+    started = time.perf_counter()
+    async with talk(own_door) as c:
+        response = await within(c.post(VIDEOS, headers=OWNER_LOGIN, json={"prompt": "x"}))
+    assert (response.status_code, response.json()["error"]["code"]) == (502, "video_failed")
+    assert status in response.json()["error"]["message"]
+    assert time.perf_counter() - started < 0.3  # not the 0.5 s timeout
+    assert len(tiiny.deleted) == 1
+    released(owner)
+
+
+async def test_a_client_that_hangs_up_frees_the_box_and_deletes_the_job(owner, own_door, tiiny,
+                                                                        box_on):
+    tiiny.run(WAN)
+    tiiny.ends = "never"
+    async with talk(own_door) as c:
+        asked = asyncio.ensure_future(
+            c.post(VIDEOS, headers=OWNER_LOGIN, json={"prompt": "x"}))
+        await within(tiiny.drawing.wait())
+        asked.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asked
+    assert len(tiiny.deleted) == 1
+    released(owner)
+
+
+async def test_a_first_picture_is_refused_when_the_model_takes_none(owner, own_door, tiiny,
+                                                                    box_on):
+    from tests.test_pictures import png, uri
+
+    tiiny.run(WAN)
+    tiiny.info_more = {"inputs": {"media_combinations": [["text"]]}}
+    async with talk(own_door) as c:
+        response = await within(c.post(VIDEOS, headers=OWNER_LOGIN, json={
+            "prompt": "x", "image": uri(png(832, 480)), "size": "832x480"}))
+    assert (response.status_code, response.json()["error"]["code"]) == (400, "invalid_request")
+    assert not made(tiiny)
+    released(owner)

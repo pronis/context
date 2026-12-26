@@ -139,6 +139,9 @@ class Config:
     video_model: str = ""
     video_timeout_s: float = 900.0
     video_poll_s: float = 3.0
+    # A poll that fails (no answer, a 5xx) is asked again, up to this many in a row, before the
+    # job is given up on.
+    video_poll_tries: int = 3
     # A first or last picture of a video, decoded: at most this many bytes each.
     video_image_max_bytes: int = 10 * 1024 * 1024
     # ... and at most this many pixels on a side, read from the header (a decompression bomb).
@@ -271,6 +274,7 @@ class Config:
             video_model=pronis.env_in(env, "PRONIS_VIDEO_MODEL", ""),
             video_timeout_s=float(pronis.env_in(env, "PRONIS_VIDEO_TIMEOUT_S", "900")),
             video_poll_s=float(pronis.env_in(env, "PRONIS_VIDEO_POLL_S", "3")),
+            video_poll_tries=int(pronis.env_in(env, "PRONIS_VIDEO_POLL_TRIES", "3")),
             video_image_max_bytes=int(pronis.env_in(
                 env, "PRONIS_VIDEO_IMAGE_MAX_BYTES", str(10 * 1024 * 1024))),
             video_image_max_side=int(pronis.env_in(env, "PRONIS_VIDEO_IMAGE_MAX_SIDE", "8192")),

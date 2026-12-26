@@ -117,6 +117,8 @@ VIDEO_PATH = "/v1/videos"
 VIDEO_INFO_PATH = "/v1/video/info"
 VIDEO_CALL_TIMEOUT = httpx.Timeout(60.0, connect=5.0)
 MAX_VIDEO_BODY = 16 * 1024
+# The job statuses that mean the box is still at it; any other but `completed` ends the job.
+VIDEO_RUNNING = frozenset({"queued", "in_progress"})
 DEFAULT_VIDEO_IMAGE_MAX_BYTES = 10 * 1024 * 1024
 VIDEO_PICTURE_FIELDS = ("image", "last_frame")
 
@@ -1509,7 +1511,7 @@ class BoxLane:
 
     async def video(self, request: Request, *, name: str, model: str, timeout_s: float,
                     poll_s: float, guest: str | None = None, wait_s: float | None = None,
-                    person: bool, count: Callable[[], None] | None = None,
+                    person: bool, count: Callable[[], None] | None = None, poll_tries: int = 3,
                     image_max_bytes: int = DEFAULT_VIDEO_IMAGE_MAX_BYTES,
                     image_max_side: int = DEFAULT_MAX_SIDE) -> Response:  # fmt: skip
         """`POST /v1/videos/generations`: one MP4 made by the box's video model, answered as
@@ -1519,11 +1521,14 @@ class BoxLane:
         no `size` the box's canvas of the picture's aspect is used. The box makes
         one clip at a time and for minutes, so, as `image` does, this holds the box's gate for
         the whole job: as the owner (`guest` None) or as that guest's turn, waiting at most
-        `wait_s` for it; the job is given up on, and deleted on the box, after `timeout_s`.
+        `wait_s` for it; the job is given up on, and deleted on the box, `timeout_s` after this
+        request began, whatever the gate's wait and the model's start took of it. A poll that
+        fails (no answer, a 5xx) is asked again up to `poll_tries` times in a row.
         `count`, when given, is called once the body, the picture and the model are checked and
         before the gate is waited for: the caller's tally of calls (a guest's `daily_media`).
         shortcut: pictures are forwarded as JSON data URIs (no multipart `input_reference`) and
         the clip is held in memory; add a size cap on the download when a caller needs it."""
+        began = time.monotonic()  # `timeout_s` runs from here: the gate's wait is part of it
         cap = video_body_cap(image_max_bytes)
         if isinstance(raw := await read_body(request, cap), Response):
             return raw
@@ -1588,6 +1593,10 @@ class BoxLane:
                     if started.status_code != 200:
                         return started
                     info = await self._video_info(name, model)
+            if "image" in looked and isinstance(info, dict) \
+                    and not video_inputs(info)["first_frame"]:  # fmt: skip
+                return _error(400, "This video model starts from text alone; it cannot take a "
+                              "first picture.", "invalid_request")
             if "last_frame" in looked and not video_inputs(None if info is ... else info)[
                     "last_frame"]:  # fmt: skip
                 return _error(400, "This video model starts from one picture; it cannot take an "
@@ -1601,8 +1610,9 @@ class BoxLane:
             size = size or DEFAULT_VIDEO_SIZE
             body = {"model": model, "prompt": prompt, "size": size, "seconds": seconds,
                     **({"seed": seed} if seed is not None else {}), **pictures}  # fmt: skip
-            return await self._film(name, model, body, canvas, timeout_s, poll_s, person,
-                                    front=guest is not None, info=info)  # fmt: skip
+            return await self._film(name, model, body, canvas, began + timeout_s, timeout_s,
+                                    poll_s, poll_tries, person, front=guest is not None,
+                                    info=info)  # fmt: skip
         finally:
             release()
 
@@ -1618,10 +1628,10 @@ class BoxLane:
         return send
 
     async def _film(self, name: str, model: str, body: dict, canvas: tuple[int, int],
-                    timeout_s: float, poll_s: float, person: bool, front: bool,
-                    info: object = ...) -> Response:
+                    deadline: float, timeout_s: float, poll_s: float, poll_tries: int,
+                    person: bool, front: bool, info: object = ...) -> Response:
         """The job itself, inside the gate: submit (starting the model when the box says it is
-        not running), poll, download, delete."""
+        not running), poll, download, delete. `deadline` is a `time.monotonic()` instant."""
         # `...`: the info was not asked for yet (a request with no picture).
         listed = _canvases_of(await self._video_info(name, model) if info is ... else info)
         if listed is not None and canvas not in listed:
@@ -1639,6 +1649,7 @@ class BoxLane:
                 return httpx.Response(404, text=f'"{model}" is not loaded.')
             return sent
 
+        box = read_boxes().get(name)  # kept: the job is deleted there whatever boxes.json says
         answer = await self._voice(name, model, person, submit, front=front)
         if answer.status_code != 200:
             return answer
@@ -1648,17 +1659,35 @@ class BoxLane:
                 raise TypeError(job)
         except (ValueError, KeyError, TypeError):
             return _error(502, f"{name} accepted the video but named no job", "box_error")
-        box = read_boxes()[name]
         path = f"{VIDEO_PATH}/{quote(job, safe='')}"
-        deadline = time.monotonic() + timeout_s
 
         async def ask(suffix: str = "") -> httpx.Response:
             return await self._client.get(box.url + path + suffix, headers=self.headers(box),
                                           timeout=VIDEO_CALL_TIMEOUT, auth=None)  # fmt: skip
 
+        timeout = _error(504, f"the video took more than {timeout_s:g} s on {name}; "
+                         "try a shorter or smaller one", "video_timeout")  # fmt: skip
         try:
+            failures = 0
             while True:
-                polled = await ask()
+                try:
+                    polled = await ask()
+                except httpx.HTTPError:
+                    polled = None
+                if polled is None or polled.status_code >= 500:
+                    # A passing failure (a busy box, a dropped connection) is not the job's end.
+                    failures += 1
+                    if failures >= poll_tries:
+                        if polled is None:
+                            return _error(502, f"{name} did not answer; is it plugged in?",
+                                          "box_unreachable")  # fmt: skip
+                        return _error(502, f"{name} answered {polled.status_code} for the video "
+                                      "job", "box_error")  # fmt: skip
+                    if time.monotonic() >= deadline:
+                        return timeout
+                    await asyncio.sleep(poll_s)
+                    continue
+                failures = 0
                 if polled.status_code == 404:
                     return _error(502, f"{name} lost the video job (it restarted?); try again",
                                   "video_lost")  # fmt: skip
@@ -1672,14 +1701,15 @@ class BoxLane:
                     return _error(502, f"{name} sent no status for the video job", "box_error")
                 if status == "completed":
                     break
-                if status == "failed":
+                if status not in VIDEO_RUNNING:
+                    # `failed`, or a status this does not know (cancelled, expired...): the job
+                    # is over, and waiting for it to turn `completed` would only burn the budget.
                     failure = state.get("error")
                     why = failure.get("message") if isinstance(failure, dict) else None
-                    return _error(502, f"{name} could not make the video: "
+                    return _error(502, f"{name} could not make the video ({status}): "
                                   f"{why or 'no reason given'}", "video_failed")  # fmt: skip
                 if time.monotonic() >= deadline:
-                    return _error(504, f"the video took more than {timeout_s:g} s on {name}; "
-                                  "try a shorter or smaller one", "video_timeout")  # fmt: skip
+                    return timeout
                 await asyncio.sleep(poll_s)
             clip = await ask("/content")
             if clip.status_code != 200 or clip.content[4:8] != b"ftyp":
@@ -1688,7 +1718,8 @@ class BoxLane:
         except httpx.HTTPError:
             return _error(502, f"{name} did not answer; is it plugged in?", "box_unreachable")
         finally:
-            # Frees the box's memory, and stops a job still running when this gave up on it.
+            # Frees the box's memory, and stops a job still running when this gave up on it;
+            # on every way out, a client that hung up (CancelledError) included.
             with contextlib.suppress(httpx.HTTPError):
                 await self._delete(box, path)
 
