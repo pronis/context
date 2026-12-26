@@ -1822,7 +1822,12 @@ def create_app(
 
         # Held from the send to the end of the stream, so a guest never reaches the model
         # while the owner is using it. Every exit but the stream hands the mark back here.
-        if background:
+        if request.method == "GET":
+            # A listing or /props runs no model: queued, the engine's 2 s probe timed out
+            # behind the owner's hold; counted, every cockpit poll restarted that hold.
+            def release_owner() -> None:
+                return None
+        elif background:
             release_owner, _ = await gate.background_start()
         else:
             await gate.clear()  # a transcription holds the card

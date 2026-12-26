@@ -318,6 +318,27 @@ async def test_the_scheduler_reads_only_whether_the_owner_holds_each_model(confi
     assert turns["card"]["owner_holds"] is False  # under `turns` a job gets in between
 
 
+async def test_a_model_listing_never_waits_at_the_gate_nor_counts_as_the_owner(
+        config, model, sharing):
+    """A GET runs no model. Queued as background work, the engine doctor's 2-second probe
+    waited out the owner's hold and read the engine as unreachable (2026-12-26); counted as the
+    owner's, every cockpit listing restarted that hold and cut the running background job."""
+    sharing(background_wait="absolute")
+    tokens = {GATEWAY: TOKEN, SURFACE: "surface-only-secret", "doctor": "doctor-secret"}
+    app = create_app(replace(config, tokens=tokens), httpx.AsyncClient(transport=model))
+    gate = app.state.gate
+    gate.owner_start()()  # the owner's last call just ended: background work holds back now
+    seen = gate._owner_seen
+    async with talk(app) as c:
+        listed = await asyncio.wait_for(
+            c.get("/v1/models", headers={"authorization": "Bearer doctor-secret"}), 1)
+        await c.get("/v1/models", headers={"authorization": "Bearer surface-only-secret"})
+    assert listed.status_code == 200
+    assert model.listed == 2
+    assert gate._owner_seen == seen, "a listing is not the owner using the model"
+    assert gate._owners == 0 and not gate._background
+
+
 async def test_the_queue_says_when_the_cgroup_limits_cannot_be_set(config, model, monkeypatch):
     monkeypatch.setattr("context.guest_confine.limits_problem",
                         lambda: "the user manager does not delegate pids")
