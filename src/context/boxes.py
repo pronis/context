@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import contextlib
 import email.parser
 import email.policy
 import functools
@@ -29,6 +30,7 @@ import hashlib
 import ipaddress
 import json
 import logging
+import math
 import os
 import re
 import struct
@@ -55,6 +57,7 @@ from context.guests import (
     read_sharing,
     stop_read,
 )
+from context.pictures import PictureError, b64_len, read_picture
 from context.remotes import tailnet_url
 from context.thinking import StreamFailed, gather, sse_lines
 
@@ -106,6 +109,87 @@ MAX_IMAGE_BODY = 16 * 1024
 MAX_IMAGE_PROMPT = 2000
 MAX_IMAGE_CELLS = 9216
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+# tiiny: `docs/plans/reference/tiiny-video-api.md`. An async job: POST /v1/videos, poll
+# GET /v1/videos/{id} until `completed` or `failed`, GET its /content (an MP4), then DELETE it.
+# The model must be running; a size outside `/v1/video/info`'s canvases is refused.
+VIDEO_PATH = "/v1/videos"
+VIDEO_INFO_PATH = "/v1/video/info"
+VIDEO_CALL_TIMEOUT = httpx.Timeout(60.0, connect=5.0)
+MAX_VIDEO_BODY = 16 * 1024
+DEFAULT_VIDEO_IMAGE_MAX_BYTES = 10 * 1024 * 1024
+VIDEO_PICTURE_FIELDS = ("image", "last_frame")
+
+
+def video_body_cap(image_max_bytes: int) -> int:
+    """The most a video request may be: the prompt and its fields, plus a first and a last
+    picture at their limit as base64 text (and their JSON quoting and URI prefix)."""
+    return MAX_VIDEO_BODY + len(VIDEO_PICTURE_FIELDS) * (b64_len(image_max_bytes) + 64)
+
+
+def _combination_words(entry: object) -> set[str]:
+    """The inputs one `media_combinations` entry names: a list of strings, or one string such
+    as "image+last_frame". shortcut: the box's real shape is unconfirmed, so any list or
+    string is read for the words `image`, `first_frame` and `last_frame`; check against a box."""
+    parts = entry if isinstance(entry, list | tuple) else [entry]
+    return {w for p in parts if isinstance(p, str) for w in re.split(r"[^a-z0-9_]+", p.lower())}
+
+
+def video_inputs(info: dict | None) -> dict[str, bool]:
+    """Which pictures the box's video model takes, from its `/v1/video/info` (None: unreadable)."""
+    if info is None:
+        return {"first_frame": False, "last_frame": False}
+    combos = (info.get("inputs") or {}).get("media_combinations") if isinstance(
+        info.get("inputs"), dict) else None  # fmt: skip
+    words = [_combination_words(c) for c in combos] if isinstance(combos, list) and combos else []
+    keyframes = (info.get("conditioning") or {}).get("max_keyframes") if isinstance(
+        info.get("conditioning"), dict) else None  # fmt: skip
+    return {
+        "first_frame": not words or any({"image", "first_frame"} & w for w in words),
+        "last_frame": any("last_frame" in w for w in words) or (
+            isinstance(keyframes, int) and not isinstance(keyframes, bool) and keyframes >= 2),
+    }
+
+
+def _canvases_of(info: dict | None) -> set[tuple[int, int]] | None:
+    try:
+        found = {(r["width"], r["height"]) for r in info["canvases"]}
+    except (KeyError, TypeError):
+        return None
+    sane = all(isinstance(d, int) and not isinstance(d, bool) for wh in found for d in wh)
+    return found if found and sane else None
+
+
+def _nearest_canvas(canvases: set[tuple[int, int]] | None, width: int, height: int) -> str | None:
+    """The canvas whose aspect ratio is closest to a picture's (a tie: the larger area), among
+    those the door would accept; None when there is none."""
+    fits = [(w, h) for w, h in canvases or () if w >= 64 and h >= 64 and w % 16 == 0
+            and h % 16 == 0 and w * h <= MAX_VIDEO_AREA]  # fmt: skip
+    if not fits:
+        return None
+    w, h = min(fits, key=lambda c: (abs(math.log(c[0] / c[1] / (width / height))), -c[0] * c[1]))
+    return f"{w}x{h}"
+
+
+def _video_canvas(size: object) -> tuple[int, int] | None:
+    """`size` ("WxH") as the door accepts it, else None."""
+    match = _SIZE.fullmatch(size) if isinstance(size, str) else None
+    w, h = (int(g) for g in match.groups()) if match else (0, 0)
+    ok = w >= 64 and h >= 64 and w % 16 == 0 and h % 16 == 0 and w * h <= MAX_VIDEO_AREA
+    return (w, h) if ok else None
+
+
+MAX_VIDEO_PROMPT = 2000
+NO_VIDEO_MODEL = "No video model is installed on the box; install one in the TiinyOS model store."
+# tiiny: the catalogue statuses a video model is picked by, best first. `not_downloaded` is the
+# store's, not the box's; `error` is used only when nothing else is installed (it may recover
+# once launched).
+VIDEO_STATUS_ORDER = ("running", "loading", "downloaded", "error")
+# The default canvas is also the largest: a bigger one is refused when the box's canvases
+# cannot be read, and a clip is at most this long.
+DEFAULT_VIDEO_SIZE = "1280x704"
+DEFAULT_VIDEO_SECONDS = 5
+MAX_VIDEO_AREA = 1280 * 704
+MAX_VIDEO_SECONDS = 10
 _SIZE = re.compile(r"(\d{1,5})x(\d{1,5})")
 SPEECH_TIMEOUT = httpx.Timeout(120.0, connect=5.0)
 MAX_SPEECH_CHARS = 4000
@@ -1425,6 +1509,240 @@ class BoxLane:
         return JSONResponse({"created": int(time.time()),
                              "data": [{"b64_json": base64.b64encode(answer.body).decode()}]})
 
+    async def video(self, request: Request, *, name: str, model: str, timeout_s: float,
+                    poll_s: float, guest: str | None = None, wait_s: float | None = None,
+                    person: bool,
+                    image_max_bytes: int = DEFAULT_VIDEO_IMAGE_MAX_BYTES) -> Response:  # fmt: skip
+        """`POST /v1/videos/generations`: one MP4 made by the box's video model, answered as
+        `video/mp4`. Body: `prompt`, optional `size` ("WxH"), `seconds`, `seed`, and the pictures
+        `image` (the first frame) and `last_frame` (only for a model that takes one), each a
+        data URI of at most `image_max_bytes`; with `image` and no `size` the box's canvas of
+        the picture's aspect is used. The box makes
+        one clip at a time and for minutes, so, as `image` does, this holds the box's gate for
+        the whole job: as the owner (`guest` None) or as that guest's turn, waiting at most
+        `wait_s` for it; the job is given up on, and deleted on the box, after `timeout_s`.
+        shortcut: pictures are forwarded as JSON data URIs (no multipart `input_reference`) and
+        the clip is held in memory; add a size cap on the download when a caller needs it."""
+        cap = video_body_cap(image_max_bytes)
+        if int(request.headers.get("content-length") or 0) > cap:
+            return _error(413, f"the request is over {cap} bytes", "too_large")
+        raw = await request.body()
+        if len(raw) > cap:
+            return _error(413, f"the request is over {cap} bytes", "too_large")
+        try:
+            asked = json.loads(raw)
+            prompt = asked["prompt"]
+            size = asked.get("size")
+            seconds = asked.get("seconds", DEFAULT_VIDEO_SECONDS)
+            seed = asked.get("seed")
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return _error(400, "expected a JSON body with the text as `prompt`", "invalid_request")
+        if not isinstance(prompt, str) or not prompt.strip():
+            return _error(400, "`prompt` is empty", "invalid_request")
+        if len(prompt) > MAX_VIDEO_PROMPT:
+            return _error(413, f"`prompt` is over {MAX_VIDEO_PROMPT} characters", "too_large")
+        pictures = {f: asked[f] for f in VIDEO_PICTURE_FIELDS if asked.get(f) is not None}
+        try:
+            looked = {f: read_picture(v, f, image_max_bytes) for f, v in pictures.items()}
+        except PictureError as exc:
+            return _error(exc.status, exc.message, exc.code)
+        if isinstance(seconds, bool) or not isinstance(seconds, int | float) \
+                or not 0 < seconds <= MAX_VIDEO_SECONDS:
+            return _error(400, f"seconds is a number up to {MAX_VIDEO_SECONDS}", "invalid_request")
+        if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int)):
+            return _error(400, "seed is a whole number", "invalid_request")
+        # An explicit size is checked now, before the box's gate is waited for; one taken from
+        # the picture's shape is checked once the box has said its canvases.
+        if size or "image" not in looked:
+            if (canvas := _video_canvas(size or DEFAULT_VIDEO_SIZE)) is None:
+                return _error(400, "size is WxH, both multiples of 16, at most 1280x704 in area",
+                              "invalid_request")  # fmt: skip
+        rows = await self._catalogue(name)
+        if not model and rows is None:
+            return _error(503, f"{name} did not answer, or is locked; is it plugged in?",
+                          "box_unreachable")  # fmt: skip
+        picked, status = _video_choice(rows, model)
+        if not picked:
+            return _error(404, NO_VIDEO_MODEL, "no_video_model")
+        model = picked
+        gate = self.gate(name)
+        if guest is None and person:
+            release = gate.owner_start()
+        elif guest is None:
+            release, _ = await gate.background_start()
+        else:
+            try:
+                held = await gate.admit_guest(guest, wait_s)
+            except TimeoutError:
+                return _error(503, "the box is busy; retry shortly", "queue_timeout")
+            release = functools.partial(gate.release_guest, held)
+        try:
+            info = ...  # not asked for yet (a request with no picture)
+            if looked:
+                info = await self._video_info(name, model)
+                if info is None and status != "running":
+                    # Info is readable only while the model runs: start it, then ask again.
+                    started = await self._voice(name, model, person, self._info_probe(model),
+                                                front=guest is not None)  # fmt: skip
+                    if started.status_code != 200:
+                        return started
+                    info = await self._video_info(name, model)
+            if "last_frame" in looked and not video_inputs(None if info is ... else info)[
+                    "last_frame"]:  # fmt: skip
+                return _error(400, "This video model starts from one picture; it cannot take an "
+                              "end picture.", "invalid_request")  # fmt: skip
+            if not size and "image" in looked:
+                size = _nearest_canvas(_canvases_of(None if info is ... else info),
+                                       looked["image"].width, looked["image"].height)  # fmt: skip
+                if (canvas := _video_canvas(size or DEFAULT_VIDEO_SIZE)) is None:
+                    return _error(400, "size is WxH, both multiples of 16, at most 1280x704 in "
+                                  "area", "invalid_request")  # fmt: skip
+            size = size or DEFAULT_VIDEO_SIZE
+            body = {"model": model, "prompt": prompt, "size": size, "seconds": seconds,
+                    **({"seed": seed} if seed is not None else {}), **pictures}  # fmt: skip
+            return await self._film(name, model, body, canvas, timeout_s, poll_s, person,
+                                    front=guest is not None, info=info)  # fmt: skip
+        finally:
+            release()
+
+    def _info_probe(self, model: str) -> Callable:
+        """A `send` for `_voice`: the video info of `model`, answered as a model not loaded
+        (404) while it is not running, so `_voice` starts it and asks again."""
+        async def send(box: Box) -> httpx.Response:
+            found = await self._get(box, f"{VIDEO_INFO_PATH}?model={quote(model, safe='')}")
+            if found.status_code == 503 and "running" in found.text:
+                return httpx.Response(404, text=f'"{model}" is not loaded.')
+            return found
+
+        return send
+
+    async def _film(self, name: str, model: str, body: dict, canvas: tuple[int, int],
+                    timeout_s: float, poll_s: float, person: bool, front: bool,
+                    info: object = ...) -> Response:
+        """The job itself, inside the gate: submit (starting the model when the box says it is
+        not running), poll, download, delete."""
+        # `...`: the info was not asked for yet (a request with no picture).
+        listed = _canvases_of(await self._video_info(name, model) if info is ... else info)
+        if listed is not None and canvas not in listed:
+            sizes = ", ".join(f"{w}x{h}" for w, h in sorted(listed))
+            return _error(400, f"the box makes videos at {sizes}", "invalid_request")
+
+        async def submit(box: Box) -> httpx.Response:
+            sent = await self._client.post(box.url + VIDEO_PATH, json=body,
+                                           headers=self.headers(box), timeout=VIDEO_CALL_TIMEOUT,
+                                           auth=None)  # fmt: skip
+            if sent.status_code in (201, 202):
+                return httpx.Response(200, content=sent.content)
+            if sent.status_code == 503 and "running" in sent.text:
+                # "No suitable video model is running" is the box's way of saying `not loaded`.
+                return httpx.Response(404, text=f'"{model}" is not loaded.')
+            return sent
+
+        answer = await self._voice(name, model, person, submit, front=front)
+        if answer.status_code != 200:
+            return answer
+        try:
+            job = json.loads(answer.body)["id"]
+            if not isinstance(job, str) or not job:
+                raise TypeError(job)
+        except (ValueError, KeyError, TypeError):
+            return _error(502, f"{name} accepted the video but named no job", "box_error")
+        box = read_boxes()[name]
+        path = f"{VIDEO_PATH}/{quote(job, safe='')}"
+        deadline = time.monotonic() + timeout_s
+
+        async def ask(suffix: str = "") -> httpx.Response:
+            return await self._client.get(box.url + path + suffix, headers=self.headers(box),
+                                          timeout=VIDEO_CALL_TIMEOUT, auth=None)  # fmt: skip
+
+        try:
+            while True:
+                polled = await ask()
+                if polled.status_code == 404:
+                    return _error(502, f"{name} lost the video job (it restarted?); try again",
+                                  "video_lost")  # fmt: skip
+                if polled.status_code != 200:
+                    return _error(502, f"{name} answered {polled.status_code} for the video job",
+                                  "box_error")  # fmt: skip
+                try:
+                    state = polled.json()
+                    status = state["status"]
+                except (ValueError, KeyError, TypeError):
+                    return _error(502, f"{name} sent no status for the video job", "box_error")
+                if status == "completed":
+                    break
+                if status == "failed":
+                    failure = state.get("error")
+                    why = failure.get("message") if isinstance(failure, dict) else None
+                    return _error(502, f"{name} could not make the video: "
+                                  f"{why or 'no reason given'}", "video_failed")  # fmt: skip
+                if time.monotonic() >= deadline:
+                    return _error(504, f"the video took more than {timeout_s:g} s on {name}; "
+                                  "try a shorter or smaller one", "video_timeout")  # fmt: skip
+                await asyncio.sleep(poll_s)
+            clip = await ask("/content")
+            if clip.status_code != 200 or clip.content[4:8] != b"ftyp":
+                return _error(502, f"{name} answered with no video", "box_error")
+            return Response(clip.content, status_code=200, media_type="video/mp4")
+        except httpx.HTTPError:
+            return _error(502, f"{name} did not answer; is it plugged in?", "box_unreachable")
+        finally:
+            # Frees the box's memory, and stops a job still running when this gave up on it.
+            with contextlib.suppress(httpx.HTTPError):
+                await self._delete(box, path)
+
+    async def _video_info(self, name: str, model: str) -> dict | None:
+        """What the box says `model` takes and makes (`/v1/video/info`), or None when it does
+        not answer in a shape this can read (the model not running yet, a locked box): the
+        door's own limits then stand alone."""
+        box = read_boxes().get(name)
+        if box is None or box.kind == "openai" or not box_key(name):
+            return None
+        try:
+            info = await self._get(box, f"{VIDEO_INFO_PATH}?model={quote(model, safe='')}")
+            found = info.json() if info.status_code == 200 else None
+        except (httpx.HTTPError, ValueError):
+            return None
+        return found if isinstance(found, dict) else None
+
+    async def media(self, image: tuple[str, str, bool], video: tuple[str, str, bool]) -> dict:
+        """What the listing says of pictures and videos: for each, `(box, model, available to
+        this caller)` in, `{"model", "running", "available"}` out. `running` is asked of the
+        box now; a box that is locked or unplugged runs nothing."""
+        running = await self._running_ids(image[0])
+        found = {"image": {"model": image[1], "running": image[1] in running,
+                           "available": image[2]}}  # fmt: skip
+        model, status = _video_choice(await self._catalogue(video[0]), video[1])
+        # Only a caller who may film is shown what the box's model takes.
+        found["video"] = {"model": model, "running": status == "running",
+                          "available": video[2] and bool(model),
+                          "inputs": video_inputs(
+                              await self._video_info(video[0], model) if video[2] and model
+                              else None)}  # fmt: skip
+        return found
+
+    async def _catalogue(self, name: str) -> list | None:
+        """The box's catalogue rows (`GET /api/v1/models/`), or None when it cannot be read: no
+        such box, a bare server, no key, locked, unplugged, or not a model list."""
+        box = read_boxes().get(name)
+        if box is None or box.kind == "openai" or not box_key(name):
+            return None
+        try:
+            found = await self._get(box, "/api/v1/models/?including_downloading=false")
+            rows = found.json().get("data") if found.status_code == 200 else None
+        except (httpx.HTTPError, ValueError, AttributeError):
+            return None
+        return rows if isinstance(rows, list) else None
+
+    async def _running_ids(self, name: str) -> set[str]:
+        box = read_boxes().get(name)
+        if box is None or box.kind == "openai" or not box_key(name):
+            return set()
+        try:
+            return {r["id"] for r in await self._instances(box)}
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+            return set()
+
     async def transcribe(self, request: Request, *, name: str | None, model: str,
                          person: bool, gpu: bool = False) -> Response:
         """`POST /v1/audio/transcriptions`: the caller's clip heard by this machine's GPU when
@@ -1553,6 +1871,29 @@ def _installed_chat(rows: object) -> list[str]:
     installed = [r for r in rows if isinstance(r, dict) and isinstance(r.get("id"), str)] \
         if isinstance(rows, list) else []
     return [r["id"] for r in installed if _chats(r)] or [r["id"] for r in installed]
+
+
+def _is_video(row: dict) -> bool:
+    """tiiny: a catalogue row whose model makes videos (`type` Text-to-Video, `output` Video)."""
+    kinds = [row.get("type"), row.get("output"), *(row.get("capabilities") or [])] \
+        if isinstance(row.get("capabilities"), list) else [row.get("type"), row.get("output")]
+    return any(isinstance(k, str) and (k.lower() == "video" or k.lower().endswith("-to-video"))
+               for k in kinds)  # fmt: skip
+
+
+def _video_choice(rows: object, configured: str) -> tuple[str, str | None]:
+    """The video model to use and its catalogue status: `configured` when set (its status as
+    the catalogue lists it, else None), else the installed one best placed in
+    `VIDEO_STATUS_ORDER`; ("", None) when none is installed."""
+    listed = {r["id"]: r.get("status") for r in rows if isinstance(r, dict)
+              and isinstance(r.get("id"), str)} if isinstance(rows, list) else {}  # fmt: skip
+    if configured:
+        return configured, listed.get(configured)
+    found = {r["id"]: r.get("status") for r in rows if isinstance(r, dict)
+             and isinstance(r.get("id"), str) and _is_video(r)} if isinstance(rows, list) else {}
+    ranked = sorted((m for m, st in found.items() if st in VIDEO_STATUS_ORDER),
+                    key=lambda m: VIDEO_STATUS_ORDER.index(found[m]))  # fmt: skip
+    return (ranked[0], found[ranked[0]]) if ranked else ("", None)
 
 
 def _chats(row: dict) -> bool:

@@ -1,0 +1,522 @@
+"""Videos through the box lane: the owner's Tiiny makes a clip for the owner and for the guests
+whose entry ticks `videos` or `pick_models` (`POST /v1/videos/generations`, answered as MP4)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from dataclasses import replace
+from pathlib import Path
+
+import httpx
+import pytest
+
+import context
+import tests.test_box_images as images
+import tests.test_box_lane as lane
+from context import guests as guest_module
+from tests.test_box_images import OWNER_LOGIN, ZIMAGE, DrawingTiiny, with_media_cap
+from tests.test_box_lane import KEY, OWNER, QWEN
+from tests.test_guest_door import LOGIN, SHARING, chat, talk, within
+
+VIDEOS = "/v1/videos/generations"
+WAN = "Wan-AI/Wan2.2-TI2V-5B-Turbo"
+MP4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 32
+NO_INPUTS = {"first_frame": False, "last_frame": False}
+GUEST = LOGIN["tailscale-user-login"].split("@")[0] + "@github"
+
+
+def video_row(model: str, status: str | None = None, **more) -> dict:
+    """A catalogue entry of a video model, trimmed from the real Tiiny's."""
+    row = {"id": model, "type": "Text-to-Video", "capabilities": ["Video"],
+           "input": "Text,Image", "output": "Video", "progress": 0.0, **more}
+    return {**row, "status": status} if status else row
+
+
+class FilmingTiiny(DrawingTiiny):
+    """The fake Tiiny with the async video API of `tiiny-video-api.md`: a job is queued, polled
+    until `completed` or `failed`, downloaded, deleted. A model not running is a 404 until
+    started."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.jobs: dict[str, dict] = {}
+        self.polls_needed = 1  # polls answering in_progress before the end
+        self.ends = "completed"  # or `failed`, or `never`
+        self.lost = False  # the box restarted: every job is gone
+        self.clip = MP4
+        self.canvases = [{"width": 1280, "height": 704}, {"width": 832, "height": 480}]
+        self.deleted: list[str] = []
+        self.info_more: dict = {}  # `inputs`, `conditioning`...: what else the info says
+        self.info_down = False  # the info answers 503 (the model is not running yet)
+        # The catalogue's video rows as TiinyOS lists them; a row with no `status` says what the
+        # running list says (`running`, else `downloaded`).
+        self.video_rows: list[dict] = [video_row(WAN)]
+
+    def reply(self, status: int, body: dict) -> httpx.Response:
+        return httpx.Response(status, json=body)
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/api/v1/models/" and not self.locked:
+            running = [r["model_id"] for r in self.running]
+            rows = [{"status": "running" if r["id"] in running else "downloaded", **r}
+                    for r in self.video_rows]
+            self.seen.append(request)
+            return self.reply(200, {"data": [*self.installed, *rows]})
+        if not path.startswith(("/v1/videos", "/v1/video/")):
+            return await super().handle_async_request(request)
+        request.read()
+        self.seen.append(request)
+        if request.headers.get("authorization") != f"Bearer {KEY}":
+            return self.reply(401, {"code": 401, "msg": "Unauthorized"})
+        if path == "/v1/video/info":
+            if self.info_down:
+                return self.reply(503, {"error": {"message": "not running"}})
+            asked = request.url.params.get("model")
+            if asked not in [r["model_id"] for r in self.running]:  # as the real box answers
+                return self.reply(404, {"error": {"message": f'"{asked}" is not loaded.',
+                                                  "type": "model_not_found", "code": 404}})
+            return self.reply(200, {"model": WAN, "canvases": self.canvases, **self.info_more})
+        if request.method == "POST":
+            sent = json.loads(request.content)
+            if sent["model"] not in [r["model_id"] for r in self.running]:
+                return self.reply(404, {"error": {"message": f'"{sent["model"]}" is not loaded.',
+                                                  "type": "model_not_found", "code": 404}})
+            job = f"video_{len(self.jobs):032x}"
+            self.jobs[job] = {"polls": 0, "sent": sent}
+            self.drawing.set()
+            return self.reply(200, {"id": job, "object": "video", "status": "queued",
+                                    "progress": 0, "error": None})
+        job = path.removeprefix("/v1/videos/").removesuffix("/content")
+        if request.method == "DELETE":
+            self.deleted.append(job)
+            return self.reply(200, {"id": job, "object": "video.deleted", "deleted": True})
+        if self.lost or job not in self.jobs:
+            return self.reply(404, {"error": {"message": "video not found", "code": "not_found"}})
+        if path.endswith("/content"):
+            return httpx.Response(200, content=self.clip, headers={"content-type": "video/mp4"})
+        state = self.jobs[job]
+        if self.hold:
+            await self.go.wait()
+        state["polls"] += 1
+        if self.ends == "never" or state["polls"] <= self.polls_needed:
+            return self.reply(200, {"id": job, "status": "in_progress", "progress": 40,
+                                    "error": None})
+        if self.ends == "failed":
+            return self.reply(200, {"id": job, "status": "failed", "progress": 40, "error": {
+                "code": "runtime_failure", "message": "the model ran out of memory"}})
+        return self.reply(200, {"id": job, "status": "completed", "progress": 100, "error": None})
+
+
+@pytest.fixture
+def tiiny() -> FilmingTiiny:
+    return FilmingTiiny()
+
+
+@pytest.fixture
+def config(config, video_setting):
+    """A job that never ends gives up in half a second, and a poll comes every 10 ms."""
+    return replace(config, video_timeout_s=0.5, video_poll_s=0.01, video_model=video_setting)
+
+
+@pytest.fixture
+def video_setting() -> str:
+    return ""
+
+
+box_on, door, llama, owner = lane.box_on, lane.door, lane.llama, lane.owner
+own_door = images.own_door
+
+
+def made(tiiny: FilmingTiiny) -> list[httpx.Request]:
+    return [r for r in tiiny.seen if r.url.path == "/v1/videos" and r.method == "POST"]
+
+
+def sharing(sharing_file, *, tick: dict | None = None, boxes=("tiiny",), **extra) -> None:
+    guest = {"daily_tokens": 100, **(tick or {})}
+    sharing_file.write_text(json.dumps({**SHARING, "boxes": list(boxes), "guests": {
+        "friend@github": guest}, **extra}))
+
+
+def released(app) -> None:
+    gate = app.state.boxes.gate("tiiny")
+    assert gate.counts()["owner_requests"] == 0
+    assert gate.counts()["friends_ahead"] == 0 and not gate.counts()["friend_answered"]
+
+
+@pytest.fixture
+def filmed(sharing_file, box_on, tiiny):
+    sharing(sharing_file, tick={"videos": True})
+    tiiny.run(WAN)
+
+
+async def test_the_owner_gets_an_mp4_made_by_the_box_model(owner, own_door, tiiny, box_on):
+    tiiny.run(WAN)
+    async with talk(own_door) as c:
+        response = await within(c.post(VIDEOS, headers=OWNER_LOGIN, json={
+            "prompt": "a paper boat", "size": "832x480", "seconds": 3}))
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "video/mp4"
+    assert response.content == MP4
+    (sent,) = made(tiiny)
+    body = json.loads(sent.content)
+    assert (body["model"], body["prompt"], body["size"], body["seconds"]) == (
+        WAN, "a paper boat", "832x480", 3)
+    assert sent.headers["authorization"] == f"Bearer {KEY}"
+    assert len(tiiny.deleted) == 1  # the job is deleted once downloaded
+    released(owner)
+
+
+async def test_the_defaults_are_the_largest_canvas_and_five_seconds(owner, own_door, tiiny,
+                                                                    box_on):
+    tiiny.run(WAN)
+    async with talk(own_door) as c:
+        response = await within(c.post(VIDEOS, headers=OWNER_LOGIN, json={"prompt": "x"}))
+    assert response.status_code == 200
+    body = json.loads(made(tiiny)[0].content)
+    assert (body["size"], body["seconds"]) == ("1280x704", 5)
+
+
+async def test_a_model_not_running_is_started_then_films(owner, own_door, tiiny, box_on):
+    async with talk(own_door) as c:
+        response = await within(c.post(VIDEOS, headers=OWNER_LOGIN, json={"prompt": "x"}))
+    assert response.status_code == 200, response.text
+    assert any(r.url.path.endswith("/launch") and "Wan2.2" in r.url.path for r in tiiny.seen)
+    assert len(made(tiiny)) == 2  # refused once, then made
+
+
+async def test_a_guest_with_the_videos_tick_gets_an_mp4(door, filmed, tiiny):
+    async with talk(door) as g:
+        response = await within(g.post(VIDEOS, headers=LOGIN, json={"prompt": "x"}))
+    assert response.status_code == 200, response.text
+    assert response.content == MP4
+
+
+async def test_a_guest_who_picks_models_gets_videos_without_the_tick(
+        door, sharing_file, box_on, tiiny):
+    sharing(sharing_file, tick={"pick_models": True})
+    tiiny.run(WAN)
+    async with talk(door) as g:
+        response = await within(g.post(VIDEOS, headers=LOGIN, json={"prompt": "x"}))
+    assert response.status_code == 200, response.text
+
+
+async def test_a_guest_with_neither_tick_is_refused_before_the_box(door, sharing_file, box_on,
+                                                                   tiiny):
+    sharing(sharing_file, images=True, speech=True)  # every other thing lent, not videos
+    tiiny.run(WAN)
+    async with talk(door) as g:
+        response = await within(g.post(VIDEOS, headers=LOGIN, json={"prompt": "x"}))
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "videos_not_shared"
+    assert not made(tiiny)
+
+
+async def test_a_tick_off_by_not_true_is_no_tick(door, sharing_file, box_on, tiiny):
+    sharing(sharing_file, tick={"videos": "yes"})
+    async with talk(door) as g:
+        response = await within(g.post(VIDEOS, headers=LOGIN, json={"prompt": "x"}))
+    assert response.status_code == 403
+
+
+async def test_a_ticked_guest_gets_nothing_when_the_box_is_not_lent(door, sharing_file, box_on,
+                                                                    tiiny):
+    sharing(sharing_file, tick={"videos": True}, boxes=())
+    async with talk(door) as g:
+        response = await within(g.post(VIDEOS, headers=LOGIN, json={"prompt": "x"}))
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "videos_not_shared"
+    assert not made(tiiny)
+
+
+async def test_a_stranger_gets_no_video(door, filmed, tiiny):
+    async with talk(door) as g:
+        nobody = await within(g.post(VIDEOS, json={"prompt": "x"}))
+        other = await within(g.post(VIDEOS, json={"prompt": "x"}, headers={
+            "tailscale-user-login": "other@github"}))
+    assert (nobody.status_code, other.status_code) == (401, 403)
+    assert not made(tiiny)
+
+
+async def test_a_video_counts_as_media_and_stops_at_the_cap(door, filmed, tiiny, sharing_file):
+    with_media_cap(sharing_file, 1)
+    async with talk(door) as g:
+        seen = [await within(g.post(VIDEOS, headers=LOGIN, json={"prompt": "x"}))
+                for _ in range(2)]
+    assert [r.status_code for r in seen] == [200, 429]
+    assert seen[1].json()["error"]["code"] == "daily_media_cap"
+    assert len(made(tiiny)) == 1
+    assert door.state.usage.spent_today(GUEST) == 0
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"prompt": ""},
+        {"prompt": "x" * 2001},
+        {"prompt": "x", "size": "3840x2160"},
+        {"prompt": "x", "size": "1281x705"},
+        {"prompt": "x", "size": "big"},
+        {"prompt": "x", "size": "640x480"},  # a size the box's canvases do not list
+        {"prompt": "x", "seconds": 60},
+        {"prompt": "x", "seconds": 0},
+        {"prompt": "x", "seconds": "five"},
+        {"prompt": "x", "seconds": True},
+        {"prompt": "x", "seed": "abc"},
+        ["not", "an", "object"],
+    ],
+)
+async def test_a_bad_video_request_is_refused_before_a_job_starts(owner, own_door, tiiny, box_on,
+                                                                  body):
+    tiiny.run(WAN)
+    async with talk(own_door) as c:
+        response = await within(c.post(VIDEOS, headers=OWNER_LOGIN, json=body))
+    assert response.status_code in (400, 413)
+    assert not made(tiiny)
+    released(owner)
+
+
+async def test_a_box_that_cannot_list_its_canvases_gets_the_safe_limits(owner, own_door, tiiny,
+                                                                        box_on):
+    tiiny.run(WAN)
+    tiiny.canvases = "none"  # the info answers, but not in a shape the door can read
+    async with talk(own_door) as c:
+        ok = await within(c.post(VIDEOS, headers=OWNER_LOGIN, json={"prompt": "x",
+                                                                    "size": "704x1280"}))
+        big = await within(c.post(VIDEOS, headers=OWNER_LOGIN, json={"prompt": "x",
+                                                                     "size": "1536x1536"}))
+    assert (ok.status_code, big.status_code) == (200, 400)
+
+
+async def test_a_failed_job_is_a_clear_error_and_the_box_is_released(owner, own_door, tiiny,
+                                                                     box_on):
+    tiiny.run(WAN)
+    tiiny.ends = "failed"
+    async with talk(own_door) as c:
+        response = await within(c.post(VIDEOS, headers=OWNER_LOGIN, json={"prompt": "x"}))
+    assert response.status_code == 502
+    error = response.json()["error"]
+    assert error["code"] == "video_failed"
+    assert "ran out of memory" in error["message"]
+    assert len(tiiny.deleted) == 1
+    released(owner)
+
+
+async def test_a_job_lost_to_a_box_restart_is_a_clear_error(owner, own_door, tiiny, box_on):
+    tiiny.run(WAN)
+    tiiny.lost = True
+    async with talk(own_door) as c:
+        response = await within(c.post(VIDEOS, headers=OWNER_LOGIN, json={"prompt": "x"}))
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "video_lost"
+    released(owner)
+
+
+async def test_a_job_that_never_ends_times_out_and_is_cancelled(owner, own_door, tiiny, box_on):
+    tiiny.run(WAN)
+    tiiny.ends = "never"
+    async with talk(own_door) as c:
+        response = await within(c.post(VIDEOS, headers=OWNER_LOGIN, json={"prompt": "x"}))
+    assert response.status_code == 504
+    assert response.json()["error"]["code"] == "video_timeout"
+    assert len(tiiny.deleted) == 1  # the box is told to stop and free it
+    released(owner)
+
+
+async def test_an_answer_that_is_no_mp4_is_a_box_error(owner, own_door, tiiny, box_on):
+    tiiny.run(WAN)
+    tiiny.clip = b"<html>nope</html>"
+    async with talk(own_door) as c:
+        response = await within(c.post(VIDEOS, headers=OWNER_LOGIN, json={"prompt": "x"}))
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "box_error"
+    released(owner)
+
+
+async def test_a_guest_failure_releases_the_gate_for_the_next_guest(owner, door, filmed, tiiny):
+    tiiny.ends = "failed"
+    async with talk(door) as g:
+        first = await within(g.post(VIDEOS, headers=LOGIN, json={"prompt": "x"}))
+        tiiny.ends = "completed"
+        second = await within(g.post(VIDEOS, headers=LOGIN, json={"prompt": "x"}))
+    assert (first.status_code, second.status_code) == (502, 200)
+    released(owner)
+
+
+async def test_a_video_holds_the_box_and_a_guest_chat_waits_for_it(owner, door, filmed, tiiny):
+    tiiny.hold = True
+    tiiny.run(QWEN)
+    async with talk(door) as g:
+        video = asyncio.ensure_future(g.post(VIDEOS, headers=LOGIN, json={"prompt": "x"}))
+        await within(tiiny.drawing.wait())
+        guest = asyncio.ensure_future(g.post(
+            "/v1/chat/completions", json=chat(model="Qwen3-8B"), headers=LOGIN))
+        await asyncio.sleep(0.1)
+        assert not guest.done()
+        tiiny.go.set()
+        assert (await within(video)).status_code == 200
+        assert (await within(guest)).status_code == 200
+
+
+async def test_the_owners_engine_gets_an_mp4_from_the_box_plugged_in_here(owner, tiiny, box_on):
+    tiiny.run(WAN)
+    async with talk(owner) as c:
+        response = await within(c.post(VIDEOS, headers=OWNER, json={"prompt": "a boat"}))
+        stranger = await within(c.post(VIDEOS, json={"prompt": "a boat"}))
+    assert response.status_code == 200, response.text
+    assert response.content == MP4
+    assert stranger.status_code == 401
+
+
+# -- the routes -----------------------------------------------------------------
+
+
+def test_every_route_table_that_lists_pictures_lists_videos(owner):
+    tables = {
+        "OWNER_LENT": {p for _, p in guest_module.OWNER_LENT},
+        "DEVICE_CORE_ROUTES": {p for _, p in guest_module.DEVICE_CORE_ROUTES},
+        "the proxy's routes": {getattr(r, "path", "") for r in owner.routes},
+    }
+    assert all("/v1/images/generations" in paths for paths in tables.values())
+    assert [name for name, paths in tables.items() if VIDEOS not in paths] == []
+    assert ("POST", VIDEOS) in guest_module.OWNER_LENT
+
+
+def test_every_source_file_that_names_the_picture_route_names_the_video_route():
+    """A future table that lists pictures alone fails here, whatever shape it takes."""
+    src = Path(context.__file__).parent
+    pictured = [p for p in src.rglob("*.py")
+                if re.search(r"/v1/images/generations|\bIMAGES\b", p.read_text())]
+    assert pictured, "the pictures route is named somewhere"
+    assert [p.name for p in pictured
+            if not re.search(r"/v1/videos/generations|\bVIDEOS\b", p.read_text())] == []
+
+
+# -- the model listing ------------------------------------------------------------
+
+
+async def test_the_guest_listing_names_the_picture_and_video_models(door, filmed, tiiny,
+                                                                    sharing_file):
+    sharing(sharing_file, tick={"videos": True}, images=True)
+    tiiny.run(ZIMAGE)
+    async with talk(door) as g:
+        body = (await within(g.get("/v1/models", headers=LOGIN))).json()
+    assert body["media"] == {
+        "image": {"model": ZIMAGE, "running": True, "available": True},
+        "video": {"model": WAN, "running": True, "available": True,
+                  "inputs": {"first_frame": True, "last_frame": False}},
+    }
+    assert body["object"] == "list" and body["data"]  # what released apps read is unchanged
+
+
+async def test_the_listing_says_when_a_model_is_not_running_or_not_for_this_guest(
+        door, sharing_file, box_on, tiiny):
+    sharing(sharing_file)  # box lent, no tick, images not lent
+    async with talk(door) as g:
+        body = (await within(g.get("/v1/models", headers=LOGIN))).json()
+    assert body["media"] == {
+        "image": {"model": ZIMAGE, "running": False, "available": False},
+        "video": {"model": WAN, "running": False, "available": False, "inputs": NO_INPUTS},
+    }
+
+
+async def test_a_picker_sees_videos_available_but_not_running(door, sharing_file, box_on, tiiny):
+    sharing(sharing_file, tick={"pick_models": True})
+    async with talk(door) as g:
+        body = (await within(g.get("/v1/models", headers=LOGIN))).json()
+    # the box reads its video info only while the model runs, so a cold model shows none
+    assert body["media"]["video"] == {"model": WAN, "running": False, "available": True,
+                                      "inputs": NO_INPUTS}
+
+
+async def test_the_owner_listing_has_the_media_block(owner, own_door, tiiny, box_on):
+    tiiny.run(WAN)
+    async with talk(own_door) as c:
+        body = (await within(c.get("/v1/models", headers=OWNER_LOGIN))).json()
+    assert body["media"]["video"] == {"model": WAN, "running": True, "available": True,
+                                      "inputs": {"first_frame": True, "last_frame": False}}
+    assert body["media"]["image"] == {"model": ZIMAGE, "running": False, "available": True}
+
+
+async def test_a_locked_box_lists_its_media_as_not_running(own_door, tiiny, box_on):
+    tiiny.locked = True
+    async with talk(own_door) as c:
+        body = (await within(c.get("/v1/models", headers=OWNER_LOGIN))).json()
+    assert body["media"]["video"]["running"] is False
+
+
+# -- the video model is the one installed on the box -----------------------------------------
+
+NO_MODEL = "No video model is installed on the box; install one in the TiinyOS model store."
+
+
+async def listed_video(own_door) -> dict:
+    async with talk(own_door) as c:
+        return (await within(c.get("/v1/models", headers=OWNER_LOGIN))).json()["media"]["video"]
+
+
+def rows(tiiny: FilmingTiiny, **statuses: str) -> None:
+    """The box's catalogue holds these video models, `name=status` (names: A/m ... as ids)."""
+    tiiny.video_rows = [video_row(f"vendor/{n}", st) for n, st in statuses.items()]
+
+
+@pytest.mark.parametrize(
+    ("statuses", "picked", "running"),
+    [
+        ({"err": "error", "down": "downloaded", "load": "loading", "run": "running"},
+         "run", True),
+        ({"err": "error", "down": "downloaded", "load": "loading"}, "load", False),
+        ({"err": "error", "down": "downloaded", "store": "not_downloaded"}, "down", False),
+        ({"store": "not_downloaded", "err": "error"}, "err", False),
+    ],
+)  # fmt: skip
+async def test_the_installed_video_model_is_picked_running_first_then_by_state(
+        owner, own_door, tiiny, box_on, statuses, picked, running):
+    rows(tiiny, **statuses)
+    found = await listed_video(own_door)
+    assert found["model"] == f"vendor/{picked}" and found["running"] is running
+    assert found["available"] is True
+
+
+async def test_the_real_minimax_entry_is_used_though_it_is_in_error(owner, own_door, tiiny,
+                                                                    box_on):
+    tiiny.video_rows = [video_row("lightx2v/MiniMax-H3-Turbo", "error"),
+                        video_row(WAN, "not_downloaded")]
+    found = await listed_video(own_door)
+    assert found["model"] == "lightx2v/MiniMax-H3-Turbo" and found["running"] is False
+
+
+@pytest.mark.parametrize("video_setting", ["vendor/chosen"])
+async def test_a_set_video_model_wins_over_the_catalogue(owner, own_door, tiiny, box_on):
+    rows(tiiny, run="running")
+    tiiny.run("vendor/chosen")
+    assert (await listed_video(own_door))["model"] == "vendor/chosen"
+    async with talk(own_door) as c:
+        response = await within(c.post(VIDEOS, headers=OWNER_LOGIN, json={"prompt": "a boat"}))
+    assert response.status_code == 200 and json.loads(made(tiiny)[0].content)[
+        "model"] == "vendor/chosen"  # fmt: skip
+
+
+async def test_the_picked_model_is_the_one_asked_for_the_video(owner, own_door, tiiny, box_on):
+    tiiny.video_rows = [video_row("lightx2v/MiniMax-H3-Turbo"), video_row(WAN, "not_downloaded")]
+    tiiny.run("lightx2v/MiniMax-H3-Turbo")
+    async with talk(own_door) as c:
+        response = await within(c.post(VIDEOS, headers=OWNER_LOGIN, json={"prompt": "a boat"}))
+    assert response.status_code == 200
+    assert json.loads(made(tiiny)[0].content)["model"] == "lightx2v/MiniMax-H3-Turbo"
+
+
+async def test_no_video_model_installed_is_said_in_the_listing_and_the_route(
+        owner, own_door, tiiny, box_on):
+    tiiny.video_rows = [video_row(WAN, "not_downloaded")]
+    assert await listed_video(own_door) == {"model": "", "running": False, "available": False,
+                                            "inputs": NO_INPUTS}
+    async with talk(own_door) as c:
+        response = await within(c.post(VIDEOS, headers=OWNER_LOGIN, json={"prompt": "a boat"}))
+    assert response.status_code == 404
+    assert response.json()["error"] == {"message": NO_MODEL, "type": "invalid_request_error",
+                                        "code": "no_video_model"}  # fmt: skip
+    assert not made(tiiny)
+    released(owner)

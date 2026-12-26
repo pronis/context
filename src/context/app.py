@@ -2141,7 +2141,10 @@ def create_app(
                            "pronis_shared": {"remote": found["owned_by"], "available": True,
                                           "any": True, "label": shown}})  # fmt: skip
         listed += await box_lane.models() if read_boxes() else []
-        return JSONResponse({"object": "list", "data": listed})
+        plugged = read_boxes()
+        return JSONResponse({"object": "list", "data": listed, "media": await box_lane.media(
+            (config.image_box, config.image_model, config.image_box in plugged),
+            (config.video_box, config.video_model, config.video_box in plugged))})
 
     async def box_load(request: Request) -> Response:
         """Make one installed model the chat model running on a box. Only the cockpit's
@@ -2204,6 +2207,24 @@ def create_app(
             if answer.status_code not in FALL_THROUGH:
                 return answer
         return await own_lane.image(request, config.image_box)
+
+    async def video(request: Request) -> Response:
+        """A video for a local service (the owner's engine): the box plugged in here
+        (`video_box`), else one another of his nodes holds, as `image` finds a picture's."""
+        who = principal(request.headers, config.tokens)
+        if who is None:
+            return _error(401, "local token missing or wrong", "invalid_api_key")
+        if config.video_box in read_boxes():
+            person = not is_background(request.headers, who)
+            answer = await box_lane.video(
+                request, name=config.video_box, model=config.video_model,
+                timeout_s=config.video_timeout_s, poll_s=config.video_poll_s, person=person,
+                image_max_bytes=config.video_image_max_bytes,
+            )  # fmt: skip
+            if answer.status_code not in FALL_THROUGH:
+                return answer
+        return await own_lane.video(request, config.video_box, config.video_timeout_s,
+                                    config.video_image_max_bytes)
 
     async def remote_load(request: Request) -> Response:
         """Make a model on one of the owner's other boxes the one running there. The cockpit's
@@ -2357,6 +2378,7 @@ def create_app(
             Route("/v1/audio/speech", speech, methods=["POST"]),
             Route("/v1/audio/transcriptions", speech, methods=["POST"]),
             Route("/v1/images/generations", image, methods=["POST"]),
+            Route("/v1/videos/generations", video, methods=["POST"]),
             Route("/v1/remotes/{name}/load", remote_load, methods=["POST"]),
             Route("/v1/{rest:path}", proxy, methods=["GET", "POST", "DELETE"]),
         ],

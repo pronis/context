@@ -23,7 +23,14 @@ import httpx
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response
 
-from context.boxes import MAX_IMAGE_BODY, box_target, guest_name, read_boxes
+from context.boxes import (
+    DEFAULT_VIDEO_IMAGE_MAX_BYTES,
+    MAX_IMAGE_BODY,
+    box_target,
+    guest_name,
+    read_boxes,
+    video_body_cap,
+)
 from context.gate import BACKGROUND, PRIORITY_HEADER, is_background
 from context.guests import (
     ReleasingStream,
@@ -46,6 +53,7 @@ CHAT = "/v1/chat/completions"
 LOAD = "/v1/load"
 TRANSCRIBE = "/v1/audio/transcriptions"
 IMAGES = "/v1/images/generations"
+VIDEOS = "/v1/videos/generations"
 # An Android app's bundled assets (WebViewAssetLoader's domain) or a server on the machine itself.
 LOCAL_PAGE = re.compile(
     r"https://appassets\.androidplatform\.net|http://(localhost|127\.0\.0\.1)(:\d+)?"
@@ -65,6 +73,9 @@ CALL_TIMEOUT = httpx.Timeout(None, connect=5.0)
 LOAD_TIMEOUT = httpx.Timeout(300.0, connect=5.0)
 # Past the door's own wait for its box to draw (boxes.IMAGE_TIMEOUT).
 IMAGE_TIMEOUT = httpx.Timeout(210.0, connect=5.0)
+# A video's door waits up to `video_timeout_s` and the queue before it answers; this is the extra
+# the other node's door may take on top of that.
+VIDEO_SLACK_S = 120.0
 
 
 async def tailscale_status() -> dict:
@@ -282,7 +293,15 @@ class OwnerDoor:
                 box = row.get("pronis_box")
                 listed.append({**row, "pronis_load": self._boxes.gate(box["box"]).load()}
                               if isinstance(box, dict) else row)  # fmt: skip
-        return JSONResponse({"object": "list", "data": listed})
+        # The owner asks for both on a box plugged in here; one on another node of his is asked
+        # of that node's door.
+        c, plugged = self._config, read_boxes()
+        pair = ((c.image_box, c.image_model, c.image_box in plugged),
+                (c.video_box, c.video_model, c.video_box in plugged))  # fmt: skip
+        media = await self._boxes.media(*pair) if self._boxes is not None else {
+            kind: {"model": m, "running": False, "available": False}
+            for kind, (_, m, _) in zip(("image", "video"), pair, strict=True)}  # fmt: skip
+        return JSONResponse({"object": "list", "data": listed, "media": media})
 
     async def _card_name(self) -> str:
         return await card_name(self._client, self._config)
@@ -648,6 +667,38 @@ class OwnLane:
             message, code = _refusal_of(response.content, response.status_code)
             return _error(response.status_code, f"{holder}: {message}", code)
         return Response(response.content, status_code=200, media_type="application/json")
+
+    async def video(self, request: Request, box: str, timeout_s: float,
+                    image_max_bytes: int = DEFAULT_VIDEO_IMAGE_MAX_BYTES) -> Response:
+        """A video made by model box `box` on another of the owner's nodes, through that node's
+        door, which makes it for him first (`owner_lent`) and answers the MP4 whole. The door
+        waits for the box's gate and then up to `timeout_s`, so this waits that and a margin. The
+        body, pictures (`image`, `last_frame`) too, goes on unchanged: that door checks them."""
+        cap = video_body_cap(image_max_bytes)
+        if int(request.headers.get("content-length") or 0) > cap:
+            return _error(413, f"the request is over {cap} bytes", "too_large")
+        raw = await request.body()
+        if len(raw) > cap:
+            return _error(413, f"the request is over {cap} bytes", "too_large")
+        holder = next((e["owned_by"] for e in await self.models()
+                       if e.get("pronis_shared").get("available") and e["id"].startswith(
+                           f"{PREFIX}{e['owned_by']}/box/{box}/")), None)  # fmt: skip
+        url = (await self.nodes()).get(holder) if holder else None
+        if url is None:
+            return _error(404, f"no AI box that makes videos is reachable: {box} is not "
+                          "plugged in here or in another of your computers online", "no_video_box")
+        try:
+            response = await self._client.post(
+                url + VIDEOS, content=raw, headers={"content-type": "application/json"},
+                timeout=httpx.Timeout(timeout_s + VIDEO_SLACK_S, connect=5.0), auth=None,
+            )  # fmt: skip
+        except httpx.HTTPError as exc:
+            return _error(502, f"{holder}: not reachable ({type(exc).__name__})",
+                          "remote_unreachable")  # fmt: skip
+        if response.status_code != 200:
+            message, code = _refusal_of(response.content, response.status_code)
+            return _error(response.status_code, f"{holder}: {message}", code)
+        return Response(response.content, status_code=200, media_type="video/mp4")
 
 
 __all__ = ["LOCAL", "OwnLane", "OwnerDoor", "Tailnet", "tailscale_status"]

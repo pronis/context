@@ -868,7 +868,9 @@ async def test_the_friends_list_alone_is_empty_with_no_remotes(config, net):
         answer = await within(client.get("/v1/models?shared=only", headers=OWNER))
 
     assert answer.status_code == 200
-    assert answer.json() == {"object": "list", "data": []}
+    body = answer.json()
+    assert (body["object"], body["data"]) == ("list", [])
+    assert not any(m["available"] for m in body["media"].values())  # no box, nothing to ask for
     assert local == []
 
 

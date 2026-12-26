@@ -116,7 +116,7 @@ DEFAULT_REQUESTS_PER_LOGIN = 1
 # Web searches one login may run a day through the host's SearXNG (`GET /v1/search`).
 DEFAULT_DAILY_SEARCHES = 200
 # Speech and image calls one login may make a day: they spend no tokens, so the token cap
-# cannot bound them (`POST /v1/audio/*`, `POST /v1/images/generations`).
+# cannot bound them (`POST /v1/audio/*`, `/v1/images/generations`, `/v1/videos/generations`).
 DEFAULT_DAILY_MEDIA = 50
 # Under `priority: turns`, owner requests started while a guest waits before the guest goes.
 DEFAULT_GUEST_TURN_AFTER = 3
@@ -158,7 +158,8 @@ SEARCH_PAGES = 10
 MAX_MCP_BYTES = 64 * 1024
 # Guest routes the owner's own phone engine needs too; `OwnerDoor` has none of them.
 OWNER_LENT = frozenset({("POST", "/mcp"), ("GET", "/v1/search"), ("POST", "/v1/audio/speech"),
-                         ("POST", "/v1/images/generations")})
+                         ("POST", "/v1/images/generations"),
+                         ("POST", "/v1/videos/generations")})
 _LANGUAGE = re.compile(r"all|auto|[a-z]{2,3}(-[a-z]{2,4})?", re.IGNORECASE)
 
 # Everything else a llama-server body can carry (id_slot, lora, cache_prompt, grammar,
@@ -230,6 +231,9 @@ class Sharing:
     # on their entry); their pick swaps the box's model only while the owner leaves it alone
     # `swap_idle_s`, and his models are put back after their `swap_restore_s` quiet seconds.
     pickers: frozenset[str] = frozenset()
+    # Guests who may make videos (`POST /v1/videos/generations`) on `video_box`: those whose
+    # entry says `"videos": true`, and every picker (`pick_models` implies it).
+    videoers: frozenset[str] = frozenset()
     # The one model every guest who is not a picker gets (`"guest_model"`: its id on the lent
     # box, or its listed name); it is started the way a picker's pick is. Empty lends what the
     # box has loaded, as before.
@@ -350,6 +354,7 @@ def read_sharing(path: Path | None = None) -> Sharing:
     models = raw.get("models")
     guests: dict[str, int | None] = {}
     pickers: set[str] = set()
+    videoers: set[str] = set()
     named = frozenset(str(k).strip().lower() for k in raw["guests"]) \
         if isinstance(raw.get("guests"), dict) else frozenset()
     if isinstance(raw.get("guests"), dict):
@@ -362,6 +367,8 @@ def read_sharing(path: Path | None = None) -> Sharing:
                 guests[str(login).strip().lower()] = cap
                 if entry.get("pick_models") is True:
                     pickers.add(str(login).strip().lower())
+                if entry.get("pick_models") is True or entry.get("videos") is True:
+                    videoers.add(str(login).strip().lower())
     return Sharing(
         on=raw.get("on") is True,
         policy=POLICY_STOP if raw.get("policy") == POLICY_STOP else POLICY_FINISH,
@@ -371,6 +378,7 @@ def read_sharing(path: Path | None = None) -> Sharing:
         guests=guests,
         named=named,
         pickers=frozenset(pickers),
+        videoers=frozenset(videoers),
         guest_model=raw["guest_model"].strip()
         if isinstance(raw.get("guest_model"), str) else "",
         withheld=tuple(w.strip().lower() for w in raw["withheld_models"]
@@ -1140,6 +1148,38 @@ def create_guest_app(
                                  guest=None if is_owner else login,
                                  wait_s=settings.queue_wait_s, person=True)  # fmt: skip
 
+    async def media(settings: Sharing, login: str) -> dict:
+        """The listing's `media` block: the model that draws pictures and the one that makes
+        videos, whether each runs on its box now, and whether this login may ask for it."""
+        pictures = boxes is not None and settings.images and config.image_box in settings.boxes
+        films = boxes is not None and login in settings.videoers \
+            and config.video_box in settings.boxes  # fmt: skip
+        if boxes is None:
+            return {"image": {"model": config.image_model, "running": False, "available": False},
+                    "video": {"model": config.video_model, "running": False, "available": False}}
+        return await boxes.media((config.image_box, config.image_model, pictures),
+                                 (config.video_box, config.video_model, films))
+
+    async def videos(request: Request, settings: Sharing, login: str, *,
+                     is_owner: bool = False) -> Response:
+        """The owner's Tiiny makes a video for a guest whose entry ticks `videos` or
+        `pick_models`, when that box is lent; never any cloud model. The box's gate is held for
+        the whole job (`BoxLane.video`); a video counts as one `daily_media` call, like a
+        picture."""
+        if boxes is None or login not in settings.videoers \
+                or config.video_box not in settings.boxes:  # fmt: skip
+            return _error(403, "the owner does not lend videos to this login", "videos_not_shared")
+        left = left_today(settings, login, usage.spent_today(login))
+        if left is not None and left <= 0:
+            return _error(429, "daily token cap reached", "daily_cap")
+        if (capped := media_capped(settings, login)) is not None:
+            return capped
+        return await boxes.video(request, name=config.video_box, model=config.video_model,
+                                 timeout_s=config.video_timeout_s, poll_s=config.video_poll_s,
+                                 guest=None if is_owner else login,
+                                 wait_s=settings.queue_wait_s, person=True,
+                                 image_max_bytes=config.video_image_max_bytes)  # fmt: skip
+
     def update_file(request: Request, login: str, is_owner: bool = False) -> Response:
         """The guest app's updater: `latest.json` and the signed installer it names, read from
         the owner's updates folder. Only a file directly in that folder is served, and the
@@ -1190,7 +1230,8 @@ def create_guest_app(
         if (request.method, request.url.path) not in OWNER_LENT:
             return None
         own = replace(read_sharing(), research=True, speech=True, images=True,
-                      boxes=(config.speech_box, config.image_box),
+                      videoers=frozenset({login}),
+                      boxes=(config.speech_box, config.image_box, config.video_box),
                       guests={login: sys.maxsize}, daily_searches=sys.maxsize,
                       daily_media=sys.maxsize)  # fmt: skip
         if request.url.path == "/mcp":
@@ -1199,6 +1240,8 @@ def create_guest_app(
             return await search(request, own, login)
         if request.url.path == "/v1/images/generations":
             return await images(request, own, login, is_owner=True)
+        if request.url.path == "/v1/videos/generations":
+            return await videos(request, own, login, is_owner=True)
         return await speech(request, own, login)
 
     async def agent_call(request: Request, path: str) -> Response:
@@ -1453,6 +1496,8 @@ def create_guest_app(
             return await speech(request, settings, login)
         if request.url.path == "/v1/images/generations":
             return await images(request, settings, login)
+        if request.url.path == "/v1/videos/generations":
+            return await videos(request, settings, login)
         # A box the owner lends answers for itself; one unplugged or locked lends nothing.
         offers = await lent_offers(boxes, settings, login)
         if request.method == "GET":
@@ -1490,7 +1535,7 @@ def create_guest_app(
                 {"id": n, "object": "model", **({"context_length": windows[n]}
                                                 if windows.get(n) else {}),
                  "pronis_load": loads[n]}
-                for n in names]})  # fmt: skip
+                for n in names], "media": await media(settings, login)})  # fmt: skip
         left = left_today(settings, login, usage.spent_today(login))
         if left is not None and left <= 0:
             return _error(429, "daily token cap reached", "daily_cap")
@@ -1987,7 +2032,7 @@ DEVICE_ROUTES = re.compile(_SITE_ROUTES, re.DOTALL)
 DEVICE_CORE_ROUTES = (
     ("GET", "/v1/models"), ("POST", "/v1/chat/completions"), ("GET", "/v1/search"),
     ("POST", "/mcp"), ("POST", "/v1/audio/speech"), ("POST", "/v1/audio/transcriptions"),
-    ("POST", "/v1/images/generations"),
+    ("POST", "/v1/images/generations"), ("POST", "/v1/videos/generations"),
 )  # fmt: skip
 #: The body of `/app/link`'s form and `/app/token`'s JSON: a few hundred bytes.
 APP_BODY_BYTES = 4096
