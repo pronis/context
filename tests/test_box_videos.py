@@ -27,6 +27,13 @@ NO_INPUTS = {"first_frame": False, "last_frame": False}
 GUEST = LOGIN["tailscale-user-login"].split("@")[0] + "@github"
 
 
+def video_row(model: str, status: str | None = None, **more) -> dict:
+    """A catalogue entry of a video model, trimmed from the real Tiiny's."""
+    row = {"id": model, "type": "Text-to-Video", "capabilities": ["Video"],
+           "input": "Text,Image", "output": "Video", "progress": 0.0, **more}
+    return {**row, "status": status} if status else row
+
+
 class FilmingTiiny(DrawingTiiny):
     """The fake Tiiny with the async video API of `tiiny-video-api.md`: a job is queued, polled
     until `completed` or `failed`, downloaded, deleted. A model not running is a 404 until
@@ -43,12 +50,21 @@ class FilmingTiiny(DrawingTiiny):
         self.deleted: list[str] = []
         self.info_more: dict = {}  # `inputs`, `conditioning`...: what else the info says
         self.info_down = False  # the info answers 503 (the model is not running yet)
+        # The catalogue's video rows as TiinyOS lists them; a row with no `status` says what the
+        # running list says (`running`, else `downloaded`).
+        self.video_rows: list[dict] = [video_row(WAN)]
 
     def reply(self, status: int, body: dict) -> httpx.Response:
         return httpx.Response(status, json=body)
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
+        if path == "/api/v1/models/" and not self.locked:
+            running = [r["model_id"] for r in self.running]
+            rows = [{"status": "running" if r["id"] in running else "downloaded", **r}
+                    for r in self.video_rows]
+            self.seen.append(request)
+            return self.reply(200, {"data": [*self.installed, *rows]})
         if not path.startswith(("/v1/videos", "/v1/video/")):
             return await super().handle_async_request(request)
         request.read()
@@ -58,6 +74,10 @@ class FilmingTiiny(DrawingTiiny):
         if path == "/v1/video/info":
             if self.info_down:
                 return self.reply(503, {"error": {"message": "not running"}})
+            asked = request.url.params.get("model")
+            if asked not in [r["model_id"] for r in self.running]:  # as the real box answers
+                return self.reply(404, {"error": {"message": f'"{asked}" is not loaded.',
+                                                  "type": "model_not_found", "code": 404}})
             return self.reply(200, {"model": WAN, "canvases": self.canvases, **self.info_more})
         if request.method == "POST":
             sent = json.loads(request.content)
@@ -96,9 +116,14 @@ def tiiny() -> FilmingTiiny:
 
 
 @pytest.fixture
-def config(config):
+def config(config, video_setting):
     """A job that never ends gives up in half a second, and a poll comes every 10 ms."""
-    return replace(config, video_timeout_s=0.5, video_poll_s=0.01)
+    return replace(config, video_timeout_s=0.5, video_poll_s=0.01, video_model=video_setting)
+
+
+@pytest.fixture
+def video_setting() -> str:
+    return ""
 
 
 box_on, door, llama, owner = lane.box_on, lane.door, lane.llama, lane.owner
@@ -401,8 +426,9 @@ async def test_a_picker_sees_videos_available_but_not_running(door, sharing_file
     sharing(sharing_file, tick={"pick_models": True})
     async with talk(door) as g:
         body = (await within(g.get("/v1/models", headers=LOGIN))).json()
+    # the box reads its video info only while the model runs, so a cold model shows none
     assert body["media"]["video"] == {"model": WAN, "running": False, "available": True,
-                                      "inputs": {"first_frame": True, "last_frame": False}}
+                                      "inputs": NO_INPUTS}
 
 
 async def test_the_owner_listing_has_the_media_block(owner, own_door, tiiny, box_on):
@@ -419,3 +445,78 @@ async def test_a_locked_box_lists_its_media_as_not_running(own_door, tiiny, box_
     async with talk(own_door) as c:
         body = (await within(c.get("/v1/models", headers=OWNER_LOGIN))).json()
     assert body["media"]["video"]["running"] is False
+
+
+# -- the video model is the one installed on the box -----------------------------------------
+
+NO_MODEL = "No video model is installed on the box; install one in the TiinyOS model store."
+
+
+async def listed_video(own_door) -> dict:
+    async with talk(own_door) as c:
+        return (await within(c.get("/v1/models", headers=OWNER_LOGIN))).json()["media"]["video"]
+
+
+def rows(tiiny: FilmingTiiny, **statuses: str) -> None:
+    """The box's catalogue holds these video models, `name=status` (names: A/m ... as ids)."""
+    tiiny.video_rows = [video_row(f"vendor/{n}", st) for n, st in statuses.items()]
+
+
+@pytest.mark.parametrize(
+    ("statuses", "picked", "running"),
+    [
+        ({"err": "error", "down": "downloaded", "load": "loading", "run": "running"},
+         "run", True),
+        ({"err": "error", "down": "downloaded", "load": "loading"}, "load", False),
+        ({"err": "error", "down": "downloaded", "store": "not_downloaded"}, "down", False),
+        ({"store": "not_downloaded", "err": "error"}, "err", False),
+    ],
+)  # fmt: skip
+async def test_the_installed_video_model_is_picked_running_first_then_by_state(
+        owner, own_door, tiiny, box_on, statuses, picked, running):
+    rows(tiiny, **statuses)
+    found = await listed_video(own_door)
+    assert found["model"] == f"vendor/{picked}" and found["running"] is running
+    assert found["available"] is True
+
+
+async def test_the_real_minimax_entry_is_used_though_it_is_in_error(owner, own_door, tiiny,
+                                                                    box_on):
+    tiiny.video_rows = [video_row("lightx2v/MiniMax-H3-Turbo", "error"),
+                        video_row(WAN, "not_downloaded")]
+    found = await listed_video(own_door)
+    assert found["model"] == "lightx2v/MiniMax-H3-Turbo" and found["running"] is False
+
+
+@pytest.mark.parametrize("video_setting", ["vendor/chosen"])
+async def test_a_set_video_model_wins_over_the_catalogue(owner, own_door, tiiny, box_on):
+    rows(tiiny, run="running")
+    tiiny.run("vendor/chosen")
+    assert (await listed_video(own_door))["model"] == "vendor/chosen"
+    async with talk(own_door) as c:
+        response = await within(c.post(VIDEOS, headers=OWNER_LOGIN, json={"prompt": "a boat"}))
+    assert response.status_code == 200 and json.loads(made(tiiny)[0].content)[
+        "model"] == "vendor/chosen"  # fmt: skip
+
+
+async def test_the_picked_model_is_the_one_asked_for_the_video(owner, own_door, tiiny, box_on):
+    tiiny.video_rows = [video_row("lightx2v/MiniMax-H3-Turbo"), video_row(WAN, "not_downloaded")]
+    tiiny.run("lightx2v/MiniMax-H3-Turbo")
+    async with talk(own_door) as c:
+        response = await within(c.post(VIDEOS, headers=OWNER_LOGIN, json={"prompt": "a boat"}))
+    assert response.status_code == 200
+    assert json.loads(made(tiiny)[0].content)["model"] == "lightx2v/MiniMax-H3-Turbo"
+
+
+async def test_no_video_model_installed_is_said_in_the_listing_and_the_route(
+        owner, own_door, tiiny, box_on):
+    tiiny.video_rows = [video_row(WAN, "not_downloaded")]
+    assert await listed_video(own_door) == {"model": "", "running": False, "available": False,
+                                            "inputs": NO_INPUTS}
+    async with talk(own_door) as c:
+        response = await within(c.post(VIDEOS, headers=OWNER_LOGIN, json={"prompt": "a boat"}))
+    assert response.status_code == 404
+    assert response.json()["error"] == {"message": NO_MODEL, "type": "invalid_request_error",
+                                        "code": "no_video_model"}  # fmt: skip
+    assert not made(tiiny)
+    released(owner)

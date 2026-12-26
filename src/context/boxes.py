@@ -168,7 +168,22 @@ def _nearest_canvas(canvases: set[tuple[int, int]] | None, width: int, height: i
         return None
     w, h = min(fits, key=lambda c: (abs(math.log(c[0] / c[1] / (width / height))), -c[0] * c[1]))
     return f"{w}x{h}"
+
+
+def _video_canvas(size: object) -> tuple[int, int] | None:
+    """`size` ("WxH") as the door accepts it, else None."""
+    match = _SIZE.fullmatch(size) if isinstance(size, str) else None
+    w, h = (int(g) for g in match.groups()) if match else (0, 0)
+    ok = w >= 64 and h >= 64 and w % 16 == 0 and h % 16 == 0 and w * h <= MAX_VIDEO_AREA
+    return (w, h) if ok else None
+
+
 MAX_VIDEO_PROMPT = 2000
+NO_VIDEO_MODEL = "No video model is installed on the box; install one in the TiinyOS model store."
+# tiiny: the catalogue statuses a video model is picked by, best first. `not_downloaded` is the
+# store's, not the box's; `error` is used only when nothing else is installed (it may recover
+# once launched).
+VIDEO_STATUS_ORDER = ("running", "loading", "downloaded", "error")
 # The default canvas is also the largest: a bigger one is refused when the box's canvases
 # cannot be read, and a clip is at most this long.
 DEFAULT_VIDEO_SIZE = "1280x704"
@@ -1531,27 +1546,25 @@ class BoxLane:
             looked = {f: read_picture(v, f, image_max_bytes) for f, v in pictures.items()}
         except PictureError as exc:
             return _error(exc.status, exc.message, exc.code)
-        info = ... if not looked else await self._video_info(name, model)
-        if "last_frame" in looked and not video_inputs(None if info is ... else info)["last_frame"]:
-            return _error(400, "This video model starts from one picture; it cannot take an end "
-                          "picture.", "invalid_request")  # fmt: skip
-        if not size and "image" in looked:
-            size = _nearest_canvas(_canvases_of(None if info is ... else info),
-                                   looked["image"].width,
-                                   looked["image"].height)  # fmt: skip
-        size = size or DEFAULT_VIDEO_SIZE
-        match = _SIZE.fullmatch(size) if isinstance(size, str) else None
-        w, h = (int(g) for g in match.groups()) if match else (0, 0)
-        if not (w >= 64 and h >= 64 and w % 16 == 0 and h % 16 == 0 and w * h <= MAX_VIDEO_AREA):
-            return _error(400, "size is WxH, both multiples of 16, at most 1280x704 in area",
-                          "invalid_request")  # fmt: skip
         if isinstance(seconds, bool) or not isinstance(seconds, int | float) \
                 or not 0 < seconds <= MAX_VIDEO_SECONDS:
             return _error(400, f"seconds is a number up to {MAX_VIDEO_SECONDS}", "invalid_request")
         if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int)):
             return _error(400, "seed is a whole number", "invalid_request")
-        body = {"model": model, "prompt": prompt, "size": size, "seconds": seconds,
-                **({"seed": seed} if seed is not None else {}), **pictures}  # fmt: skip
+        # An explicit size is checked now, before the box's gate is waited for; one taken from
+        # the picture's shape is checked once the box has said its canvases.
+        if size or "image" not in looked:
+            if (canvas := _video_canvas(size or DEFAULT_VIDEO_SIZE)) is None:
+                return _error(400, "size is WxH, both multiples of 16, at most 1280x704 in area",
+                              "invalid_request")  # fmt: skip
+        rows = await self._catalogue(name)
+        if not model and rows is None:
+            return _error(503, f"{name} did not answer, or is locked; is it plugged in?",
+                          "box_unreachable")  # fmt: skip
+        picked, status = _video_choice(rows, model)
+        if not picked:
+            return _error(404, NO_VIDEO_MODEL, "no_video_model")
+        model = picked
         gate = self.gate(name)
         if guest is None and person:
             release = gate.owner_start()
@@ -1564,10 +1577,44 @@ class BoxLane:
                 return _error(503, "the box is busy; retry shortly", "queue_timeout")
             release = functools.partial(gate.release_guest, held)
         try:
-            return await self._film(name, model, body, (w, h), timeout_s, poll_s, person,
+            info = ...  # not asked for yet (a request with no picture)
+            if looked:
+                info = await self._video_info(name, model)
+                if info is None and status != "running":
+                    # Info is readable only while the model runs: start it, then ask again.
+                    started = await self._voice(name, model, person, self._info_probe(model),
+                                                front=guest is not None)  # fmt: skip
+                    if started.status_code != 200:
+                        return started
+                    info = await self._video_info(name, model)
+            if "last_frame" in looked and not video_inputs(None if info is ... else info)[
+                    "last_frame"]:  # fmt: skip
+                return _error(400, "This video model starts from one picture; it cannot take an "
+                              "end picture.", "invalid_request")  # fmt: skip
+            if not size and "image" in looked:
+                size = _nearest_canvas(_canvases_of(None if info is ... else info),
+                                       looked["image"].width, looked["image"].height)  # fmt: skip
+                if (canvas := _video_canvas(size or DEFAULT_VIDEO_SIZE)) is None:
+                    return _error(400, "size is WxH, both multiples of 16, at most 1280x704 in "
+                                  "area", "invalid_request")  # fmt: skip
+            size = size or DEFAULT_VIDEO_SIZE
+            body = {"model": model, "prompt": prompt, "size": size, "seconds": seconds,
+                    **({"seed": seed} if seed is not None else {}), **pictures}  # fmt: skip
+            return await self._film(name, model, body, canvas, timeout_s, poll_s, person,
                                     front=guest is not None, info=info)  # fmt: skip
         finally:
             release()
+
+    def _info_probe(self, model: str) -> Callable:
+        """A `send` for `_voice`: the video info of `model`, answered as a model not loaded
+        (404) while it is not running, so `_voice` starts it and asks again."""
+        async def send(box: Box) -> httpx.Response:
+            found = await self._get(box, f"{VIDEO_INFO_PATH}?model={quote(model, safe='')}")
+            if found.status_code == 503 and "running" in found.text:
+                return httpx.Response(404, text=f'"{model}" is not loaded.')
+            return found
+
+        return send
 
     async def _film(self, name: str, model: str, body: dict, canvas: tuple[int, int],
                     timeout_s: float, poll_s: float, person: bool, front: bool,
@@ -1662,13 +1709,30 @@ class BoxLane:
         """What the listing says of pictures and videos: for each, `(box, model, available to
         this caller)` in, `{"model", "running", "available"}` out. `running` is asked of the
         box now; a box that is locked or unplugged runs nothing."""
-        running = {b: await self._running_ids(b) for b in {image[0], video[0]}}
-        found = {kind: {"model": m, "running": m in running[b], "available": ok}
-                 for kind, (b, m, ok) in (("image", image), ("video", video))}  # fmt: skip
+        running = await self._running_ids(image[0])
+        found = {"image": {"model": image[1], "running": image[1] in running,
+                           "available": image[2]}}  # fmt: skip
+        model, status = _video_choice(await self._catalogue(video[0]), video[1])
         # Only a caller who may film is shown what the box's model takes.
-        found["video"]["inputs"] = video_inputs(
-            await self._video_info(video[0], video[1]) if video[2] else None)
+        found["video"] = {"model": model, "running": status == "running",
+                          "available": video[2] and bool(model),
+                          "inputs": video_inputs(
+                              await self._video_info(video[0], model) if video[2] and model
+                              else None)}  # fmt: skip
         return found
+
+    async def _catalogue(self, name: str) -> list | None:
+        """The box's catalogue rows (`GET /api/v1/models/`), or None when it cannot be read: no
+        such box, a bare server, no key, locked, unplugged, or not a model list."""
+        box = read_boxes().get(name)
+        if box is None or box.kind == "openai" or not box_key(name):
+            return None
+        try:
+            found = await self._get(box, "/api/v1/models/?including_downloading=false")
+            rows = found.json().get("data") if found.status_code == 200 else None
+        except (httpx.HTTPError, ValueError, AttributeError):
+            return None
+        return rows if isinstance(rows, list) else None
 
     async def _running_ids(self, name: str) -> set[str]:
         box = read_boxes().get(name)
@@ -1807,6 +1871,29 @@ def _installed_chat(rows: object) -> list[str]:
     installed = [r for r in rows if isinstance(r, dict) and isinstance(r.get("id"), str)] \
         if isinstance(rows, list) else []
     return [r["id"] for r in installed if _chats(r)] or [r["id"] for r in installed]
+
+
+def _is_video(row: dict) -> bool:
+    """tiiny: a catalogue row whose model makes videos (`type` Text-to-Video, `output` Video)."""
+    kinds = [row.get("type"), row.get("output"), *(row.get("capabilities") or [])] \
+        if isinstance(row.get("capabilities"), list) else [row.get("type"), row.get("output")]
+    return any(isinstance(k, str) and (k.lower() == "video" or k.lower().endswith("-to-video"))
+               for k in kinds)  # fmt: skip
+
+
+def _video_choice(rows: object, configured: str) -> tuple[str, str | None]:
+    """The video model to use and its catalogue status: `configured` when set (its status as
+    the catalogue lists it, else None), else the installed one best placed in
+    `VIDEO_STATUS_ORDER`; ("", None) when none is installed."""
+    listed = {r["id"]: r.get("status") for r in rows if isinstance(r, dict)
+              and isinstance(r.get("id"), str)} if isinstance(rows, list) else {}  # fmt: skip
+    if configured:
+        return configured, listed.get(configured)
+    found = {r["id"]: r.get("status") for r in rows if isinstance(r, dict)
+             and isinstance(r.get("id"), str) and _is_video(r)} if isinstance(rows, list) else {}
+    ranked = sorted((m for m, st in found.items() if st in VIDEO_STATUS_ORDER),
+                    key=lambda m: VIDEO_STATUS_ORDER.index(found[m]))  # fmt: skip
+    return (ranked[0], found[ranked[0]]) if ranked else ("", None)
 
 
 def _chats(row: dict) -> bool:

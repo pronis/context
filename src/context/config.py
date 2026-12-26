@@ -135,7 +135,8 @@ class Config:
     # Videos (`POST /v1/videos/generations`) are made on this box only; a job is given up on
     # after `video_timeout_s` and its progress asked for every `video_poll_s`.
     video_box: str = "tiiny"
-    video_model: str = "Wan-AI/Wan2.2-TI2V-5B-Turbo"
+    # "" is the video model installed on the box, read from its catalogue; a name wins.
+    video_model: str = ""
     video_timeout_s: float = 900.0
     video_poll_s: float = 3.0
     # A first or last picture of a video, decoded: at most this many bytes each.
@@ -265,7 +266,7 @@ class Config:
             image_box=pronis.env_in(env, "PRONIS_IMAGE_BOX", "tiiny"),
             image_model=pronis.env_in(env, "PRONIS_IMAGE_MODEL", "Tongyi-MAI/Z-Image-Turbo"),
             video_box=pronis.env_in(env, "PRONIS_VIDEO_BOX", "tiiny"),
-            video_model=pronis.env_in(env, "PRONIS_VIDEO_MODEL", "Wan-AI/Wan2.2-TI2V-5B-Turbo"),
+            video_model=pronis.env_in(env, "PRONIS_VIDEO_MODEL", ""),
             video_timeout_s=float(pronis.env_in(env, "PRONIS_VIDEO_TIMEOUT_S", "900")),
             video_poll_s=float(pronis.env_in(env, "PRONIS_VIDEO_POLL_S", "3")),
             video_image_max_bytes=int(pronis.env_in(

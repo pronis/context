@@ -206,3 +206,21 @@ async def test_the_listing_says_which_pictures_the_model_takes(owner, own_door, 
     assert await inputs() == {"first_frame": True, "last_frame": True}
     tiiny.info_down = True
     assert await inputs() == NO_INPUTS
+
+
+async def test_a_picture_on_a_cold_box_starts_the_model_then_reads_its_canvases(
+        owner, own_door, tiiny, box_on):
+    """Info is readable only while the model runs: start it, read the info, then pick the canvas."""
+    tiiny.canvases = [{"width": 704, "height": 1280}, {"width": 1280, "height": 704}]
+    tiiny.info_more = {"inputs": {"media_combinations": [["image"], ["image", "last_frame"]]}}
+    assert WAN not in [r["model_id"] for r in tiiny.running]  # cold
+    async with talk(own_door) as c:
+        response = await within(c.post(VIDEOS, headers=OWNER_LOGIN, json={
+            "prompt": "a boat", "image": uri(png(480, 832)), "last_frame": uri(png(480, 832))}))
+    assert response.status_code == 200, response.text
+    assert json.loads(made(tiiny)[0].content)["size"] == "704x1280"  # portrait, not the default
+    paths = [r.url.path for r in tiiny.seen]
+    start = next(i for i, p in enumerate(paths) if p.endswith("/launch"))
+    reads = [i for i, p in enumerate(paths) if p == "/v1/video/info"]
+    assert reads[0] < start < reads[-1] < paths.index("/v1/videos")
+    released(owner)
