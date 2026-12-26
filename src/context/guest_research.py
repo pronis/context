@@ -49,6 +49,10 @@ SEARCH_TIMEOUT_S = 20.0
 SEARCH_RESULTS = 10
 #: Findings handed back, so the answer stays small enough for the guest's model to use.
 MAX_CLAIMS = 20
+#: Ends a finding the run's source rating called weak (only blogs, forums or posts back it), as
+#: research's `plugin.lent_answer` writes it: the digest calls those opinions, so the numbered
+#: list must not present them as plain findings. An older research sends no `weak` key.
+WEAK = " (weak source: a blog, forum or post; an opinion)"
 
 TOOL = {
     "name": "research",
@@ -152,7 +156,8 @@ def answer(result: dict[str, Any]) -> str:
         for n, claim in enumerate(claims[:MAX_CLAIMS], 1):
             url = claim.get("url")
             mark = f" [{cited.setdefault(url, len(cited) + 1)}]" if url else ""
-            lines.append(f"{n}. {claim['text']}{mark}")
+            weak = WEAK if claim.get("weak") else ""
+            lines.append(f"{n}. {claim['text']}{mark}{weak}")
     if cited:
         lines += ["", "Sources:", *(f"[{n}] {url}" for url, n in cited.items())]
     footer = [f"Pages read: {len(result.get('sources') or [])}."]
