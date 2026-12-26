@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -53,6 +54,9 @@ class FilmingTiiny(DrawingTiiny):
         self.after_submit = None  # called once a job is queued
         self.info_more: dict = {}  # `inputs`, `conditioning`...: what else the info says
         self.info_down = False  # the info answers 503 (the model is not running yet)
+        self.list_delay = 0.0  # seconds a listing read (catalogue, running, info) hangs
+        self.list_reads = 0  # listing reads the box has had
+        self.info_reads = 0  # of them, the model info's, which only the `media` block asks
         # The catalogue's video rows as TiinyOS lists them; a row with no `status` says what the
         # running list says (`running`, else `downloaded`).
         self.video_rows: list[dict] = [video_row(WAN)]
@@ -62,6 +66,10 @@ class FilmingTiiny(DrawingTiiny):
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
+        if request.method == "GET" and path.startswith(("/api/v1/models", "/v1/video/info")):
+            self.list_reads += 1
+            self.info_reads += path.startswith("/v1/video/info")
+            await asyncio.sleep(self.list_delay)
         if path == "/api/v1/models/" and not self.locked:
             running = [r["model_id"] for r in self.running]
             rows = [{"status": "running" if r["id"] in running else "downloaded", **r}
@@ -128,14 +136,21 @@ def tiiny() -> FilmingTiiny:
 
 
 @pytest.fixture
-def config(config, video_setting):
+def config(config, video_setting, media_cache_s):
     """A job that never ends gives up in half a second, and a poll comes every 10 ms."""
-    return replace(config, video_timeout_s=0.5, video_poll_s=0.01, video_model=video_setting)
+    return replace(config, video_timeout_s=0.5, video_poll_s=0.01, video_model=video_setting,
+                   video_media_cache_s=media_cache_s)
 
 
 @pytest.fixture
 def video_setting() -> str:
     return ""
+
+
+@pytest.fixture
+def media_cache_s() -> float:
+    """Off, so a test that changes the box and lists again sees the change."""
+    return 0.0
 
 
 box_on, door, llama, owner = lane.box_on, lane.door, lane.llama, lane.owner
@@ -505,6 +520,45 @@ async def test_the_owner_sees_videos_unavailable_when_no_node_has_the_box(owner,
     async with talk(owner) as c:
         body = (await within(c.get("/v1/models?shared=only", headers=OWNER))).json()
     assert body["media"]["video"]["available"] is False
+
+
+
+@pytest.mark.parametrize("video_setting", [WAN])
+async def test_the_listing_asks_the_box_in_parallel(owner, own_door, tiiny, box_on):
+    """A box that hangs costs one wait, not one per read (running, catalogue, info)."""
+    tiiny.run(WAN)
+    tiiny.list_delay = 0.3
+    began = time.monotonic()
+    found = await listed_video(own_door)
+    assert found["running"] is True and tiiny.list_reads >= 3
+    assert time.monotonic() - began < 0.7  # three in a row would take 0.9
+
+
+@pytest.mark.parametrize("media_cache_s", [60.0])
+async def test_a_listing_is_kept_for_a_few_seconds_per_box(owner, own_door, tiiny, box_on):
+    tiiny.run(WAN)
+    first = await listed_video(own_door)
+    assert tiiny.info_reads == 1
+    assert await listed_video(own_door) == first
+    assert tiiny.info_reads == 1  # the second listing did not ask the box
+
+
+@pytest.mark.parametrize("media_cache_s", [60.0])
+async def test_a_kept_listing_differs_by_who_asks(owner, own_door, door, sharing_file, tiiny,
+                                                  box_on):
+    tiiny.run(WAN)
+    assert (await listed_video(own_door))["available"] is True
+    sharing(sharing_file)  # a guest without the tick, the same box
+    async with talk(door) as g:
+        body = (await within(g.get("/v1/models", headers=LOGIN))).json()
+    assert body["media"]["video"]["available"] is False
+
+
+async def test_the_cache_is_off_when_set_to_zero(owner, own_door, tiiny, box_on):
+    tiiny.run(WAN)
+    await listed_video(own_door)
+    await listed_video(own_door)
+    assert tiiny.info_reads == 2
 
 
 # -- the video model is the one installed on the box -----------------------------------------

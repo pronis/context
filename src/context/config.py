@@ -142,6 +142,8 @@ class Config:
     # A poll that fails (no answer, a 5xx) is asked again, up to this many in a row, before the
     # job is given up on.
     video_poll_tries: int = 3
+    # How long the listing's `media` block for one box is reused before the box is asked again.
+    video_media_cache_s: float = 15.0
     # A first or last picture of a video, decoded: at most this many bytes each.
     video_image_max_bytes: int = 10 * 1024 * 1024
     # ... and at most this many pixels on a side, read from the header (a decompression bomb).
@@ -275,6 +277,7 @@ class Config:
             video_timeout_s=float(pronis.env_in(env, "PRONIS_VIDEO_TIMEOUT_S", "900")),
             video_poll_s=float(pronis.env_in(env, "PRONIS_VIDEO_POLL_S", "3")),
             video_poll_tries=int(pronis.env_in(env, "PRONIS_VIDEO_POLL_TRIES", "3")),
+            video_media_cache_s=float(pronis.env_in(env, "PRONIS_VIDEO_MEDIA_CACHE_S", "15")),
             video_image_max_bytes=int(pronis.env_in(
                 env, "PRONIS_VIDEO_IMAGE_MAX_BYTES", str(10 * 1024 * 1024))),
             video_image_max_side=int(pronis.env_in(env, "PRONIS_VIDEO_IMAGE_MAX_SIDE", "8192")),

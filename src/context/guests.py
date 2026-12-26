@@ -1180,7 +1180,8 @@ def create_guest_app(
             return {"image": {"model": config.image_model, "running": False, "available": False},
                     "video": {"model": config.video_model, "running": False, "available": False}}
         return await boxes.media((config.image_box, config.image_model, pictures),
-                                 (config.video_box, config.video_model, films))
+                                 (config.video_box, config.video_model, films),
+                                 cache_s=config.video_media_cache_s)
 
     async def videos(request: Request, settings: Sharing, login: str, *,
                      is_owner: bool = False) -> Response:

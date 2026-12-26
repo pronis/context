@@ -25,7 +25,8 @@ ONE_PICTURE = "This video model starts from one picture; it cannot take an end p
 
 @pytest.fixture
 def config(config):
-    return replace(config, video_timeout_s=0.5, video_poll_s=0.01, video_image_max_bytes=LIMIT)
+    return replace(config, video_timeout_s=0.5, video_poll_s=0.01, video_image_max_bytes=LIMIT,
+                   video_media_cache_s=0.0)
 
 
 async def film(own_door, tiiny: FilmingTiiny, **body):

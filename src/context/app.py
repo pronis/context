@@ -2153,7 +2153,7 @@ def create_app(
         return JSONResponse({"object": "list", "data": listed, "media": await box_lane.media(
             (config.image_box, config.image_model, config.image_box in plugged),
             (config.video_box, config.video_model, config.video_box in plugged or elsewhere),
-            video_elsewhere=elsewhere)})
+            video_elsewhere=elsewhere, cache_s=config.video_media_cache_s)})
 
     async def box_load(request: Request) -> Response:
         """Make one installed model the chat model running on a box. Only the cockpit's

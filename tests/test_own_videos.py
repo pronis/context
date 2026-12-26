@@ -20,7 +20,7 @@ mine, net, tailnet, their_door, their_model, theirs = (
 
 @pytest.fixture
 def config(config):
-    return replace(config, video_timeout_s=0.5, video_poll_s=0.01)
+    return replace(config, video_timeout_s=0.5, video_poll_s=0.01, video_media_cache_s=0.0)
 
 
 @pytest.fixture

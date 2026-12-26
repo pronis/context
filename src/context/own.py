@@ -299,7 +299,8 @@ class OwnerDoor:
         c, plugged = self._config, read_boxes()
         pair = ((c.image_box, c.image_model, c.image_box in plugged),
                 (c.video_box, c.video_model, c.video_box in plugged))  # fmt: skip
-        media = await self._boxes.media(*pair) if self._boxes is not None else {
+        media = await self._boxes.media(
+            *pair, cache_s=c.video_media_cache_s) if self._boxes is not None else {
             kind: {"model": m, "running": False, "available": False}
             for kind, (_, m, _) in zip(("image", "video"), pair, strict=True)}  # fmt: skip
         return JSONResponse({"object": "list", "data": listed, "media": media})

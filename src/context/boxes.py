@@ -601,6 +601,7 @@ class BoxLane:
         self._tailnet = tailnet  # `own.Tailnet`: whose nodes an `openai` box may be on
         self.gpu = gpu  # `gpu_speech.GpuSpeech`: this card's transcriber, when there is one
         self._gates: dict[str, Gate] = {}
+        self._media_kept: dict[tuple, tuple[float, dict]] = {}  # `media` answers, by arguments
         self._video_models: dict[str, str] = {}  # box -> the video model last read from it
         # box -> the chat models it listed as running at the last `loaded`.
         self._running_now: dict[str, set[str]] = {}
@@ -1739,27 +1740,43 @@ class BoxLane:
         return found if isinstance(found, dict) else None
 
     async def media(self, image: tuple[str, str, bool], video: tuple[str, str, bool],
-                    video_elsewhere: bool = False) -> dict:
+                    video_elsewhere: bool = False, cache_s: float = 0.0) -> dict:
         """What the listing says of pictures and videos: for each, `(box, model, available to
         this caller)` in, `{"model", "running", "available"}` out. `running` is asked of the
         box now; a box that is locked or unplugged runs nothing. `video_elsewhere` says another
         node of the owner holds the video box, which the route reaches too. A catalogue that
         cannot be read (locked box) leaves the model last resolved in place, so a locked box
-        still lists the model it will film with."""
-        running = await self._running_ids(image[0])
+        still lists the model it will film with. The reads run together, and the answer is
+        reused `cache_s` seconds for the same arguments: the listing is polled, and a box that
+        hangs costs each read 3 s."""
+        key = (image, video, video_elsewhere)
+        kept = self._media_kept.get(key)
+        if kept is not None and time.monotonic() - kept[0] < cache_s:
+            return kept[1]
+        # A set model is known before the catalogue answers, so its info is read alongside.
+        early = bool(video[1] and video[2])
+        reads = [self._running_ids(image[0]), self._catalogue(video[0])]
+        if early:
+            reads.append(self._video_info(video[0], video[1]))
+        running, catalogue, *info = await asyncio.gather(*reads)
         found = {"image": {"model": image[1], "running": image[1] in running,
                            "available": image[2]}}  # fmt: skip
-        model, status = _video_choice(await self._catalogue(video[0]), video[1])
+        model, status = _video_choice(catalogue, video[1])
         if model:
             self._video_models[video[0]] = model
         elif not video[1]:
             model = self._video_models.get(video[0], "")
+        if not early and video[2] and model:
+            info = [await self._video_info(video[0], model)]
         # Only a caller who may film is shown what the box's model takes.
         found["video"] = {"model": model, "running": status == "running",
                           "available": video[2] and (bool(model) or video_elsewhere),
-                          "inputs": video_inputs(
-                              await self._video_info(video[0], model) if video[2] and model
-                              else None)}  # fmt: skip
+                          "inputs": video_inputs(info[0] if info and video[2] and model
+                                                 else None)}  # fmt: skip
+        if cache_s > 0:
+            self._media_kept = {k: v for k, v in self._media_kept.items()
+                                if time.monotonic() - v[0] < cache_s}  # fmt: skip
+            self._media_kept[key] = (time.monotonic(), found)
         return found
 
     async def _catalogue(self, name: str) -> list | None:
