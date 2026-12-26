@@ -1,5 +1,6 @@
 """A video that starts from a picture: `image` and `last_frame` on `POST /v1/videos/generations`."""
 
+# ruff: noqa: F811  (the imported fixtures are named in the signatures)
 from __future__ import annotations
 
 import json
@@ -10,7 +11,7 @@ import pytest
 import context.boxes
 import tests.test_box_lane as lane
 from tests.test_box_images import OWNER_LOGIN
-from tests.test_box_videos import (
+from tests.test_box_videos import (  # noqa: F401  (fixtures)
     LOGIN,
     MP4,
     NO_INPUTS,
