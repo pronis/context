@@ -185,7 +185,7 @@ MAX_VIDEO_PROMPT = 2000
 NO_VIDEO_MODEL = "No video model is installed on the box; install one in the TiinyOS model store."
 # tiiny: the catalogue statuses a video model is picked by, best first. `not_downloaded` is the
 # store's, not the box's; `error` is used only when nothing else is installed (it may recover
-# once launched).
+# once launched), and never for a download that stopped (`_download_failed`).
 VIDEO_STATUS_ORDER = ("running", "loading", "downloaded", "error")
 # The default canvas is also the largest: a bigger one is refused when the box's canvases
 # cannot be read, and a clip is at most this long.
@@ -1953,10 +1953,18 @@ def _video_choice(rows: object, configured: str) -> tuple[str, str | None]:
     if configured:
         return configured, listed.get(configured)
     found = {r["id"]: r.get("status") for r in rows if isinstance(r, dict)
-             and isinstance(r.get("id"), str) and _is_video(r)} if isinstance(rows, list) else {}
+             and isinstance(r.get("id"), str) and _is_video(r)
+             and not _download_failed(r)} if isinstance(rows, list) else {}
     ranked = sorted((m for m, st in found.items() if st in VIDEO_STATUS_ORDER),
                     key=lambda m: VIDEO_STATUS_ORDER.index(found[m]))  # fmt: skip
     return (ranked[0], found[ranked[0]]) if ranked else ("", None)
+
+
+def _download_failed(row: dict) -> bool:
+    """tiiny: `error` below 100% is a download that stopped, not a model that may recover
+    once launched; an installed row reads 100."""
+    progress = row.get("progress")
+    return row.get("status") == "error" and isinstance(progress, (int, float)) and progress < 100
 
 
 def _chats(row: dict) -> bool:

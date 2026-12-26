@@ -584,7 +584,10 @@ async def listed_video(own_door) -> dict:
 
 def rows(tiiny: FilmingTiiny, **statuses: str) -> None:
     """The box's catalogue holds these video models, `name=status` (names: A/m ... as ids)."""
-    tiiny.video_rows = [video_row(f"vendor/{n}", st) for n, st in statuses.items()]
+    # As the real box lists them: an installed model at 100, a store entry at 0.
+    tiiny.video_rows = [video_row(f"vendor/{n}", st,
+                                  progress=0 if st == "not_downloaded" else 100.0)
+                        for n, st in statuses.items()]  # fmt: skip
 
 
 @pytest.mark.parametrize(
@@ -605,12 +608,19 @@ async def test_the_installed_video_model_is_picked_running_first_then_by_state(
     assert found["available"] is True
 
 
-async def test_the_real_minimax_entry_is_used_though_it_is_in_error(owner, own_door, tiiny,
-                                                                    box_on):
-    tiiny.video_rows = [video_row("lightx2v/MiniMax-H3-Turbo", "error"),
+async def test_a_model_in_error_after_its_download_is_used(owner, own_door, tiiny, box_on):
+    tiiny.video_rows = [video_row("lightx2v/MiniMax-H3-Turbo", "error", progress=100.0),
                         video_row(WAN, "not_downloaded")]
     found = await listed_video(own_door)
     assert found["model"] == "lightx2v/MiniMax-H3-Turbo" and found["running"] is False
+
+
+async def test_a_download_that_failed_is_no_video_model(owner, own_door, tiiny, box_on):
+    # The real box (2026-12-27): MiniMax's download stopped, `error` at progress 0.0; it can
+    # never launch, so offering it would fail every video.
+    tiiny.video_rows = [video_row("lightx2v/MiniMax-H3-Turbo", "error"),
+                        video_row(WAN, "downloading", progress=25.34)]
+    assert (await listed_video(own_door))["model"] == ""
 
 
 @pytest.mark.parametrize("video_setting", ["vendor/chosen"])
