@@ -54,6 +54,7 @@ from context.guests import (
     cuttable,
     named,
     named_frames,
+    read_body,
     read_sharing,
     stop_read,
 )
@@ -1455,11 +1456,8 @@ class BoxLane:
         time and an image blocks every chat for seconds, so unlike speech this holds the box's
         gate: as the owner (`guest` None) or as that guest's turn, waiting at most `wait_s`.
         shortcut: not counted in `guest_usage`; a per-guest image count joins it if leaned on."""
-        if int(request.headers.get("content-length") or 0) > MAX_IMAGE_BODY:
-            return _error(413, f"the request is over {MAX_IMAGE_BODY} bytes", "too_large")
-        raw = await request.body()
-        if len(raw) > MAX_IMAGE_BODY:
-            return _error(413, f"the request is over {MAX_IMAGE_BODY} bytes", "too_large")
+        if isinstance(raw := await read_body(request, MAX_IMAGE_BODY), Response):
+            return raw
         try:
             asked = json.loads(raw)
             prompt = asked["prompt"]
@@ -1524,11 +1522,8 @@ class BoxLane:
         shortcut: pictures are forwarded as JSON data URIs (no multipart `input_reference`) and
         the clip is held in memory; add a size cap on the download when a caller needs it."""
         cap = video_body_cap(image_max_bytes)
-        if int(request.headers.get("content-length") or 0) > cap:
-            return _error(413, f"the request is over {cap} bytes", "too_large")
-        raw = await request.body()
-        if len(raw) > cap:
-            return _error(413, f"the request is over {cap} bytes", "too_large")
+        if isinstance(raw := await read_body(request, cap), Response):
+            return raw
         try:
             asked = json.loads(raw)
             prompt = asked["prompt"]

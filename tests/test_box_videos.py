@@ -566,3 +566,39 @@ async def test_a_locked_box_reaches_the_owner_as_itself(owner, tiiny, box_on, mo
     async with talk(owner) as c:
         response = await within(c.post(VIDEOS, headers=OWNER, json={"prompt": "x"}))
     assert (response.status_code, response.json()["error"]["code"]) == (503, "box_unreachable")
+
+
+# -- a body is read only up to its cap -----------------------------------------------------
+
+
+def chunked(chunks: int, size: int, sent: list | None = None):
+    """A body with no content-length: the client streams it in `chunks` pieces, noting each in
+    `sent` as the server takes it."""
+    async def body():
+        for _ in range(chunks):
+            if sent is not None:
+                sent.append(size)
+            yield b"x" * size
+
+    return body()
+
+
+@pytest.mark.parametrize("route", [VIDEOS, images.IMAGES])
+async def test_a_chunked_body_over_the_cap_is_refused(owner, tiiny, box_on, route):
+    tiiny.run(WAN)
+    sent: list = []
+    async with talk(owner) as c:
+        response = await within(c.post(route, headers=OWNER, content=chunked(40, 1 << 20, sent)))
+    assert response.status_code == 413
+    assert response.json()["error"]["code"] == "too_large"
+    assert len(sent) < 40  # the server stopped reading at the cap
+
+
+@pytest.mark.parametrize("route", [VIDEOS, images.IMAGES])
+async def test_a_length_that_is_no_number_is_a_bad_request_not_a_crash(owner, tiiny, box_on,
+                                                                       route):
+    async with talk(owner) as c:
+        response = await within(c.post(route, headers={**OWNER, "content-length": "lots"},
+                                       content=b"{}"))
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_request"

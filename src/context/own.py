@@ -39,6 +39,7 @@ from context.guests import (
     _stem,
     named,
     named_frames,
+    read_body,
 )
 from context.modeltier import cleared
 from context.remotes import NAME, PREFIX, TAILNET_HOST, _refusal_of, valid_load
@@ -643,11 +644,8 @@ class OwnLane:
         """A picture drawn by model box `box` on another of the owner's nodes, through that
         node's door, which draws for him first (`owner_lent`). The body goes as it came and the
         door's answer comes back whole; not stored, as `BoxLane.image` stores none."""
-        if int(request.headers.get("content-length") or 0) > MAX_IMAGE_BODY:
-            return _error(413, f"the request is over {MAX_IMAGE_BODY} bytes", "too_large")
-        raw = await request.body()
-        if len(raw) > MAX_IMAGE_BODY:
-            return _error(413, f"the request is over {MAX_IMAGE_BODY} bytes", "too_large")
+        if isinstance(raw := await read_body(request, MAX_IMAGE_BODY), Response):
+            return raw
         holder = next((e["owned_by"] for e in await self.models()
                        if e.get("pronis_shared").get("available") and e["id"].startswith(
                            f"{PREFIX}{e['owned_by']}/box/{box}/")), None)  # fmt: skip
@@ -675,11 +673,8 @@ class OwnLane:
         waits for the box's gate and then up to `timeout_s`, so this waits that and a margin. The
         body, pictures (`image`, `last_frame`) too, goes on unchanged: that door checks them."""
         cap = video_body_cap(image_max_bytes)
-        if int(request.headers.get("content-length") or 0) > cap:
-            return _error(413, f"the request is over {cap} bytes", "too_large")
-        raw = await request.body()
-        if len(raw) > cap:
-            return _error(413, f"the request is over {cap} bytes", "too_large")
+        if isinstance(raw := await read_body(request, cap), Response):
+            return raw
         holder = next((e["owned_by"] for e in await self.models()
                        if e.get("pronis_shared").get("available") and e["id"].startswith(
                            f"{PREFIX}{e['owned_by']}/box/{box}/")), None)  # fmt: skip

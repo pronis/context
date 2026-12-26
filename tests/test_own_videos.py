@@ -9,6 +9,7 @@ from dataclasses import replace
 import pytest
 
 import tests.test_own_boxes as own
+from tests.test_box_images import IMAGES
 from tests.test_box_videos import MP4, VIDEOS, WAN, FilmingTiiny, made
 from tests.test_guest_door import talk, within
 from tests.test_own_boxes import OWNER, tiiny_not_here
@@ -81,3 +82,26 @@ async def test_an_oversized_picture_never_leaves_this_box(mine, net, tiiny):
                                        content=b"x" * (60 * 1024 * 1024)))
     assert response.status_code == 413
     assert not made(tiiny)
+
+
+@pytest.mark.parametrize("route", [VIDEOS, IMAGES])
+async def test_the_other_nodes_route_reads_a_chunked_body_only_up_to_its_cap(mine, net, tiiny,
+                                                                              route):
+    from tests.test_box_videos import chunked
+
+    tiiny_not_here(net)
+    sent: list = []
+    async with talk(mine) as c:
+        response = await within(c.post(route, headers=OWNER, content=chunked(40, 1 << 20, sent)))
+    assert response.status_code == 413
+    assert response.json()["error"]["code"] == "too_large"
+    assert len(sent) < 40  # the server stopped reading at the cap
+
+
+@pytest.mark.parametrize("route", [VIDEOS, IMAGES])
+async def test_the_other_nodes_route_refuses_a_length_that_is_no_number(mine, net, tiiny, route):
+    tiiny_not_here(net)
+    async with talk(mine) as c:
+        response = await within(c.post(route, headers={**OWNER, "content-length": "lots"},
+                                       content=b"{}"))
+    assert response.status_code == 400

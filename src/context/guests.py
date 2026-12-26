@@ -1008,6 +1008,22 @@ async def _read_capped(request: Request, limit: int) -> bytes | None:
     return b"".join(chunks)
 
 
+async def read_body(request: Request, limit: int) -> bytes | Response:
+    """The body, or the 400 or 413 to answer with: a `content-length` that is no number, or one
+    over `limit`, is refused before a byte is read, and a body with none (chunked) stops being
+    read at `limit`. The bytes are kept on the request, so a second reader (the route asking
+    the owner's next node) gets them again."""
+    try:
+        declared = int(request.headers.get("content-length") or 0)
+    except ValueError:
+        return _error(400, "content-length is not a number", "invalid_request")
+    raw = None if declared > limit else await _read_capped(request, limit)
+    if raw is None:
+        return _error(413, f"the request is over {limit} bytes", "too_large")
+    request._body = raw  # starlette's own cache: `body()` and `stream()` both replay it
+    return raw
+
+
 async def _asleep(backend: str) -> bool:
     """True when llama-server's own port refuses: stopped until the next request loads it."""
     if not backend:
