@@ -15,6 +15,10 @@ _URI = re.compile(r"data:image/(png|jpeg|webp);base64,(.*)", re.DOTALL)
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 # A JPEG marker that starts a frame header (SOFn) but is not DHT, JPG or DAC.
 _JPEG_FRAMES = frozenset(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}
+# The frame header sits among the first segments of a JPEG: the scan, a byte loop in Python on
+# the event loop, stops here so a flood of garbage cannot hold it for seconds.
+JPEG_SCAN_BYTES = 256 * 1024
+DEFAULT_MAX_SIDE = 8192
 
 
 class PictureError(Exception):
@@ -50,7 +54,8 @@ def dimensions(data: bytes) -> tuple[int, int] | None:
 
 def _jpeg(data: bytes) -> tuple[int, int] | None:
     i = 2
-    while i + 4 <= len(data):
+    end = min(len(data), JPEG_SCAN_BYTES)
+    while i + 4 <= end:
         if data[i] != 0xFF:
             i += 1
             continue
@@ -81,9 +86,11 @@ def _webp(data: bytes) -> tuple[int, int] | None:
     return None
 
 
-def read_picture(value: object, field: str, max_bytes: int) -> Picture:
+def read_picture(value: object, field: str, max_bytes: int,
+                 max_side: int = DEFAULT_MAX_SIDE) -> Picture:
     """`value` is a `data:image/(png|jpeg|webp);base64,` URI decoding to at most `max_bytes`
-    bytes whose magic matches the declared type; raises PictureError (400, or 413 when too big)."""
+    bytes whose magic matches the declared type and whose sides are at most `max_side` pixels;
+    raises PictureError (400, or 413 when too big)."""
     match = _URI.fullmatch(value) if isinstance(value, str) else None
     if match is None:
         raise PictureError(400, f"`{field}` must be a data:image/png, jpeg or webp;base64, URI",
@@ -105,4 +112,6 @@ def read_picture(value: object, field: str, max_bytes: int) -> Picture:
     size = dimensions(data)
     if size is None or not all(size):
         raise PictureError(400, f"`{field}` is not a readable picture", "invalid_request")
+    if max(size) > max_side:
+        raise PictureError(400, f"`{field}` is over {max_side} pixels on a side", "invalid_request")
     return Picture(*size)

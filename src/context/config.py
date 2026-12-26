@@ -141,6 +141,8 @@ class Config:
     video_poll_s: float = 3.0
     # A first or last picture of a video, decoded: at most this many bytes each.
     video_image_max_bytes: int = 10 * 1024 * 1024
+    # ... and at most this many pixels on a side, read from the header (a decompression bomb).
+    video_image_max_side: int = 8192
     transcribe_model: str = "Qwen/Qwen3-ASR-1.7B"
     # Where a clip is transcribed: `gpu` (the pronis-whisper worker on this card, `gpu_speech.py`),
     # or anything else for `speech_box` alone. `speech_box` is also the fallback when `gpu`
@@ -271,6 +273,7 @@ class Config:
             video_poll_s=float(pronis.env_in(env, "PRONIS_VIDEO_POLL_S", "3")),
             video_image_max_bytes=int(pronis.env_in(
                 env, "PRONIS_VIDEO_IMAGE_MAX_BYTES", str(10 * 1024 * 1024))),
+            video_image_max_side=int(pronis.env_in(env, "PRONIS_VIDEO_IMAGE_MAX_SIDE", "8192")),
             transcribe_model=pronis.env_in(env, "PRONIS_TRANSCRIBE_MODEL", "Qwen/Qwen3-ASR-1.7B"),
             transcribe_box=pronis.env_in(env, "PRONIS_TRANSCRIBE_BOX", "gpu"),
             speech_gpu_url=pronis.env_in(env, "PRONIS_SPEECH_GPU_URL", "http://127.0.0.1:18714").rstrip("/"),

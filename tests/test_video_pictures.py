@@ -71,6 +71,17 @@ async def test_a_bad_picture_is_refused_before_a_job_starts(owner, own_door, tii
     released(owner)
 
 
+async def test_a_picture_with_a_huge_side_is_refused_before_a_job_starts(owner, own_door, tiiny,
+                                                                         box_on):
+    from tests.test_pictures import png_header
+
+    response = await film(own_door, tiiny, image=uri(png_header(60000, 60000)))
+    assert response.status_code == 400
+    assert "8192" in response.json()["error"]["message"]
+    assert not made(tiiny)
+    released(owner)
+
+
 async def test_a_request_over_the_body_cap_is_too_large(owner, own_door, tiiny, box_on):
     tiiny.run(WAN)
     async with talk(own_door) as c:

@@ -110,3 +110,41 @@ def test_a_picture_over_the_limit_is_too_large_before_and_after_decoding():
         assert (err.value.status, err.value.code) == (413, "too_large")
         assert err.value.message == f"`image` is over {limit} bytes"
     assert read_picture(uri(big), "image", len(big)).width == 300
+
+
+def test_a_flood_of_jpeg_garbage_is_refused_fast():
+    import time
+
+    data = b"\xff\xd8\xff" + b"\x00" * (10 * 1024 * 1024)
+    started = time.perf_counter()
+    with pytest.raises(PictureError) as refused:
+        read_picture(uri(data, "jpeg"), "image", 11 * 1024 * 1024)
+    assert refused.value.status == 400
+    assert time.perf_counter() - started < 0.2
+
+
+def test_a_jpeg_header_is_looked_for_only_near_the_start():
+    late = b"\xff\xd8\xff" + b"\x00" * (300 * 1024) + jpeg(64, 64)[2:]
+    assert dimensions(late) is None
+    assert dimensions(jpeg(64, 64)) == (64, 64)
+
+
+def png_header(w: int, h: int) -> bytes:
+    """Only the signature and IHDR: a 60000 x 60000 picture without its gigabytes of pixels."""
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+
+
+@pytest.mark.parametrize(("make", "kind"), [(png_header, "png"), (jpeg, "jpeg"),
+                                            (webp_lossless, "webp")])
+def test_a_picture_with_a_side_over_the_cap_is_refused(make, kind):
+    with pytest.raises(PictureError) as refused:
+        read_picture(uri(make(60000, 60000), kind), "image", 10 * 1024 * 1024)
+    assert refused.value.status == 400
+    assert "8192" in refused.value.message
+
+
+def test_the_side_cap_is_a_setting():
+    data = uri(png_header(9000, 100))
+    assert read_picture(data, "image", 10 * 1024 * 1024, max_side=10000).width == 9000
+    with pytest.raises(PictureError):
+        read_picture(data, "image", 10 * 1024 * 1024)

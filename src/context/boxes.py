@@ -58,7 +58,7 @@ from context.guests import (
     read_sharing,
     stop_read,
 )
-from context.pictures import PictureError, b64_len, read_picture
+from context.pictures import DEFAULT_MAX_SIDE, PictureError, b64_len, read_picture
 from context.remotes import tailnet_url
 from context.thinking import StreamFailed, gather, sse_lines
 
@@ -1510,12 +1510,13 @@ class BoxLane:
     async def video(self, request: Request, *, name: str, model: str, timeout_s: float,
                     poll_s: float, guest: str | None = None, wait_s: float | None = None,
                     person: bool,
-                    image_max_bytes: int = DEFAULT_VIDEO_IMAGE_MAX_BYTES) -> Response:  # fmt: skip
+                    image_max_bytes: int = DEFAULT_VIDEO_IMAGE_MAX_BYTES,
+                    image_max_side: int = DEFAULT_MAX_SIDE) -> Response:  # fmt: skip
         """`POST /v1/videos/generations`: one MP4 made by the box's video model, answered as
         `video/mp4`. Body: `prompt`, optional `size` ("WxH"), `seconds`, `seed`, and the pictures
         `image` (the first frame) and `last_frame` (only for a model that takes one), each a
-        data URI of at most `image_max_bytes`; with `image` and no `size` the box's canvas of
-        the picture's aspect is used. The box makes
+        data URI of at most `image_max_bytes` and `image_max_side` pixels a side; with `image` and
+        no `size` the box's canvas of the picture's aspect is used. The box makes
         one clip at a time and for minutes, so, as `image` does, this holds the box's gate for
         the whole job: as the owner (`guest` None) or as that guest's turn, waiting at most
         `wait_s` for it; the job is given up on, and deleted on the box, after `timeout_s`.
@@ -1538,7 +1539,8 @@ class BoxLane:
             return _error(413, f"`prompt` is over {MAX_VIDEO_PROMPT} characters", "too_large")
         pictures = {f: asked[f] for f in VIDEO_PICTURE_FIELDS if asked.get(f) is not None}
         try:
-            looked = {f: read_picture(v, f, image_max_bytes) for f, v in pictures.items()}
+            looked = {f: read_picture(v, f, image_max_bytes, image_max_side)
+                      for f, v in pictures.items()}
         except PictureError as exc:
             return _error(exc.status, exc.message, exc.code)
         if isinstance(seconds, bool) or not isinstance(seconds, int | float) \

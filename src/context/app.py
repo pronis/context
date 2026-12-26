@@ -2220,6 +2220,7 @@ def create_app(
                 request, name=config.video_box, model=config.video_model,
                 timeout_s=config.video_timeout_s, poll_s=config.video_poll_s, person=person,
                 image_max_bytes=config.video_image_max_bytes,
+                image_max_side=config.video_image_max_side,
             )  # fmt: skip
             # Only a box that is not here (gone from boxes.json, or out of reach: it may hang
             # off another of his nodes) is passed on; any other error (a failed job, a locked
