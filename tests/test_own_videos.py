@@ -105,3 +105,20 @@ async def test_the_other_nodes_route_refuses_a_length_that_is_no_number(mine, ne
         response = await within(c.post(route, headers={**OWNER, "content-length": "lots"},
                                        content=b"{}"))
     assert response.status_code == 400
+
+
+@pytest.mark.parametrize("route", [VIDEOS, IMAGES])
+async def test_a_listed_model_with_no_sharing_note_is_not_a_crash(mine, net, tiiny, route,
+                                                                  monkeypatch):
+    import context.own
+
+    async def bare(self):
+        return [{"id": "shared/hai/box/tiiny/some-model", "owned_by": "hai"}]
+
+    monkeypatch.setattr(context.own.OwnLane, "models", bare)
+    tiiny_not_here(net)
+    async with talk(mine) as c:
+        response = await within(c.post(route, headers=OWNER, json={"prompt": "a boat"}))
+    # nobody holds a box: a picture says so, a video says what the box here said
+    assert (response.status_code, response.json()["error"]["code"]) in (
+        (404, "no_image_box"), (503, "box_unreachable"))

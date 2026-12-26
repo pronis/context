@@ -647,7 +647,7 @@ class OwnLane:
         if isinstance(raw := await read_body(request, MAX_IMAGE_BODY), Response):
             return raw
         holder = next((e["owned_by"] for e in await self.models()
-                       if e.get("pronis_shared").get("available") and e["id"].startswith(
+                       if (e.get("pronis_shared") or {}).get("available") and e["id"].startswith(
                            f"{PREFIX}{e['owned_by']}/box/{box}/")), None)  # fmt: skip
         url = (await self.nodes()).get(holder) if holder else None
         if url is None:
@@ -676,7 +676,7 @@ class OwnLane:
         if isinstance(raw := await read_body(request, cap), Response):
             return raw
         holder = next((e["owned_by"] for e in await self.models()
-                       if e.get("pronis_shared").get("available") and e["id"].startswith(
+                       if (e.get("pronis_shared") or {}).get("available") and e["id"].startswith(
                            f"{PREFIX}{e['owned_by']}/box/{box}/")), None)  # fmt: skip
         url = (await self.nodes()).get(holder) if holder else None
         if url is None:
