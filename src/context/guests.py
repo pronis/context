@@ -83,10 +83,13 @@ DEFAULT_SHARING_FILE = "~/.config/pronis/sharing.json"
 LOGIN_HEADER = "tailscale-user-login"
 # What the owner's phone may send to surface through `/talk`; surface's `phone`
 # principal enforces the same list, and the door drops the rest before they leave.
+# The `prospects.` kinds are the app's Events and news page: the prospects addon marks
+# them TALK, and a box without it refuses them (surface answers `refused`).
 TALK_KINDS = frozenset(
     {
         "approval", "chat", "chat.regenerate", "chat.stop", "resync",
         "talk.delete", "talk.list", "talk.new", "talk.open",
+        "prospects.suggestions", "prospects.answer", "prospects.news",
     }  # fmt: skip
 )
 TALK_FRAME_BYTES = 256 * 1024
