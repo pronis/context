@@ -11,8 +11,20 @@ import context.boxes
 import tests.test_box_lane as lane
 from tests.test_box_images import OWNER_LOGIN
 from tests.test_box_videos import (
-    LOGIN, MP4, NO_INPUTS, VIDEOS, WAN, FilmingTiiny, filmed, made, own_door, released, sharing,
-    talk, tiiny, within,
+    LOGIN,
+    MP4,
+    NO_INPUTS,
+    VIDEOS,
+    WAN,
+    FilmingTiiny,
+    filmed,
+    made,
+    own_door,
+    released,
+    sharing,
+    talk,
+    tiiny,
+    within,
 )  # fmt: skip
 from tests.test_pictures import jpeg, png, uri, webp_lossy
 
