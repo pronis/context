@@ -23,6 +23,7 @@ from tests.test_guest_door import LOGIN, SHARING, chat, talk, within
 VIDEOS = "/v1/videos/generations"
 WAN = "Wan-AI/Wan2.2-TI2V-5B-Turbo"
 MP4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 32
+NO_INPUTS = {"first_frame": False, "last_frame": False}
 GUEST = LOGIN["tailscale-user-login"].split("@")[0] + "@github"
 
 
@@ -40,6 +41,8 @@ class FilmingTiiny(DrawingTiiny):
         self.clip = MP4
         self.canvases = [{"width": 1280, "height": 704}, {"width": 832, "height": 480}]
         self.deleted: list[str] = []
+        self.info_more: dict = {}  # `inputs`, `conditioning`...: what else the info says
+        self.info_down = False  # the info answers 503 (the model is not running yet)
 
     def reply(self, status: int, body: dict) -> httpx.Response:
         return httpx.Response(status, json=body)
@@ -53,7 +56,9 @@ class FilmingTiiny(DrawingTiiny):
         if request.headers.get("authorization") != f"Bearer {KEY}":
             return self.reply(401, {"code": 401, "msg": "Unauthorized"})
         if path == "/v1/video/info":
-            return self.reply(200, {"model": WAN, "canvases": self.canvases})
+            if self.info_down:
+                return self.reply(503, {"error": {"message": "not running"}})
+            return self.reply(200, {"model": WAN, "canvases": self.canvases, **self.info_more})
         if request.method == "POST":
             sent = json.loads(request.content)
             if sent["model"] not in [r["model_id"] for r in self.running]:
@@ -375,7 +380,8 @@ async def test_the_guest_listing_names_the_picture_and_video_models(door, filmed
         body = (await within(g.get("/v1/models", headers=LOGIN))).json()
     assert body["media"] == {
         "image": {"model": ZIMAGE, "running": True, "available": True},
-        "video": {"model": WAN, "running": True, "available": True},
+        "video": {"model": WAN, "running": True, "available": True,
+                  "inputs": {"first_frame": True, "last_frame": False}},
     }
     assert body["object"] == "list" and body["data"]  # what released apps read is unchanged
 
@@ -387,7 +393,7 @@ async def test_the_listing_says_when_a_model_is_not_running_or_not_for_this_gues
         body = (await within(g.get("/v1/models", headers=LOGIN))).json()
     assert body["media"] == {
         "image": {"model": ZIMAGE, "running": False, "available": False},
-        "video": {"model": WAN, "running": False, "available": False},
+        "video": {"model": WAN, "running": False, "available": False, "inputs": NO_INPUTS},
     }
 
 
@@ -395,14 +401,16 @@ async def test_a_picker_sees_videos_available_but_not_running(door, sharing_file
     sharing(sharing_file, tick={"pick_models": True})
     async with talk(door) as g:
         body = (await within(g.get("/v1/models", headers=LOGIN))).json()
-    assert body["media"]["video"] == {"model": WAN, "running": False, "available": True}
+    assert body["media"]["video"] == {"model": WAN, "running": False, "available": True,
+                                      "inputs": {"first_frame": True, "last_frame": False}}
 
 
 async def test_the_owner_listing_has_the_media_block(owner, own_door, tiiny, box_on):
     tiiny.run(WAN)
     async with talk(own_door) as c:
         body = (await within(c.get("/v1/models", headers=OWNER_LOGIN))).json()
-    assert body["media"]["video"] == {"model": WAN, "running": True, "available": True}
+    assert body["media"]["video"] == {"model": WAN, "running": True, "available": True,
+                                      "inputs": {"first_frame": True, "last_frame": False}}
     assert body["media"]["image"] == {"model": ZIMAGE, "running": False, "available": True}
 
 

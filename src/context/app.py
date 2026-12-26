@@ -2219,10 +2219,12 @@ def create_app(
             answer = await box_lane.video(
                 request, name=config.video_box, model=config.video_model,
                 timeout_s=config.video_timeout_s, poll_s=config.video_poll_s, person=person,
+                image_max_bytes=config.video_image_max_bytes,
             )  # fmt: skip
             if answer.status_code not in FALL_THROUGH:
                 return answer
-        return await own_lane.video(request, config.video_box, config.video_timeout_s)
+        return await own_lane.video(request, config.video_box, config.video_timeout_s,
+                                    config.video_image_max_bytes)
 
     async def remote_load(request: Request) -> Response:
         """Make a model on one of the owner's other boxes the one running there. The cockpit's

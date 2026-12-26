@@ -30,6 +30,7 @@ import hashlib
 import ipaddress
 import json
 import logging
+import math
 import os
 import re
 import struct
@@ -56,6 +57,7 @@ from context.guests import (
     read_sharing,
     stop_read,
 )
+from context.pictures import PictureError, b64_len, read_picture
 from context.remotes import tailnet_url
 from context.thinking import StreamFailed, gather, sse_lines
 
@@ -114,6 +116,58 @@ VIDEO_PATH = "/v1/videos"
 VIDEO_INFO_PATH = "/v1/video/info"
 VIDEO_CALL_TIMEOUT = httpx.Timeout(60.0, connect=5.0)
 MAX_VIDEO_BODY = 16 * 1024
+DEFAULT_VIDEO_IMAGE_MAX_BYTES = 10 * 1024 * 1024
+VIDEO_PICTURE_FIELDS = ("image", "last_frame")
+
+
+def video_body_cap(image_max_bytes: int) -> int:
+    """The most a video request may be: the prompt and its fields, plus a first and a last
+    picture at their limit as base64 text (and their JSON quoting and URI prefix)."""
+    return MAX_VIDEO_BODY + len(VIDEO_PICTURE_FIELDS) * (b64_len(image_max_bytes) + 64)
+
+
+def _combination_words(entry: object) -> set[str]:
+    """The inputs one `media_combinations` entry names: a list of strings, or one string such
+    as "image+last_frame". shortcut: the box's real shape is unconfirmed, so any list or
+    string is read for the words `image`, `first_frame` and `last_frame`; check against a box."""
+    parts = entry if isinstance(entry, list | tuple) else [entry]
+    return {w for p in parts if isinstance(p, str) for w in re.split(r"[^a-z0-9_]+", p.lower())}
+
+
+def video_inputs(info: dict | None) -> dict[str, bool]:
+    """Which pictures the box's video model takes, from its `/v1/video/info` (None: unreadable)."""
+    if info is None:
+        return {"first_frame": False, "last_frame": False}
+    combos = (info.get("inputs") or {}).get("media_combinations") if isinstance(
+        info.get("inputs"), dict) else None  # fmt: skip
+    words = [_combination_words(c) for c in combos] if isinstance(combos, list) and combos else []
+    keyframes = (info.get("conditioning") or {}).get("max_keyframes") if isinstance(
+        info.get("conditioning"), dict) else None  # fmt: skip
+    return {
+        "first_frame": not words or any({"image", "first_frame"} & w for w in words),
+        "last_frame": any("last_frame" in w for w in words) or (
+            isinstance(keyframes, int) and not isinstance(keyframes, bool) and keyframes >= 2),
+    }
+
+
+def _canvases_of(info: dict | None) -> set[tuple[int, int]] | None:
+    try:
+        found = {(r["width"], r["height"]) for r in info["canvases"]}
+    except (KeyError, TypeError):
+        return None
+    sane = all(isinstance(d, int) and not isinstance(d, bool) for wh in found for d in wh)
+    return found if found and sane else None
+
+
+def _nearest_canvas(canvases: set[tuple[int, int]] | None, width: int, height: int) -> str | None:
+    """The canvas whose aspect ratio is closest to a picture's (a tie: the larger area), among
+    those the door would accept; None when there is none."""
+    fits = [(w, h) for w, h in canvases or () if w >= 64 and h >= 64 and w % 16 == 0
+            and h % 16 == 0 and w * h <= MAX_VIDEO_AREA]  # fmt: skip
+    if not fits:
+        return None
+    w, h = min(fits, key=lambda c: (abs(math.log(c[0] / c[1] / (width / height))), -c[0] * c[1]))
+    return f"{w}x{h}"
 MAX_VIDEO_PROMPT = 2000
 # The default canvas is also the largest: a bigger one is refused when the box's canvases
 # cannot be read, and a clip is at most this long.
@@ -1442,23 +1496,28 @@ class BoxLane:
 
     async def video(self, request: Request, *, name: str, model: str, timeout_s: float,
                     poll_s: float, guest: str | None = None, wait_s: float | None = None,
-                    person: bool) -> Response:  # fmt: skip
+                    person: bool,
+                    image_max_bytes: int = DEFAULT_VIDEO_IMAGE_MAX_BYTES) -> Response:  # fmt: skip
         """`POST /v1/videos/generations`: one MP4 made by the box's video model, answered as
-        `video/mp4`. Body: `prompt`, optional `size` ("WxH"), `seconds`, `seed`. The box makes
+        `video/mp4`. Body: `prompt`, optional `size` ("WxH"), `seconds`, `seed`, and the pictures
+        `image` (the first frame) and `last_frame` (only for a model that takes one), each a
+        data URI of at most `image_max_bytes`; with `image` and no `size` the box's canvas of
+        the picture's aspect is used. The box makes
         one clip at a time and for minutes, so, as `image` does, this holds the box's gate for
         the whole job: as the owner (`guest` None) or as that guest's turn, waiting at most
         `wait_s` for it; the job is given up on, and deleted on the box, after `timeout_s`.
-        shortcut: no first-frame image and the clip is held in memory; add `input_reference`
-        and a size cap on the download when a caller needs them."""
-        if int(request.headers.get("content-length") or 0) > MAX_VIDEO_BODY:
-            return _error(413, f"the request is over {MAX_VIDEO_BODY} bytes", "too_large")
+        shortcut: pictures are forwarded as JSON data URIs (no multipart `input_reference`) and
+        the clip is held in memory; add a size cap on the download when a caller needs it."""
+        cap = video_body_cap(image_max_bytes)
+        if int(request.headers.get("content-length") or 0) > cap:
+            return _error(413, f"the request is over {cap} bytes", "too_large")
         raw = await request.body()
-        if len(raw) > MAX_VIDEO_BODY:
-            return _error(413, f"the request is over {MAX_VIDEO_BODY} bytes", "too_large")
+        if len(raw) > cap:
+            return _error(413, f"the request is over {cap} bytes", "too_large")
         try:
             asked = json.loads(raw)
             prompt = asked["prompt"]
-            size = asked.get("size") or DEFAULT_VIDEO_SIZE
+            size = asked.get("size")
             seconds = asked.get("seconds", DEFAULT_VIDEO_SECONDS)
             seed = asked.get("seed")
         except (ValueError, KeyError, TypeError, AttributeError):
@@ -1467,6 +1526,20 @@ class BoxLane:
             return _error(400, "`prompt` is empty", "invalid_request")
         if len(prompt) > MAX_VIDEO_PROMPT:
             return _error(413, f"`prompt` is over {MAX_VIDEO_PROMPT} characters", "too_large")
+        pictures = {f: asked[f] for f in VIDEO_PICTURE_FIELDS if asked.get(f) is not None}
+        try:
+            looked = {f: read_picture(v, f, image_max_bytes) for f, v in pictures.items()}
+        except PictureError as exc:
+            return _error(exc.status, exc.message, exc.code)
+        info = ... if not looked else await self._video_info(name, model)
+        if "last_frame" in looked and not video_inputs(None if info is ... else info)["last_frame"]:
+            return _error(400, "This video model starts from one picture; it cannot take an end "
+                          "picture.", "invalid_request")  # fmt: skip
+        if not size and "image" in looked:
+            size = _nearest_canvas(_canvases_of(None if info is ... else info),
+                                   looked["image"].width,
+                                   looked["image"].height)  # fmt: skip
+        size = size or DEFAULT_VIDEO_SIZE
         match = _SIZE.fullmatch(size) if isinstance(size, str) else None
         w, h = (int(g) for g in match.groups()) if match else (0, 0)
         if not (w >= 64 and h >= 64 and w % 16 == 0 and h % 16 == 0 and w * h <= MAX_VIDEO_AREA):
@@ -1478,7 +1551,7 @@ class BoxLane:
         if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int)):
             return _error(400, "seed is a whole number", "invalid_request")
         body = {"model": model, "prompt": prompt, "size": size, "seconds": seconds,
-                **({"seed": seed} if seed is not None else {})}  # fmt: skip
+                **({"seed": seed} if seed is not None else {}), **pictures}  # fmt: skip
         gate = self.gate(name)
         if guest is None and person:
             release = gate.owner_start()
@@ -1492,15 +1565,17 @@ class BoxLane:
             release = functools.partial(gate.release_guest, held)
         try:
             return await self._film(name, model, body, (w, h), timeout_s, poll_s, person,
-                                    front=guest is not None)  # fmt: skip
+                                    front=guest is not None, info=info)  # fmt: skip
         finally:
             release()
 
     async def _film(self, name: str, model: str, body: dict, canvas: tuple[int, int],
-                    timeout_s: float, poll_s: float, person: bool, front: bool) -> Response:
+                    timeout_s: float, poll_s: float, person: bool, front: bool,
+                    info: object = ...) -> Response:
         """The job itself, inside the gate: submit (starting the model when the box says it is
         not running), poll, download, delete."""
-        listed = await self._canvases(name, model)
+        # `...`: the info was not asked for yet (a request with no picture).
+        listed = _canvases_of(await self._video_info(name, model) if info is ... else info)
         if listed is not None and canvas not in listed:
             sizes = ", ".join(f"{w}x{h}" for w, h in sorted(listed))
             return _error(400, f"the box makes videos at {sizes}", "invalid_request")
@@ -1569,8 +1644,8 @@ class BoxLane:
             with contextlib.suppress(httpx.HTTPError):
                 await self._delete(box, path)
 
-    async def _canvases(self, name: str, model: str) -> set[tuple[int, int]] | None:
-        """The sizes the box says `model` makes (`/v1/video/info`), or None when the box does
+    async def _video_info(self, name: str, model: str) -> dict | None:
+        """What the box says `model` takes and makes (`/v1/video/info`), or None when it does
         not answer in a shape this can read (the model not running yet, a locked box): the
         door's own limits then stand alone."""
         box = read_boxes().get(name)
@@ -1578,20 +1653,22 @@ class BoxLane:
             return None
         try:
             info = await self._get(box, f"{VIDEO_INFO_PATH}?model={quote(model, safe='')}")
-            rows = info.json()["canvases"] if info.status_code == 200 else None
-            found = {(r["width"], r["height"]) for r in rows}
-        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            found = info.json() if info.status_code == 200 else None
+        except (httpx.HTTPError, ValueError):
             return None
-        sane = all(isinstance(d, int) and not isinstance(d, bool) for wh in found for d in wh)
-        return found if found and sane else None
+        return found if isinstance(found, dict) else None
 
     async def media(self, image: tuple[str, str, bool], video: tuple[str, str, bool]) -> dict:
         """What the listing says of pictures and videos: for each, `(box, model, available to
         this caller)` in, `{"model", "running", "available"}` out. `running` is asked of the
         box now; a box that is locked or unplugged runs nothing."""
         running = {b: await self._running_ids(b) for b in {image[0], video[0]}}
-        return {kind: {"model": m, "running": m in running[b], "available": ok}
-                for kind, (b, m, ok) in (("image", image), ("video", video))}  # fmt: skip
+        found = {kind: {"model": m, "running": m in running[b], "available": ok}
+                 for kind, (b, m, ok) in (("image", image), ("video", video))}  # fmt: skip
+        # Only a caller who may film is shown what the box's model takes.
+        found["video"]["inputs"] = video_inputs(
+            await self._video_info(video[0], video[1]) if video[2] else None)
+        return found
 
     async def _running_ids(self, name: str) -> set[str]:
         box = read_boxes().get(name)

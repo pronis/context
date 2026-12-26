@@ -23,7 +23,14 @@ import httpx
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response
 
-from context.boxes import MAX_IMAGE_BODY, MAX_VIDEO_BODY, box_target, guest_name, read_boxes
+from context.boxes import (
+    DEFAULT_VIDEO_IMAGE_MAX_BYTES,
+    MAX_IMAGE_BODY,
+    box_target,
+    guest_name,
+    read_boxes,
+    video_body_cap,
+)
 from context.gate import BACKGROUND, PRIORITY_HEADER, is_background
 from context.guests import (
     ReleasingStream,
@@ -661,15 +668,18 @@ class OwnLane:
             return _error(response.status_code, f"{holder}: {message}", code)
         return Response(response.content, status_code=200, media_type="application/json")
 
-    async def video(self, request: Request, box: str, timeout_s: float) -> Response:
+    async def video(self, request: Request, box: str, timeout_s: float,
+                    image_max_bytes: int = DEFAULT_VIDEO_IMAGE_MAX_BYTES) -> Response:
         """A video made by model box `box` on another of the owner's nodes, through that node's
         door, which makes it for him first (`owner_lent`) and answers the MP4 whole. The door
-        waits for the box's gate and then up to `timeout_s`, so this waits that and a margin."""
-        if int(request.headers.get("content-length") or 0) > MAX_VIDEO_BODY:
-            return _error(413, f"the request is over {MAX_VIDEO_BODY} bytes", "too_large")
+        waits for the box's gate and then up to `timeout_s`, so this waits that and a margin. The
+        body, pictures (`image`, `last_frame`) too, goes on unchanged: that door checks them."""
+        cap = video_body_cap(image_max_bytes)
+        if int(request.headers.get("content-length") or 0) > cap:
+            return _error(413, f"the request is over {cap} bytes", "too_large")
         raw = await request.body()
-        if len(raw) > MAX_VIDEO_BODY:
-            return _error(413, f"the request is over {MAX_VIDEO_BODY} bytes", "too_large")
+        if len(raw) > cap:
+            return _error(413, f"the request is over {cap} bytes", "too_large")
         holder = next((e["owned_by"] for e in await self.models()
                        if e.get("pronis_shared").get("available") and e["id"].startswith(
                            f"{PREFIX}{e['owned_by']}/box/{box}/")), None)  # fmt: skip

@@ -58,3 +58,25 @@ async def test_an_oversized_video_request_never_leaves_this_box(mine, net, tiiny
                                        content=b'{"prompt": "' + b"x" * 20000 + b'"}'))  # fmt: skip
     assert response.status_code == 413
     assert not made(tiiny)
+
+
+async def test_pictures_pass_through_to_the_other_nodes_door_unchanged(mine, net, tiiny):
+    from tests.test_pictures import png, uri
+
+    tiiny_not_here(net)
+    tiiny.run(WAN)
+    first = uri(png(64, 64))
+    async with talk(mine) as c:
+        response = await within(c.post(VIDEOS, headers=OWNER, json={
+            "prompt": "a boat", "image": first, "size": "832x480"}))
+    assert response.status_code == 200, response.text
+    assert json.loads(made(tiiny)[0].content)["image"] == first
+
+
+async def test_an_oversized_picture_never_leaves_this_box(mine, net, tiiny):
+    tiiny_not_here(net)
+    async with talk(mine) as c:
+        response = await within(c.post(VIDEOS, headers=OWNER,
+                                       content=b"x" * (60 * 1024 * 1024)))
+    assert response.status_code == 413
+    assert not made(tiiny)
