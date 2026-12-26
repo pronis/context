@@ -15,9 +15,12 @@ _URI = re.compile(r"data:image/(png|jpeg|webp);base64,(.*)", re.DOTALL)
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 # A JPEG marker that starts a frame header (SOFn) but is not DHT, JPG or DAC.
 _JPEG_FRAMES = frozenset(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}
-# The frame header sits among the first segments of a JPEG: the scan, a byte loop in Python on
-# the event loop, stops here so a flood of garbage cannot hold it for seconds.
-JPEG_SCAN_BYTES = 256 * 1024
+# The frame header sits after the JPEG's metadata segments, which a photo can make hundreds of
+# kilobytes long and which the scan skips by their length. The scan is a Python loop on the
+# event loop, so it is bounded by its work (byte-wise resync steps, segments) rather than by
+# the offset it reaches: a flood of garbage still ends fast.
+JPEG_RESYNC_STEPS = 64 * 1024
+JPEG_SEGMENTS = 4096
 DEFAULT_MAX_SIDE = 8192
 
 
@@ -54,14 +57,17 @@ def dimensions(data: bytes) -> tuple[int, int] | None:
 
 def _jpeg(data: bytes) -> tuple[int, int] | None:
     i = 2
-    end = min(len(data), JPEG_SCAN_BYTES)
-    while i + 4 <= end:
+    end = len(data)
+    steps = segments = 0
+    while i + 4 <= end and steps < JPEG_RESYNC_STEPS and segments < JPEG_SEGMENTS:
         if data[i] != 0xFF:
             i += 1
+            steps += 1
             continue
         marker = data[i + 1]
         if marker == 0xFF:
             i += 1
+            steps += 1
         elif marker in (0x01, 0xD8) or 0xD0 <= marker <= 0xD7:
             i += 2
         elif marker in _JPEG_FRAMES:
@@ -69,6 +75,7 @@ def _jpeg(data: bytes) -> tuple[int, int] | None:
             return width, height
         else:
             i += 2 + struct.unpack(">H", data[i + 2 : i + 4])[0]
+            segments += 1
     return None
 
 

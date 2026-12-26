@@ -123,6 +123,24 @@ def test_a_flood_of_jpeg_garbage_is_refused_fast():
     assert time.perf_counter() - started < 0.2
 
 
+def test_a_photo_with_big_metadata_segments_before_the_frame_reads():
+    app = lambda marker: marker + struct.pack(">H", 65533) + b"\x00" * 65531  # noqa: E731
+    sof = b"\xff\xc0" + struct.pack(">HBHHB", 11, 8, 3000, 4000, 1) + b"\x01\x11\x00"
+    data = b"\xff\xd8" + app(b"\xff\xe1") + app(b"\xff\xe2") * 8 + sof + b"\xff\xd9"
+    assert len(data) > 500 * 1024
+    assert dimensions(data) == (4000, 3000)
+
+
+@pytest.mark.parametrize("fill", [b"\xff", b"\x00"])
+def test_a_flood_after_the_jpeg_start_ends_fast(fill):
+    import time
+
+    data = b"\xff\xd8\xff" + fill * (10 * 1024 * 1024)
+    started = time.perf_counter()
+    assert dimensions(data) is None
+    assert time.perf_counter() - started < 0.2
+
+
 def test_a_jpeg_header_is_looked_for_only_near_the_start():
     late = b"\xff\xd8\xff" + b"\x00" * (300 * 1024) + jpeg(64, 64)[2:]
     assert dimensions(late) is None
