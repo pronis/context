@@ -132,6 +132,12 @@ class Config:
     # Images (`POST /v1/images/generations`) are made on this box only, never in the cloud.
     image_box: str = "tiiny"
     image_model: str = "Tongyi-MAI/Z-Image-Turbo"
+    # Videos (`POST /v1/videos/generations`) are made on this box only; a job is given up on
+    # after `video_timeout_s` and its progress asked for every `video_poll_s`.
+    video_box: str = "tiiny"
+    video_model: str = "Wan-AI/Wan2.2-TI2V-5B-Turbo"
+    video_timeout_s: float = 900.0
+    video_poll_s: float = 3.0
     transcribe_model: str = "Qwen/Qwen3-ASR-1.7B"
     # Where a clip is transcribed: `gpu` (the pronis-whisper worker on this card, `gpu_speech.py`),
     # or anything else for `speech_box` alone. `speech_box` is also the fallback when `gpu`
@@ -256,6 +262,10 @@ class Config:
             speech_voice=pronis.env_in(env, "PRONIS_SPEECH_VOICE", "ff_siwis"),
             image_box=pronis.env_in(env, "PRONIS_IMAGE_BOX", "tiiny"),
             image_model=pronis.env_in(env, "PRONIS_IMAGE_MODEL", "Tongyi-MAI/Z-Image-Turbo"),
+            video_box=pronis.env_in(env, "PRONIS_VIDEO_BOX", "tiiny"),
+            video_model=pronis.env_in(env, "PRONIS_VIDEO_MODEL", "Wan-AI/Wan2.2-TI2V-5B-Turbo"),
+            video_timeout_s=float(pronis.env_in(env, "PRONIS_VIDEO_TIMEOUT_S", "900")),
+            video_poll_s=float(pronis.env_in(env, "PRONIS_VIDEO_POLL_S", "3")),
             transcribe_model=pronis.env_in(env, "PRONIS_TRANSCRIBE_MODEL", "Qwen/Qwen3-ASR-1.7B"),
             transcribe_box=pronis.env_in(env, "PRONIS_TRANSCRIBE_BOX", "gpu"),
             speech_gpu_url=pronis.env_in(env, "PRONIS_SPEECH_GPU_URL", "http://127.0.0.1:18714").rstrip("/"),

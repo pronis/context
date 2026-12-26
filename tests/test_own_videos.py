@@ -1,0 +1,60 @@
+"""Videos for the owner's own engine on a laptop whose Tiiny hangs off another of his nodes:
+this proxy's `POST /v1/videos/generations` asks that node's door, which makes them for him."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+
+import pytest
+
+import tests.test_own_boxes as own
+from tests.test_box_videos import MP4, VIDEOS, WAN, FilmingTiiny, made
+from tests.test_guest_door import talk, within
+from tests.test_own_boxes import OWNER, tiiny_not_here
+
+mine, net, tailnet, their_door, their_model, theirs = (
+    own.mine, own.net, own.tailnet, own.their_door, own.their_model, own.theirs)
+
+
+@pytest.fixture
+def config(config):
+    return replace(config, video_timeout_s=0.5, video_poll_s=0.01)
+
+
+@pytest.fixture
+def tiiny(boxes_file, tmp_path) -> FilmingTiiny:
+    boxes_file.write_text(json.dumps({"boxes": {"tiiny": {"url": "http://172.16.7.177"}}}))
+    (tmp_path / "credentials").mkdir(exist_ok=True)
+    (tmp_path / "credentials" / "box-tiiny").write_text("box-key-for-the-fake-tiiny\n")
+    return FilmingTiiny()
+
+
+async def test_a_video_is_made_by_the_tiiny_on_the_owners_other_box(mine, net, tiiny):
+    tiiny_not_here(net)
+    tiiny.run(WAN)
+    async with talk(mine) as c:
+        response = await within(c.post(VIDEOS, headers=OWNER, json={"prompt": "a boat"}))
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "video/mp4"
+    assert response.content == MP4
+    assert json.loads(made(tiiny)[0].content)["prompt"] == "a boat"
+
+
+async def test_no_box_that_films_anywhere_says_so(mine, net, tiiny, tailnet):
+    tiiny_not_here(net)
+    tailnet["Peer"]["a"]["Online"] = False
+    async with talk(mine) as c:
+        response = await within(c.post(VIDEOS, headers=OWNER, json={"prompt": "a boat"}))
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "no_video_box"
+    assert not made(tiiny)
+
+
+async def test_an_oversized_video_request_never_leaves_this_box(mine, net, tiiny):
+    tiiny_not_here(net)
+    async with talk(mine) as c:
+        response = await within(c.post(VIDEOS, headers=OWNER,
+                                       content=b'{"prompt": "' + b"x" * 20000 + b'"}'))  # fmt: skip
+    assert response.status_code == 413
+    assert not made(tiiny)
