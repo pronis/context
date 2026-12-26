@@ -46,8 +46,9 @@ async def test_no_box_that_films_anywhere_says_so(mine, net, tiiny, tailnet):
     tailnet["Peer"]["a"]["Online"] = False
     async with talk(mine) as c:
         response = await within(c.post(VIDEOS, headers=OWNER, json={"prompt": "a boat"}))
-    assert response.status_code == 404
-    assert response.json()["error"]["code"] == "no_video_box"
+    # The box here is in boxes.json: its own answer says why nothing films, not "not plugged in".
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "box_unreachable"
     assert not made(tiiny)
 
 

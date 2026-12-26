@@ -520,3 +520,49 @@ async def test_no_video_model_installed_is_said_in_the_listing_and_the_route(
                                         "code": "no_video_model"}  # fmt: skip
     assert not made(tiiny)
     released(owner)
+
+
+# -- an error of the box here is the answer, not a reason to ask another node ---------------
+
+
+def _elsewhere(owner, monkeypatch) -> list:
+    """Record every ask the door makes of the owner's other nodes for a video."""
+    asked: list = []
+
+    async def video(self, request, box, *rest, **more):
+        asked.append(box)
+        return context.app._error(404, "no other node", "no_video_box")
+
+    monkeypatch.setattr(context.own.OwnLane, "video", video)
+    return asked
+
+
+async def test_a_failed_job_is_not_made_again_on_another_node(owner, tiiny, box_on, monkeypatch):
+    asked = _elsewhere(owner, monkeypatch)
+    tiiny.run(WAN)
+    tiiny.ends = "failed"
+    async with talk(owner) as c:
+        response = await within(c.post(VIDEOS, headers=OWNER, json={"prompt": "x"}))
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "video_failed"
+    assert asked == []
+
+
+async def test_no_installed_video_model_reaches_the_owner_as_itself(owner, tiiny, box_on,
+                                                                    monkeypatch):
+    asked = _elsewhere(owner, monkeypatch)
+    tiiny.video_rows = []
+    async with talk(owner) as c:
+        response = await within(c.post(VIDEOS, headers=OWNER, json={"prompt": "x"}))
+    assert (response.status_code, response.json()["error"]["code"]) == (404, "no_video_model")
+    assert asked == []
+
+
+async def test_a_locked_box_reaches_the_owner_as_itself(owner, tiiny, box_on, monkeypatch):
+    # A box out of reach may hang off another node, so that is asked; none holds it, and the
+    # box's own answer stands instead of "not plugged in".
+    _elsewhere(owner, monkeypatch)
+    tiiny.locked = True
+    async with talk(owner) as c:
+        response = await within(c.post(VIDEOS, headers=OWNER, json={"prompt": "x"}))
+    assert (response.status_code, response.json()["error"]["code"]) == (503, "box_unreachable")

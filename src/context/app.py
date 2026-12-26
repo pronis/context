@@ -2221,8 +2221,16 @@ def create_app(
                 timeout_s=config.video_timeout_s, poll_s=config.video_poll_s, person=person,
                 image_max_bytes=config.video_image_max_bytes,
             )  # fmt: skip
-            if answer.status_code not in FALL_THROUGH:
+            # Only a box that is not here (gone from boxes.json, or out of reach: it may hang
+            # off another of his nodes) is passed on; any other error (a failed job, a locked
+            # box, no model) is the box's answer, not a reason to make the clip again elsewhere.
+            if not any(f'"{c}"'.encode() in bytes(answer.body)
+                       for c in ("box_unknown", "box_unreachable")):
                 return answer
+            elsewhere = await own_lane.video(request, config.video_box, config.video_timeout_s,
+                                             config.video_image_max_bytes)
+            # No other node holds it either: the box here said why, and that is the answer.
+            return answer if b'"no_video_box"' in bytes(elsewhere.body) else elsewhere
         return await own_lane.video(request, config.video_box, config.video_timeout_s,
                                     config.video_image_max_bytes)
 
