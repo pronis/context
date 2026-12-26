@@ -601,6 +601,7 @@ class BoxLane:
         self._tailnet = tailnet  # `own.Tailnet`: whose nodes an `openai` box may be on
         self.gpu = gpu  # `gpu_speech.GpuSpeech`: this card's transcriber, when there is one
         self._gates: dict[str, Gate] = {}
+        self._video_models: dict[str, str] = {}  # box -> the video model last read from it
         # box -> the chat models it listed as running at the last `loaded`.
         self._running_now: dict[str, set[str]] = {}
         # Image descriptions by image and request: a conversation resends its images each turn.
@@ -1737,17 +1738,25 @@ class BoxLane:
             return None
         return found if isinstance(found, dict) else None
 
-    async def media(self, image: tuple[str, str, bool], video: tuple[str, str, bool]) -> dict:
+    async def media(self, image: tuple[str, str, bool], video: tuple[str, str, bool],
+                    video_elsewhere: bool = False) -> dict:
         """What the listing says of pictures and videos: for each, `(box, model, available to
         this caller)` in, `{"model", "running", "available"}` out. `running` is asked of the
-        box now; a box that is locked or unplugged runs nothing."""
+        box now; a box that is locked or unplugged runs nothing. `video_elsewhere` says another
+        node of the owner holds the video box, which the route reaches too. A catalogue that
+        cannot be read (locked box) leaves the model last resolved in place, so a locked box
+        still lists the model it will film with."""
         running = await self._running_ids(image[0])
         found = {"image": {"model": image[1], "running": image[1] in running,
                            "available": image[2]}}  # fmt: skip
         model, status = _video_choice(await self._catalogue(video[0]), video[1])
+        if model:
+            self._video_models[video[0]] = model
+        elif not video[1]:
+            model = self._video_models.get(video[0], "")
         # Only a caller who may film is shown what the box's model takes.
         found["video"] = {"model": model, "running": status == "running",
-                          "available": video[2] and bool(model),
+                          "available": video[2] and (bool(model) or video_elsewhere),
                           "inputs": video_inputs(
                               await self._video_info(video[0], model) if video[2] and model
                               else None)}  # fmt: skip

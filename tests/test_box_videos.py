@@ -461,6 +461,52 @@ async def test_a_locked_box_lists_its_media_as_not_running(own_door, tiiny, box_
     assert body["media"]["video"]["running"] is False
 
 
+
+async def test_a_locked_box_keeps_the_model_it_last_resolved(owner, own_door, tiiny, box_on):
+    """The catalogue is unreadable while locked: the last model resolved is shown, not none, and
+    the owner still sees the video route as available (it is, once the box is unlocked)."""
+    assert (await listed_video(own_door))["model"] == WAN
+    tiiny.locked = True
+    found = await listed_video(own_door)
+    assert (found["model"], found["running"], found["available"]) == (WAN, False, True)
+
+
+async def test_a_box_never_read_has_no_model_to_remember(own_door, tiiny, box_on):
+    tiiny.locked = True
+    found = await listed_video(own_door)
+    assert (found["model"], found["available"]) == ("", False)
+
+
+async def test_a_guest_without_the_tick_stays_unavailable_on_a_remembered_model(
+        owner, own_door, door, sharing_file, tiiny, box_on):
+    assert (await listed_video(own_door))["model"] == WAN  # the box lane now remembers it
+    tiiny.locked = True
+    sharing(sharing_file)  # box lent, no tick
+    async with talk(door) as g:
+        body = (await within(g.get("/v1/models", headers=LOGIN))).json()
+    assert body["media"]["video"]["available"] is False
+
+
+async def test_the_owner_sees_videos_available_when_another_node_has_the_box(
+        owner, tiiny, monkeypatch):
+    """No box here, but another of his nodes lends one: the route would reach it, so the
+    listing says available, from the listing the door already holds (no extra call)."""
+    async def lent(self):
+        return [{"id": "shared/hai/box/tiiny/chat-model", "object": "model", "owned_by": "hai",
+                 "pronis_shared": {"remote": "hai", "own": True, "available": True}}]
+
+    monkeypatch.setattr(context.own.OwnLane, "models", lent)
+    async with talk(owner) as c:
+        body = (await within(c.get("/v1/models?shared=only", headers=OWNER))).json()
+    assert body["media"]["video"]["available"] is True
+
+
+async def test_the_owner_sees_videos_unavailable_when_no_node_has_the_box(owner, tiiny):
+    async with talk(owner) as c:
+        body = (await within(c.get("/v1/models?shared=only", headers=OWNER))).json()
+    assert body["media"]["video"]["available"] is False
+
+
 # -- the video model is the one installed on the box -----------------------------------------
 
 NO_MODEL = "No video model is installed on the box; install one in the TiinyOS model store."

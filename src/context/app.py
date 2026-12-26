@@ -100,6 +100,9 @@ from context.remotes import (
     read_remotes,
     shared_target,
 )
+from context.remotes import (
+    PREFIX as SHARED,
+)
 from context.retry import CONTEXT_LENGTH_STATUSES, compact_body, is_context_length_error
 from context.reviews import Reviews
 from context.route import Candidate, choose, sorted_as
@@ -2142,9 +2145,15 @@ def create_app(
                                           "any": True, "label": shown}})  # fmt: skip
         listed += await box_lane.models() if read_boxes() else []
         plugged = read_boxes()
+        # `listed` already says what the other nodes lend: no call of its own for this.
+        elsewhere = any(
+            (m.get("pronis_shared") or {}).get("available")
+            and m["id"].startswith(f"{SHARED}{m['owned_by']}/box/{config.video_box}/")
+            for m in listed if isinstance(m.get("id"), str))  # fmt: skip
         return JSONResponse({"object": "list", "data": listed, "media": await box_lane.media(
             (config.image_box, config.image_model, config.image_box in plugged),
-            (config.video_box, config.video_model, config.video_box in plugged))})
+            (config.video_box, config.video_model, config.video_box in plugged or elsewhere),
+            video_elsewhere=elsewhere)})
 
     async def box_load(request: Request) -> Response:
         """Make one installed model the chat model running on a box. Only the cockpit's
