@@ -289,3 +289,23 @@ def test_a_page_cited_twice_is_listed_once_and_a_finding_without_one_has_no_numb
         "D.\n\nFindings:\n1. A. [1]\n2. B.\n3. C. [1]\n\nSources:\n[1] https://a.example"
         "\n\nPages read: 1."
     )
+
+
+def test_a_weak_finding_ends_with_the_mark_research_lends_and_an_old_research_is_unchanged():
+    # research's `plugin.lent_answer` writes this suffix; its own test pins the same literal.
+    mark = " (weak source: a blog, forum or post; an opinion)"
+    claims = [{"text": "A.", "url": "https://a.example"},
+              {"text": "B.", "url": "https://b.example", "weak": True},
+              {"text": "C.", "url": None, "weak": True},
+              {"text": "D.", "url": "https://a.example", "weak": False}]
+    new = guest_research.answer({"digest": "D.", "claims": claims, "sources": []})
+    assert new == (
+        f"D.\n\nFindings:\n1. A. [1]\n2. B. [2]{mark}\n3. C.{mark}\n4. D. [1]"
+        "\n\nSources:\n[1] https://a.example\n[2] https://b.example\n\nPages read: 0."
+    )
+    # research without the `weak` key at all gives today's text, unmarked
+    plain = [{k: v for k, v in c.items() if k != "weak"} for c in claims]
+    assert guest_research.answer({"digest": "D.", "claims": plain, "sources": []}) == (
+        "D.\n\nFindings:\n1. A. [1]\n2. B. [2]\n3. C.\n4. D. [1]"
+        "\n\nSources:\n[1] https://a.example\n[2] https://b.example\n\nPages read: 0."
+    )
