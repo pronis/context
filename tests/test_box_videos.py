@@ -683,6 +683,26 @@ async def test_no_installed_video_model_reaches_the_owner_as_itself(owner, tiiny
     assert asked == []
 
 
+async def test_a_job_whose_polls_fail_is_not_made_again_on_another_node(
+        owner, tiiny, box_on, monkeypatch):
+    asked = _elsewhere(owner, monkeypatch)
+    tiiny.run(WAN)
+    tiiny.poll_errors = 100
+    async with talk(owner) as c:
+        response = await within(c.post(VIDEOS, headers=OWNER, json={"prompt": "x"}))
+    assert (response.status_code, response.json()["error"]["code"]) == (502, "video_lost")
+    assert asked == []
+
+
+async def test_a_box_not_reached_before_the_job_is_asked_of_another_node(
+        owner, tiiny, box_on, monkeypatch):
+    asked = _elsewhere(owner, monkeypatch)
+    tiiny.locked = True
+    async with talk(owner) as c:
+        await within(c.post(VIDEOS, headers=OWNER, json={"prompt": "x"}))
+    assert len(asked) == 1
+
+
 async def test_a_locked_box_reaches_the_owner_as_itself(owner, tiiny, box_on, monkeypatch):
     # A box out of reach may hang off another node, so that is asked; none holds it, and the
     # box's own answer stands instead of "not plugged in".
@@ -799,7 +819,7 @@ async def test_polls_that_keep_failing_end_in_an_error_and_the_job_is_deleted(
     tiiny.poll_errors = 100
     async with talk(own_door) as c:
         response = await within(c.post(VIDEOS, headers=OWNER_LOGIN, json={"prompt": "x"}))
-    assert (response.status_code, response.json()["error"]["code"]) == (502, "box_unreachable")
+    assert (response.status_code, response.json()["error"]["code"]) == (502, "video_lost")
     assert len(tiiny.jobs) == 1
     assert tiiny.poll_errors < 100 - 1  # tried more than once
     released(owner)

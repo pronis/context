@@ -454,6 +454,17 @@ def _error(status: int, message: str, code: str) -> JSONResponse:
     )
 
 
+def _error_code(answer: Response) -> str | None:
+    """The `error.code` of a non-2xx JSON answer, else None: a 2xx body (an MP4) is never read."""
+    if answer.status_code < 400:
+        return None
+    try:
+        code = json.loads(answer.body)["error"]["code"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return code if isinstance(code, str) else None
+
+
 class BackendKey(httpx.Auth):
     """Presents the local backend's key on every request to `upstream`, and on nothing else.
 
@@ -2235,13 +2246,14 @@ def create_app(
             # Only a box that is not here (gone from boxes.json, or out of reach: it may hang
             # off another of his nodes) is passed on; any other error (a failed job, a locked
             # box, no model) is the box's answer, not a reason to make the clip again elsewhere.
-            if not any(f'"{c}"'.encode() in bytes(answer.body)
-                       for c in ("box_unknown", "box_unreachable")):
+            # `box_unreachable` means the box was not reached before the job was submitted; a job
+            # lost after it is `video_lost` and is not made again.
+            if _error_code(answer) not in ("box_unknown", "box_unreachable"):
                 return answer
             elsewhere = await own_lane.video(request, config.video_box, config.video_timeout_s,
                                              config.video_image_max_bytes)
             # No other node holds it either: the box here said why, and that is the answer.
-            return answer if b'"no_video_box"' in bytes(elsewhere.body) else elsewhere
+            return answer if _error_code(elsewhere) == "no_video_box" else elsewhere
         return await own_lane.video(request, config.video_box, config.video_timeout_s,
                                     config.video_image_max_bytes)
 

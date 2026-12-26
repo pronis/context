@@ -1682,7 +1682,7 @@ class BoxLane:
                     if failures >= poll_tries:
                         if polled is None:
                             return _error(502, f"{name} did not answer; is it plugged in?",
-                                          "box_unreachable")  # fmt: skip
+                                          "video_lost")  # fmt: skip
                         return _error(502, f"{name} answered {polled.status_code} for the video "
                                       "job", "box_error")  # fmt: skip
                     if time.monotonic() >= deadline:
@@ -1718,7 +1718,7 @@ class BoxLane:
                 return _error(502, f"{name} answered with no video", "box_error")
             return Response(clip.content, status_code=200, media_type="video/mp4")
         except httpx.HTTPError:
-            return _error(502, f"{name} did not answer; is it plugged in?", "box_unreachable")
+            return _error(502, f"{name} did not answer; is it plugged in?", "video_lost")
         finally:
             # Frees the box's memory, and stops a job still running when this gave up on it;
             # on every way out, a client that hung up (CancelledError) included.
