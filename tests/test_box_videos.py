@@ -486,6 +486,17 @@ async def test_a_locked_box_keeps_the_model_it_last_resolved(owner, own_door, ti
     assert (found["model"], found["running"], found["available"]) == (WAN, False, True)
 
 
+async def test_an_uninstalled_video_model_is_forgotten_not_remembered(
+        owner, own_door, tiiny, box_on):
+    assert (await listed_video(own_door))["model"] == WAN
+    tiiny.video_rows = []  # readable catalogue, no video model left
+    found = await listed_video(own_door)
+    assert (found["model"], found["available"]) == ("", False)
+    tiiny.locked = True  # a later unreadable catalogue must not bring the old one back
+    found = await listed_video(own_door)
+    assert (found["model"], found["available"]) == ("", False)
+
+
 async def test_a_box_never_read_has_no_model_to_remember(own_door, tiiny, box_on):
     tiiny.locked = True
     found = await listed_video(own_door)

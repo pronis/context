@@ -1764,8 +1764,13 @@ class BoxLane:
         model, status = _video_choice(catalogue, video[1])
         if model:
             self._video_models[video[0]] = model
-        elif not video[1]:
-            model = self._video_models.get(video[0], "")
+        elif catalogue is None:
+            # Unreadable (locked): the remembered model stands. A readable catalogue with no
+            # video model means it was uninstalled, so the memory goes with it.
+            if not video[1]:
+                model = self._video_models.get(video[0], "")
+        else:
+            self._video_models.pop(video[0], None)
         if not early and video[2] and model:
             info = [await self._video_info(video[0], model)]
         # Only a caller who may film is shown what the box's model takes.
