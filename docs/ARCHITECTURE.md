@@ -23,7 +23,7 @@ Callers do their own work: a core integrates by pointing its engine `base_url` h
 Two ways, one live:
 
 - The engine's `[engine.llamacpp] host = "http://127.0.0.1:18701"` — the whole proxy integration, no upstream edit.
-- `context.memory.plugin`, named in `[plugins] modules`, registers anneal-memory under `MemoryRegistry` key `anneal` and the agent's own pages under `memoryfield`, and a composite over both plus the engine's own sqlite documents tier under `composite`. Only the composite is ever built by the engine: every instantiation site reads one value, `[memory] default_backend`, so `default_backend = "composite"` is what turns the other tiers on. The store is whichever one `PRONIS_ANNEAL_MCP_COMMAND` names — required, never guessed (`DECISIONS.md` D.9, closed 2026-09-08). anneal is registered last, so one that is missing or will not start costs only its own tier, and it is not started while the owner has the Shared memory addon off (`pronis.addon_off`).
+- `context.memory.plugin`, named in `[plugins] modules`, registers anneal-memory under `MemoryRegistry` key `anneal` and the agent's own pages under `memoryfield`, and a composite over both plus the engine's own sqlite documents tier under `composite`. Only the composite is ever built by the engine: every instantiation site reads one value, `[memory] default_backend`, so `default_backend = "composite"` is what turns the other tiers on. The store is whichever one `PRONIS_ANNEAL_MCP_COMMAND` names — required, never guessed (`DECISIONS.md` D.9, closed 2026-09-08). anneal is registered last, so one that is missing or will not start costs only its own tier, and it is started only while the owner has the Dreaming addon on (`pronis.addon_on`), which is off by default.
 
 ## Seams
 
