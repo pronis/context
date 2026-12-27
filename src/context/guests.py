@@ -156,6 +156,13 @@ def _current_installer(folder: Path, stable: str) -> str:
     return url.rsplit("/", 1)[-1] if isinstance(url, str) else ""
 
 
+def _refusal_code(answer: Response) -> str:
+    try:
+        return str(json.loads(answer.body)["error"]["code"])
+    except (ValueError, KeyError, TypeError):
+        return "unknown"
+
+
 SEARCH_PAGES = 10
 # One JSON-RPC message to the pages tools; a search query or a page id, never a document.
 MAX_MCP_BYTES = 64 * 1024
@@ -1202,7 +1209,7 @@ def create_guest_app(
             return over
         # Counted once the request is valid and about to go to the box (`count`): a refusal the
         # caller can fix costs no call, and a failing box still cannot be retried into a flood.
-        return await boxes.video(request, count=lambda: usage.add_media(login),
+        answer = await boxes.video(request, count=lambda: usage.add_media(login),
                                  name=config.video_box, model=config.video_model,
                                  timeout_s=config.video_timeout_s, poll_s=config.video_poll_s,
                                  poll_tries=config.video_poll_tries,
@@ -1210,6 +1217,11 @@ def create_guest_app(
                                  wait_s=settings.queue_wait_s, person=True,
                                  image_max_bytes=config.video_image_max_bytes,
                                  image_max_side=config.video_image_max_side)  # fmt: skip
+        if answer.status_code != 200:
+            # The door keeps no access log, so a refusal left no trace. The code only: never
+            # the login, and never a message that may repeat the prompt.
+            logger.warning("video refused: %s %s", answer.status_code, _refusal_code(answer))
+        return answer
 
     def update_file(request: Request, login: str, is_owner: bool = False) -> Response:
         """The guest app's updater: `latest.json` and the signed installer it names, read from

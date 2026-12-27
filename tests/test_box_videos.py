@@ -890,3 +890,12 @@ async def test_a_first_picture_is_refused_when_the_model_takes_none(owner, own_d
     assert (response.status_code, response.json()["error"]["code"]) == (400, "invalid_request")
     assert not made(tiiny)
     released(owner)
+
+
+async def test_a_refused_video_leaves_its_code_in_the_door_log(door, filmed, tiiny, caplog):
+    async with talk(door) as g:
+        response = await within(g.post(VIDEOS, headers=LOGIN,
+                                json={"prompt": "a secret prompt", "size": "1x1"}))
+    assert response.status_code == 400
+    assert "video refused: 400 invalid_request" in caplog.text
+    assert "a secret prompt" not in caplog.text
