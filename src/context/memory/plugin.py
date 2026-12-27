@@ -1,8 +1,8 @@
 """Activation shim for OpenJarvis's `[plugins] modules` list.
 
 Name *this* module there (`context.memory.plugin`), not `anneal_backend` —
-importing this one registers the memory tiers and launches the anneal MCP server,
-which is exactly the side effect a plugin import is for
+importing this one registers the memory tiers and, while the Dreaming addon is on,
+launches the anneal MCP server, which is exactly the side effect a plugin import is for
 (`openjarvis.system.plugins.load_plugins` imports each configured module once
 and treats a failure as a startup warning, never fatal). `anneal_backend` on
 its own does nothing until something calls `register()`, which is what keeps
