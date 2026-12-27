@@ -162,6 +162,27 @@ def _canvases_of(info: dict | None) -> set[tuple[int, int]] | None:
     return found if found and sane else None
 
 
+def _max_seconds(info: dict | None) -> float | None:
+    """The longest clip the box's model makes, from its frames and rate; None when unsaid."""
+    try:
+        most, fps = info["frames"]["max"], info["fps"]
+        return round((most - 1) / fps, 2) if most > 1 and fps > 0 else None
+    except (KeyError, TypeError):
+        return None
+
+
+def video_limits(info: dict | None) -> dict:
+    """What the box's video model can make, for the model that asks: only what the box said."""
+    found = {}
+    if canvases := _canvases_of(info):
+        found["sizes"] = [f"{w}x{h}" for w, h in sorted(canvases, reverse=True)]
+    if (seconds := _max_seconds(info)) is not None:
+        found["seconds"] = seconds
+    if isinstance(info, dict) and isinstance(audio := info.get("audio"), dict):
+        found["audio"] = bool(audio.get("channels"))
+    return found
+
+
 def _nearest_canvas(canvases: set[tuple[int, int]] | None, width: int, height: int) -> str | None:
     """The canvas whose aspect ratio is closest to a picture's (a tie: the larger area), among
     those the door would accept; None when there is none."""
@@ -603,6 +624,9 @@ class BoxLane:
         self._gates: dict[str, Gate] = {}
         self._media_kept: dict[tuple, tuple[float, dict]] = {}  # `media` answers, by arguments
         self._video_models: dict[str, str] = {}  # box -> the video model last read from it
+        # (box, model) -> its last info: the box says it only while the model runs.
+        # shortcut: in memory, so unknown after a restart until the model has run once.
+        self._video_infos: dict[tuple[str, str], dict] = {}
         # box -> the chat models it listed as running at the last `loaded`.
         self._running_now: dict[str, set[str]] = {}
         # Image descriptions by image and request: a conversation resends its images each turn.
@@ -1635,10 +1659,16 @@ class BoxLane:
         """The job itself, inside the gate: submit (starting the model when the box says it is
         not running), poll, download, delete. `deadline` is a `time.monotonic()` instant."""
         # `...`: the info was not asked for yet (a request with no picture).
-        listed = _canvases_of(await self._video_info(name, model) if info is ... else info)
+        if info is ...:
+            info = await self._video_info(name, model)
+        listed = _canvases_of(info)
         if listed is not None and canvas not in listed:
             sizes = ", ".join(f"{w}x{h}" for w, h in sorted(listed))
             return _error(400, f"the box makes videos at {sizes}", "invalid_request")
+        longest = _max_seconds(info)
+        if longest is not None and body["seconds"] > longest:
+            return _error(400, f"the box makes videos of at most {longest:g} seconds",
+                          "invalid_request")  # fmt: skip
 
         async def submit(box: Box) -> httpx.Response:
             sent = await self._client.post(box.url + VIDEO_PATH, json=body,
@@ -1737,7 +1767,10 @@ class BoxLane:
             found = info.json() if info.status_code == 200 else None
         except (httpx.HTTPError, ValueError):
             return None
-        return found if isinstance(found, dict) else None
+        if not isinstance(found, dict):
+            return None
+        self._video_infos[(name, model)] = found
+        return found
 
     async def media(self, image: tuple[str, str, bool], video: tuple[str, str, bool],
                     video_elsewhere: bool = False, cache_s: float = 0.0) -> dict:
@@ -1774,10 +1807,15 @@ class BoxLane:
         if not early and video[2] and model:
             info = [await self._video_info(video[0], model)]
         # Only a caller who may film is shown what the box's model takes.
+        known = None
+        if video[2] and model:
+            known = info[0] if info else None
+            if known is None and status != "running":  # a cold model: what it said last
+                known = self._video_infos.get((video[0], model))
         found["video"] = {"model": model, "running": status == "running",
                           "available": video[2] and (bool(model) or video_elsewhere),
-                          "inputs": video_inputs(info[0] if info and video[2] and model
-                                                 else None)}  # fmt: skip
+                          "inputs": video_inputs(known),
+                          **({"limits": limits} if (limits := video_limits(known)) else {})}
         if cache_s > 0:
             self._media_kept = {k: v for k, v in self._media_kept.items()
                                 if time.monotonic() - v[0] < cache_s}  # fmt: skip

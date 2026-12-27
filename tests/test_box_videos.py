@@ -28,6 +28,9 @@ NO_INPUTS = {"first_frame": False, "last_frame": False}
 GUEST = LOGIN["tailscale-user-login"].split("@")[0] + "@github"
 
 
+SIZES = {"sizes": ["1280x704", "832x480"]}  # what the fake box's info lists
+
+
 def video_row(model: str, status: str | None = None, **more) -> dict:
     """A catalogue entry of a video model, trimmed from the real Tiiny's."""
     row = {"id": model, "type": "Text-to-Video", "capabilities": ["Video"],
@@ -435,7 +438,7 @@ async def test_the_guest_listing_names_the_picture_and_video_models(door, filmed
     assert body["media"] == {
         "image": {"model": ZIMAGE, "running": True, "available": True},
         "video": {"model": WAN, "running": True, "available": True,
-                  "inputs": {"first_frame": True, "last_frame": False}},
+                  "inputs": {"first_frame": True, "last_frame": False}, "limits": SIZES},
     }
     assert body["object"] == "list" and body["data"]  # what released apps read is unchanged
 
@@ -465,7 +468,8 @@ async def test_the_owner_listing_has_the_media_block(owner, own_door, tiiny, box
     async with talk(own_door) as c:
         body = (await within(c.get("/v1/models", headers=OWNER_LOGIN))).json()
     assert body["media"]["video"] == {"model": WAN, "running": True, "available": True,
-                                      "inputs": {"first_frame": True, "last_frame": False}}
+                                      "inputs": {"first_frame": True, "last_frame": False},
+                                      "limits": SIZES}
     assert body["media"]["image"] == {"model": ZIMAGE, "running": False, "available": True}
 
 
@@ -899,3 +903,30 @@ async def test_a_refused_video_leaves_its_code_in_the_door_log(door, filmed, tii
     assert response.status_code == 400
     assert "video refused: 400 invalid_request" in caplog.text
     assert "a secret prompt" not in caplog.text
+
+
+WAN_INFO = {"frames": {"max": 121}, "fps": 24, "audio": {"channels": 0}}
+WAN_LIMITS = {"sizes": ["1280x704", "832x480"], "seconds": 5.0, "audio": False}
+
+
+async def test_the_listing_says_what_the_model_can_make_and_keeps_it(owner, own_door, tiiny,
+                                                                     box_on):
+    tiiny.info_more = WAN_INFO
+    tiiny.run(WAN)
+    async with talk(own_door) as c:
+        running = (await within(c.get("/v1/models", headers=OWNER_LOGIN))).json()["media"]
+        tiiny.running.clear()  # unloaded: the box no longer answers for it
+        stopped = (await within(c.get("/v1/models", headers=OWNER_LOGIN))).json()["media"]
+    assert running["video"]["limits"] == stopped["video"]["limits"] == WAN_LIMITS
+
+
+async def test_a_clip_longer_than_the_model_makes_is_refused_in_words(owner, own_door, tiiny,
+                                                                      box_on):
+    tiiny.info_more = WAN_INFO
+    tiiny.run(WAN)
+    async with talk(own_door) as c:
+        response = await within(c.post(VIDEOS, headers=OWNER_LOGIN,
+                                       json={"prompt": "x", "seconds": 10}))
+    assert response.status_code == 400
+    assert response.json()["error"]["message"] == "the box makes videos of at most 5 seconds"
+    assert not made(tiiny)
