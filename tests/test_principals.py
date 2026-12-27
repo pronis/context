@@ -255,7 +255,7 @@ async def test_the_bench_token_cannot_escalate_even_for_the_pass_through_purpose
             assert sent.status_code == 403
     assert not app.state.ledger.entries()
 
-async def test_the_redteam_scan_token_measures_cloud_models_on_the_pass_through_lane(config, upstream):
+async def test_the_redteam_token_meters_cloud_models_on_the_pass_through_lane(config, upstream):
     """`redteam` (a scan's own token) reaches a pass-through model under the same caps and ledger,
     so a cloud scan is metered under its own name instead of borrowing `evals`, and still may not
     escalate: its spend is one measured arm, nothing wider."""
@@ -274,7 +274,7 @@ async def test_the_redteam_scan_token_measures_cloud_models_on_the_pass_through_
     assert [row["purpose"] for row in app.state.ledger.entries()] == ["code"]
 
 
-async def test_the_redteam_scan_token_cannot_escalate_even_for_the_pass_through_purpose(config, upstream):
+async def test_the_redteam_token_cannot_escalate_whatever_purpose_it_names(config, upstream):
     """`redteam` is pass-through only, like `evals`: the escalation lane (the gateway's) refuses it
     whatever purpose it names, so a leaked scan token spends on nothing wider than a metered arm."""
     app = create_app(replace(config, tokens={GATEWAY: TOKEN, "redteam": "redteam-only-secret"}),
