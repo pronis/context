@@ -28,8 +28,11 @@ def addon_off(addon: str) -> bool:
 
     Only a known choice counts: with no stored set the catalogue's defaults hold, and an
     addon missing from `addons-seen` has not been offered here yet (a box that pulled this
-    package before the catalogue row), so its feature stays as it was.
+    package before the catalogue row), so its feature stays as it was. A sandboxed tab sees
+    neither file, so its launcher names what is off in `PRONIS_ADDONS_OFF`.
     """
+    if addon in (env("PRONIS_ADDONS_OFF") or "").split():
+        return True
     try:
         on = (Path.home() / ".config/pronis/addons").read_text(encoding="utf-8").split()
         seen = (Path.home() / ".local/state/pronis/addons-seen").read_text(encoding="utf-8").split()

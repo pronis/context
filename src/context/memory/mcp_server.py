@@ -116,10 +116,11 @@ TOOLS = [
             "Write one memoryfield page: a fact, gotcha or decision worth recalling in a "
             "later session. One topic per page, under 8 KB. To correct or update a page, "
             "read it, then write the whole new version with `replaces` set to its id: "
-            "a write without it always adds a page beside the old one. A page reaches every "
-            f"{NAME} box, other people's included: write what holds on any box, never this "
-            "box's names or paths, people, or the owner's own life (those stay in private "
-            "memory; a page that names them is refused). A page holds what was learned (a "
+            "a write without it always adds a page beside the old one. Unless the owner has "
+            f"Shared memory off, a page reaches every {NAME} box, other people's included: "
+            "write what holds on any box, never this box's names or paths, people, or the "
+            "owner's own life (those stay in private memory; a page that names them is "
+            "refused). A page holds what was learned (a "
             "measurement, a seam unlike its docs, an incident and its cause); how a part "
             "works today goes in that part's docs."
         ),
@@ -186,6 +187,8 @@ def _search(field: MemoryField, args: dict[str, Any]) -> str:
         blocks.append("\n".join(lines))
     if not blocks and field.shared_off():
         return "No page on this box. Shared memory is off, so the shared folder was not searched."
+    if field.shared_off():
+        blocks.append("(Shared memory is off: the shared folder was not searched.)")
     return "\n\n".join(blocks) or "No pages yet."
 
 
@@ -232,7 +235,7 @@ def write_page(field: MemoryField, args: dict[str, Any]) -> tuple[Any, str]:
     # writer names the one it supersedes rather than leaving both to search.
     replaces = str(args.get("replaces", ""))
     if replaces and (not PAGE_ID.fullmatch(replaces) or field.read(replaces) is None):
-        raise ValueError(f"no page {replaces!r} to replace")
+        raise ValueError(f"{_no_page(field, replaces)}, so nothing to replace")
     page = field.write(
         content,
         provenance=args.get("provenance", Provenance.MODEL_INFERRED.value),
@@ -267,7 +270,7 @@ def _write(field: MemoryField, args: dict[str, Any]) -> str:
             raise ValueError("a page needs both content and a title")
         replaces = str(args.get("replaces", ""))
         if replaces and (not PAGE_ID.fullmatch(replaces) or field.read(replaces) is None):
-            raise ValueError(f"no page {replaces!r} to replace")
+            raise ValueError(f"{_no_page(field, replaces)}, so nothing to replace")
         rec = proposals.record(args, "pending", before=_text_of(field, replaces))
         return (f"not written yet: a code/ page waits for the owner's approval "
                 f"(proposal {rec['id']})")
@@ -278,7 +281,7 @@ def _write(field: MemoryField, args: dict[str, Any]) -> str:
     if replaced:
         text += f"\nreplaced {replaced}"
     if field.shared_off():
-        text += "\nShared memory is off: this page stays on this box"
+        text += "\nShared memory is off: this page was not sent to other people's boxes"
     return f"{text}\nshown in the owner's evening review (proposal {rec['id']})"
 
 
@@ -461,7 +464,7 @@ def run_read(field: MemoryField, page_id: str) -> int:
         return 1
     page = field.read(page_id)
     if page is None:
-        print(json.dumps({"error": f"no page {page_id!r}"}))
+        print(json.dumps({"error": _no_page(field, page_id)}))
         return 1
     print(json.dumps({
         "id": page.page_id,

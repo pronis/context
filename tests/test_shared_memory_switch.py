@@ -3,6 +3,8 @@ stay on it, the shared ones are not read, and nothing already written is lost.""
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from context import pronis
@@ -92,6 +94,13 @@ def test_shared_pages_are_not_read_while_off_and_come_back_without_embedding(
     assert added == []
 
 
+def test_a_page_that_names_its_owner_is_refused_while_off_too(field, switch):
+    """It can still be lent to a guest or sync to the owner's other boxes."""
+    switch["off"] = True
+    with pytest.raises(memoryfield.PersonalPageRefused):
+        _learn(field, f"Kept in {Path.home()}/notes.", "where notes are")
+
+
 def test_a_shared_page_of_the_same_id_is_left_alone_while_off(field, shared, switch):  # noqa: F811
     page = _learn(field, "One fact.", "one fact")
     switch["off"] = True
@@ -113,13 +122,22 @@ def test_the_tool_says_where_the_page_went(field, switch, capsys):
     switch["off"] = True
     off = mcp_server.call_tool(field, "memory_write", {**args, "content": "31 seconds."})
     assert off["isError"] is False
-    assert "Shared memory is off: this page stays on this box" in off["content"][0]["text"]
+    note = "Shared memory is off: this page was not sent to other people's boxes"
+    assert note in off["content"][0]["text"]
 
     shared_id = on["content"][0]["text"].split()[1]
     read = mcp_server.call_tool(field, "memory_read", {"page_id": shared_id})
     assert read["isError"] is True
     assert "Shared memory is off, so pages from the shared folder are not read" in (
         read["content"][0]["text"])
+    replaced = mcp_server.call_tool(field, "memory_write", {**args, "replaces": shared_id})
+    assert replaced["isError"] is True
+    assert "Shared memory is off" in replaced["content"][0]["text"]
+    assert mcp_server.run_read(field, shared_id) == 1
+    assert "Shared memory is off" in capsys.readouterr().out
+    some = mcp_server.call_tool(field, "memory_search", {"query": "31 seconds"})
+    assert "31 seconds" in some["content"][0]["text"]
+    assert "the shared folder was not searched" in some["content"][0]["text"]
     found = mcp_server.call_tool(field, "memory_search", {"query": "gate", "category": "none"})
     assert "Shared memory is off" in found["content"][0]["text"]
     # The review card of a page shared earlier: nothing is deleted, and the refusal says why.
@@ -140,3 +158,13 @@ def test_the_field_from_the_environment_follows_the_box(tmp_path, shared, box, m
         assert mf.shared_root == shared, "the coding agents' kit still lives there"
     finally:
         mf.close()
+
+
+def test_a_sandboxed_tab_is_told_by_its_launcher(monkeypatch, tmp_path):
+    """The tab sees no file under `~/.config/pronis`, where the tokens are."""
+    monkeypatch.setattr(pronis, "addon_off", REAL_ADDON_OFF)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("PRONIS_ADDONS_OFF", raising=False)
+    assert pronis.addon_off("memory") is False
+    monkeypatch.setenv("PRONIS_ADDONS_OFF", "memory")
+    assert pronis.addon_off("memory") is True and pronis.addon_off("voice") is False

@@ -481,7 +481,7 @@ class MemoryField:
         if on_disk == indexed:
             return
         # A shared page hidden by the switch keeps its row (`search` skips it), so switching
-        # back on embeds nothing again.
+        # back on embeds only what was pulled meanwhile.
         hidden = {p.stem for p in self._shared_pages.rglob("*.md")} if self._shared_pages else set()
         for page_id in indexed - on_disk - hidden:
             self.index.remove(page_id)
@@ -568,10 +568,12 @@ class MemoryField:
         if category:
             frontmatter["category"] = category
         frontmatter.update(metadata)
-        if shared and (found := personal_mark("\n".join((title, content, source)))):
+        # Off, too: the page can still sync to the owner's other boxes or be lent to a guest.
+        checked = self._shared_pages is not None and "generated_by" not in metadata
+        if checked and (found := personal_mark("\n".join((title, content, source)))):
             raise PersonalPageRefused(
-                f"this page holds {found}; a shared page reaches every {NAME} box, other "
-                "people's included, so write the fact as it holds on any box (or keep it in "
+                f"this page holds {found}; a learned page can reach other "
+                f"people's {NAME} boxes, so write the fact as it holds on any box (or keep it in "
                 "private memory) and write again"
             )
         # A page is filed under its category so a person browsing the pages
