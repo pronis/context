@@ -200,8 +200,8 @@ class TranscriptStore:
     def reclaim(self, *, pages: int = 2048) -> int:
         """Give up to `pages` of the room `drop_text` freed back to the disk and say how many free
         pages are left. Without it the file never shrinks. A log from before incremental vacuum
-        is rewritten whole once (VACUUM: about 105 s for 5 GB on an NVMe laptop, every request waiting),
-        and only when the disk has room for a second copy; otherwise nothing changes."""
+        is rewritten whole once (VACUUM: about 105 s for 5 GB on an NVMe laptop, every request
+        waiting), and only when the disk has room for a second copy; otherwise nothing changes."""
         if str(self.path) == ":memory:":
             return 0
         if self._db.execute("PRAGMA auto_vacuum").fetchone()[0] != 2:

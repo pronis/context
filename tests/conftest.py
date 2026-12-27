@@ -13,7 +13,7 @@ import httpx
 import pytest
 
 from context import cloud as cloud_module
-from context import guest_confine
+from context import guest_confine, pronis
 from context.app import create_app
 from context.auth import GATEWAY
 from context.cloud import CloudConfig
@@ -191,6 +191,8 @@ def memoryfield_elsewhere(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("PRONIS_MEMORYFIELD_SHARED_ROOT", str(tmp_path / "no-shared-memoryfield"))
     # The owner's private-words list would otherwise decide which test pages may be shared.
     monkeypatch.setenv("PRONIS_PRIVATE_WORDS", str(tmp_path / "no-private-words.txt"))
+    # Nor may the owner's own Shared memory switch.
+    monkeypatch.setattr(pronis, "addon_off", lambda addon: False)
 
 
 @pytest.fixture(autouse=True)

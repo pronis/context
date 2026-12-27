@@ -37,12 +37,9 @@ image without that sibling checkout, `pytestmark` below skips the whole file
 with this same explanation instead of failing to collect.
 
 Even with a real `openjarvis` importable, `context.memory.plugin` cannot
-be exercised end to end here as-is: its module-level code registers
-"anneal" *first*, unconditionally, by launching `PRONIS_ANNEAL_MCP_COMMAND`
-and only afterwards registers
-"memoryfield" — a failure in the anneal leg aborts the whole module import,
-taking memoryfield down with it. the composition's RULES.md is explicit: "anneal-memory
-→ never touch it." So `PRONIS_ANNEAL_MCP_COMMAND` here points at
+be exercised end to end here as-is: its module-level code launches
+`PRONIS_ANNEAL_MCP_COMMAND` to register "anneal". the composition's RULES.md
+is explicit: "anneal-memory → never touch it." So `PRONIS_ANNEAL_MCP_COMMAND` here points at
 tests/support/fake_mcp.py's stand-in server — the same from-scratch
 JSON-RPC-over-stdio process test_memory_anneal_backend.py already uses and
 already documents as never touching anneal-memory — never at the real
@@ -179,13 +176,20 @@ def embedder() -> Iterator[str]:
         server.shutdown()
 
 
-def _run_harness(tmp_path: Path, embed_url: str) -> subprocess.CompletedProcess[str]:
+def _run_harness(
+    tmp_path: Path, embed_url: str, harness: str = _HARNESS,
+    addons: str = "dreaming memory", **extra: str,
+) -> subprocess.CompletedProcess[str]:
     import os
 
+    switches = tmp_path / "home/.config/pronis/addons"
+    switches.parent.mkdir(parents=True)
+    switches.write_text(addons)
     stub_server = tmp_path / "stub_anneal_server.py"
     stub_server.write_text(SERVER_SCRIPT)
     env = {
         **os.environ,
+        "HOME": str(tmp_path / "home"),  # the box's own addon switches never reach the test
         "PRONIS_ANNEAL_MCP_COMMAND": f"{sys.executable} {stub_server}",
         "PRONIS_MEMORYFIELD_ROOT": str(tmp_path / "field"),
         # This test proves the plugin wiring, not an embedder: a stub answers in
@@ -194,9 +198,10 @@ def _run_harness(tmp_path: Path, embed_url: str) -> subprocess.CompletedProcess[
         # and failed on every box without it.
         "PRONIS_MEMORYFIELD_EMBED_BACKEND": "llamacpp",
         "PRONIS_LLAMACPP_EMBED_URL": embed_url,
+        **extra,
     }
     return subprocess.run(
-        [sys.executable, "-c", _HARNESS, str(EVOLVEJARVIS_SRC), str(PRONIS_CONTEXT_SRC)],
+        [sys.executable, "-c", harness, str(EVOLVEJARVIS_SRC), str(PRONIS_CONTEXT_SRC)],
         env=env,
         capture_output=True,
         text=True,
@@ -217,3 +222,42 @@ def test_naming_the_plugin_module_lands_both_registry_keys_and_they_work(
     assert "MEMORYFIELD_STORE" in result.stdout
     assert "MEMORYFIELD_RETRIEVE the plugin seam test wrote this page" in result.stdout
     assert "EXTERNAL_UNTRUSTED_REFUSED True ExternalWriteRefused" in result.stdout
+
+
+_TIERS_HARNESS = r"""
+import sys
+sys.path.insert(0, sys.argv[1])
+sys.path.insert(0, sys.argv[2])
+
+from openjarvis.system.plugins import load_plugins
+from openjarvis.core.registry import MemoryRegistry
+
+print("WARNINGS", len(load_plugins(["context.memory.plugin"])))
+print("ANNEAL", MemoryRegistry.contains("anneal"))
+backend = MemoryRegistry.create("composite", db_path=sys.argv[0] + "unused.db")
+page = backend.store("kept without anneal", metadata={"provenance": "tool_observed", "title": "t"})
+print("STORED", page.partition(":")[0])
+hits = backend.retrieve("kept without anneal")
+print("RECALLED", any(h.content.strip() == "kept without anneal" for h in hits))
+"""
+
+
+def test_dreaming_off_leaves_anneal_out_and_the_rest_working(tmp_path, embedder):
+    """Off is the default: the stored set names other addons, Shared memory among them."""
+    result = _run_harness(tmp_path, embedder, _TIERS_HARNESS, addons="memory voice")
+
+    assert result.returncode == 0, result.stderr
+    assert "WARNINGS 0" in result.stdout
+    assert "ANNEAL False" in result.stdout
+    assert "STORED memoryfield" in result.stdout and "RECALLED True" in result.stdout
+
+
+@pytest.mark.parametrize("command", ["", "/nowhere/anneal-memory serve"])
+def test_a_missing_anneal_warns_and_costs_only_its_own_tier(tmp_path, embedder, command):
+    result = _run_harness(
+        tmp_path, embedder, _TIERS_HARNESS, PRONIS_ANNEAL_MCP_COMMAND=command)
+
+    assert result.returncode == 0, result.stderr
+    assert "WARNINGS 1" in result.stdout
+    assert "ANNEAL False" in result.stdout
+    assert "STORED memoryfield" in result.stdout and "RECALLED True" in result.stdout
