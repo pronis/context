@@ -1,4 +1,4 @@
-"""`PRONIS_X` read from the environment, and which of the box's addons its owner switched off.
+"""`PRONIS_X` read from the environment, and which of the box's addons are switched off or on.
 
 This package cannot import openjarvis, so `env` mirrors `env` in the engine's
 `openjarvis/core/pronis.py`. `env_in` is the same lookup over a given mapping, for the
@@ -39,3 +39,13 @@ def addon_off(addon: str) -> bool:
     except FileNotFoundError:
         return False
     return addon in seen and addon not in on
+
+
+def addon_on(addon: str) -> bool:
+    """Whether an addon that is off by default is on here: only a stored choice counts
+    (`switched_on` in `machine/addons/addons.py` is the same rule)."""
+    try:
+        text = (Path.home() / ".config/pronis/addons").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return False
+    return addon in text.split()

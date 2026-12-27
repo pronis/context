@@ -47,6 +47,13 @@ def test_off_is_only_what_the_owner_chose(box, on, seen, off):
     assert pronis.addon_off("memory") is off
 
 
+@pytest.mark.parametrize("stored, on", [
+    (None, False), ("memory voice", False), ("dreaming memory", True), ("dreaming-x", False)])
+def test_an_addon_off_by_default_is_on_only_by_a_stored_choice(box, stored, on):
+    box(stored, "dreaming memory")
+    assert pronis.addon_on("dreaming") is on
+
+
 @pytest.fixture
 def switch():
     return {"off": False}

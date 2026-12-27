@@ -62,6 +62,6 @@ register_from_env()
 register_composite()
 # Last, so an anneal that is missing or will not start costs only its own tier: the import
 # still fails, which the engine reports, with the two above already registered. Not started
-# at all while the owner has the Shared memory addon off.
-if not pronis.addon_off("memory"):
+# at all unless the owner has the Dreaming addon on.
+if pronis.addon_on("dreaming"):
     register(_client(), operator=pronis.env("PRONIS_ANNEAL_OPERATOR", "sdk"))

@@ -177,10 +177,14 @@ def embedder() -> Iterator[str]:
 
 
 def _run_harness(
-    tmp_path: Path, embed_url: str, harness: str = _HARNESS, **extra: str
+    tmp_path: Path, embed_url: str, harness: str = _HARNESS,
+    addons: str = "dreaming memory", **extra: str,
 ) -> subprocess.CompletedProcess[str]:
     import os
 
+    switches = tmp_path / "home/.config/pronis/addons"
+    switches.parent.mkdir(parents=True)
+    switches.write_text(addons)
     stub_server = tmp_path / "stub_anneal_server.py"
     stub_server.write_text(SERVER_SCRIPT)
     env = {
@@ -238,13 +242,9 @@ print("RECALLED", any(h.content.strip() == "kept without anneal" for h in hits))
 """
 
 
-def test_shared_memory_off_leaves_anneal_out_and_the_rest_working(tmp_path, embedder):
-    for name, text in ((".config/pronis/addons", "voice"),
-                       (".local/state/pronis/addons-seen", "memory voice")):
-        path = tmp_path / "home" / name
-        path.parent.mkdir(parents=True)
-        path.write_text(text)
-    result = _run_harness(tmp_path, embedder, _TIERS_HARNESS)
+def test_dreaming_off_leaves_anneal_out_and_the_rest_working(tmp_path, embedder):
+    """Off is the default: the stored set names other addons, Shared memory among them."""
+    result = _run_harness(tmp_path, embedder, _TIERS_HARNESS, addons="memory voice")
 
     assert result.returncode == 0, result.stderr
     assert "WARNINGS 0" in result.stdout
