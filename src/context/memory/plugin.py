@@ -1,8 +1,8 @@
 """Activation shim for OpenJarvis's `[plugins] modules` list.
 
 Name *this* module there (`context.memory.plugin`), not `anneal_backend` —
-importing this one launches the anneal MCP server and registers it, which is
-exactly the side effect a plugin import is for
+importing this one registers the memory tiers and launches the anneal MCP server,
+which is exactly the side effect a plugin import is for
 (`openjarvis.system.plugins.load_plugins` imports each configured module once
 and treats a failure as a startup warning, never fatal). `anneal_backend` on
 its own does nothing until something calls `register()`, which is what keeps
@@ -52,7 +52,6 @@ def _client() -> object:
     return client
 
 
-register(_client(), operator=pronis.env("PRONIS_ANNEAL_OPERATOR", "sdk"))
 # The memoryfield tier rides the same plugin import: one module to name in
 # `[plugins] modules`, one key each in MemoryRegistry. Silently skipped when
 # PRONIS_MEMORYFIELD_ROOT is unset, so an anneal-only deployment is unaffected.
@@ -61,3 +60,8 @@ register_from_env()
 # It resolves whichever tiers exist when it is created, so it is registered
 # unconditionally — see composite.py.
 register_composite()
+# Last, so an anneal that is missing or will not start costs only its own tier: the import
+# still fails, which the engine reports, with the two above already registered. Not started
+# at all while the owner has the Shared memory addon off.
+if not pronis.addon_off("memory"):
+    register(_client(), operator=pronis.env("PRONIS_ANNEAL_OPERATOR", "sdk"))

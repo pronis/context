@@ -184,7 +184,15 @@ def _search(field: MemoryField, args: dict[str, Any]) -> str:
             lines.append(str(where))
         lines.append(" ".join(_body(page, kind).split())[:PREVIEW_CHARS])
         blocks.append("\n".join(lines))
+    if not blocks and field.shared_off():
+        return "No page on this box. Shared memory is off, so the shared folder was not searched."
     return "\n\n".join(blocks) or "No pages yet."
+
+
+def _no_page(field: MemoryField, page_id: str) -> str:
+    return f"no page {page_id!r}" + (
+        " (Shared memory is off, so pages from the shared folder are not read)"
+        if field.shared_off() else "")
 
 
 def _read(field: MemoryField, args: dict[str, Any]) -> str:
@@ -193,7 +201,7 @@ def _read(field: MemoryField, args: dict[str, Any]) -> str:
         raise ValueError(f"{page_id!r} is not a memoryfield page id")
     page = field.read(page_id)
     if page is None:
-        raise ValueError(f"no page {page_id!r}")
+        raise ValueError(_no_page(field, page_id))
     text = page.path.read_text()
     kind = sections.kind_of(args.get("kind"))
     if kind is None or not page.body:
@@ -269,6 +277,8 @@ def _write(field: MemoryField, args: dict[str, Any]) -> str:
     text = f"{'wrote' if page.published else 'written, not published:'} {page.page_id}\n{page.path}"
     if replaced:
         text += f"\nreplaced {replaced}"
+    if field.shared_off():
+        text += "\nShared memory is off: this page stays on this box"
     return f"{text}\nshown in the owner's evening review (proposal {rec['id']})"
 
 
@@ -467,7 +477,7 @@ def run_read(field: MemoryField, page_id: str) -> int:
 def run_delete(field: MemoryField, page_id: str) -> int:
     """`pronis-memory delete <page_id>`: the removal a cancelled proposal asks for."""
     if not PAGE_ID.fullmatch(page_id) or not field.delete(page_id):
-        print(json.dumps({"error": f"no page {page_id!r}"}))
+        print(json.dumps({"error": _no_page(field, page_id)}))
         return 1
     print(json.dumps({"deleted": page_id}))
     return 0

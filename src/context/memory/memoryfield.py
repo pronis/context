@@ -419,6 +419,10 @@ class MemoryField:
     #: every instance that pulls the repository. Generated pages describe one
     #: box (D.41) and stay under `root`. None keeps every page under `root`.
     shared_root: Path | None = None
+    #: Asked on every use, so a switch flipped under a running gateway or agent session
+    #: counts at once: True keeps learned pages under `root` and leaves the shared ones
+    #: unread. The checkout itself stays, since the coding agents' kit lives in it too.
+    shared_off: Callable[[], bool] = lambda: False
     index: MemoryFieldIndex = field(init=False)
     staged: list[StagedWrite] = field(default_factory=list, init=False)
 
@@ -428,19 +432,24 @@ class MemoryField:
         self.pages_dir.mkdir(parents=True, exist_ok=True)
         self.staged_dir = Path(self.staged_dir) if self.staged_dir else self.root / "staged"
         self.index_root = Path(self.index_root) if self.index_root else self.root
-        self.shared_dir = None
+        self._shared_pages = None
         if self.shared_root:
             self.shared_root = Path(self.shared_root)
             # Not cloned yet: writing pages into the empty directory would make
             # the later `git clone` into it fail, so they stay local until it is.
             if (self.shared_root / ".git").exists():
-                self.shared_dir = self.shared_root / "pages"
+                self._shared_pages = self.shared_root / "pages"
             else:
                 log.warning("memoryfield: %s is not a git checkout; learned pages stay local",
                             self.shared_root)
         self.index = MemoryFieldIndex(self.index_root / "index.sqlite3", self.embed)
         if self.heal:
             self._heal_stale_index()
+
+    @property
+    def shared_dir(self) -> Path | None:
+        """The shared pages' directory; None with no checkout, or while Shared memory is off."""
+        return None if self._shared_pages is None or self.shared_off() else self._shared_pages
 
     def _heal_stale_index(self) -> None:
         """Catch the index up to the pages directory, at open and per search (D.35, D.52).
@@ -471,7 +480,10 @@ class MemoryField:
         indexed = self.index.page_ids()
         if on_disk == indexed:
             return
-        for page_id in indexed - on_disk:
+        # A shared page hidden by the switch keeps its row (`search` skips it), so switching
+        # back on embeds nothing again.
+        hidden = {p.stem for p in self._shared_pages.rglob("*.md")} if self._shared_pages else set()
+        for page_id in indexed - on_disk - hidden:
             self.index.remove(page_id)
         for page_id in on_disk - indexed:
             page = self.read(page_id)
@@ -483,7 +495,8 @@ class MemoryField:
         self.index.close()
 
     def _dirs(self) -> list[Path]:
-        return [self.pages_dir] + ([self.shared_dir] if self.shared_dir else [])
+        shared = self.shared_dir
+        return [self.pages_dir] + ([shared] if shared else [])
 
     def page_path(self, page_id: str) -> Path:
         """Where a page lives, in whichever category folder it was filed under."""
@@ -537,7 +550,8 @@ class MemoryField:
             "provenance": label.value,
             "written_at": _now(),
         }
-        shared = self.shared_dir is not None and "generated_by" not in metadata
+        shared_dir = self.shared_dir
+        shared = shared_dir is not None and "generated_by" not in metadata
         if shared:
             # The person (D.52) by the account the shared repository already
             # shows on every push (D.147): a hostname or login would name this box
@@ -562,7 +576,7 @@ class MemoryField:
             )
         # A page is filed under its category so a person browsing the pages
         # sees a tree rather than one flat directory; its id stays the stem.
-        directory = (self.shared_dir if shared else self.pages_dir) / category
+        directory = (shared_dir if shared else self.pages_dir) / category
         directory.mkdir(parents=True, exist_ok=True)
         page = Page(page_id, frontmatter, content, directory / f"{page_id}.md")
         rendered = page.render()
@@ -632,7 +646,9 @@ class MemoryField:
         self._heal_stale_index()
         wanted = _category(category)
         hits = []
-        for page_id, _, score in self.index.search(query, None if wanted else top_k):
+        # Every row when some may be skipped: another category's, or a shared page while it is off.
+        every = bool(wanted) or self.shared_dir != self._shared_pages
+        for page_id, _, score in self.index.search(query, None if every else top_k):
             page = self.read(page_id)
             if page is None:
                 continue
@@ -648,9 +664,10 @@ class MemoryField:
         path = self.page_path(page_id)
         existed = path.exists()
         path.unlink(missing_ok=True)
-        if existed and self.shared_dir is not None and self.shared_dir in path.parents:
+        if existed and self._shared_pages is not None and self._shared_pages in path.parents:
             self._commit(path, f"memoryfield: delete {page_id}")
-        self.index.remove(page_id)
+        if existed:  # else the row is a hidden shared page's, or one the next search drops
+            self.index.remove(page_id)
         return existed
 
     def replace_generated(
@@ -963,10 +980,11 @@ def open_field(
     index_root: Path | str | None = None,
     heal: bool = True,
     shared_root: Path | str | None = None,
+    shared_off: Callable[[], bool] = lambda: False,
 ) -> MemoryField:
     return MemoryField(
         Path(root), embed or llamacpp_embedder(), index_root=index_root, heal=heal,
-        shared_root=Path(shared_root) if shared_root else None,
+        shared_root=Path(shared_root) if shared_root else None, shared_off=shared_off,
     )
 
 
@@ -1008,6 +1026,7 @@ def field_from_env(*, heal: bool = True) -> MemoryField | None:
     a folder of its own under it when the pages root is not this box's own.
     `PRONIS_MEMORYFIELD_SHARED_ROOT` names the git checkout that learned pages
     are written to and committed in (D.52); unset, it is `DEFAULT_SHARED_ROOT`.
+    While the owner has the Shared memory addon off, those pages are neither read nor written.
 
     `PRONIS_MEMORYFIELD_EMBED_BACKEND` (`llamacpp`, the default, or `ollama`)
     picks the embedder; `PRONIS_MEMORYFIELD_EMBED_MODEL` names the model to
@@ -1028,7 +1047,8 @@ def field_from_env(*, heal: bool = True) -> MemoryField | None:
         )
     model = pronis.env("PRONIS_MEMORYFIELD_EMBED_MODEL", "nomic-embed-text")
     return open_field(
-        root, make_embedder(model), index_root=index_root, heal=heal, shared_root=shared_root
+        root, make_embedder(model), index_root=index_root, heal=heal, shared_root=shared_root,
+        shared_off=lambda: pronis.addon_off("memory"),
     )
 
 
