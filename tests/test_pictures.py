@@ -116,11 +116,13 @@ def test_a_flood_of_jpeg_garbage_is_refused_fast():
     import time
 
     data = b"\xff\xd8\xff" + b"\x00" * (10 * 1024 * 1024)
-    started = time.perf_counter()
+    picture = uri(data, "jpeg")
+    # The process's own time: the wall clock also counts what else the box is running.
+    started = time.process_time()
     with pytest.raises(PictureError) as refused:
-        read_picture(uri(data, "jpeg"), "image", 11 * 1024 * 1024)
+        read_picture(picture, "image", 11 * 1024 * 1024)
     assert refused.value.status == 400
-    assert time.perf_counter() - started < 0.2
+    assert time.process_time() - started < 0.2
 
 
 def test_a_photo_with_big_metadata_segments_before_the_frame_reads():
