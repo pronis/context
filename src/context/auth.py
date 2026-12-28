@@ -15,6 +15,8 @@ GATEWAY = "gateway"
 SURFACE = "surface"
 # The job runner (`background/runner.py`): reads whether the owner holds each model before a job.
 SCHEDULER = "scheduler"
+# The coding sessions on this box: the one principal the memory server answers (app.memory).
+CLAUDE_CODE = "claude-code"
 
 # An OpenAI client sends the key as a bearer; the sense adapters send a plain header.
 CREDENTIAL_HEADERS = ("authorization", "x-api-key", "api-key", "x-pronis-token")

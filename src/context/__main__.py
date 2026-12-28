@@ -94,12 +94,13 @@ DRAIN_POLL_S = 0.25
 
 
 def calls_in_flight(app) -> bool:
-    """Whether a model call is running or held on any lane (the card's, a box's) or in the cloud:
-    what a stop would cut. Reads only the gates' counts, never what was asked."""
+    """Whether a model call is running or held on any lane (the card's, a box's) or in the cloud,
+    or a coding session's memory call, whose page write pulls and pushes: what a stop would cut.
+    Reads only the counts, never what was asked."""
     from context.boxes import read_boxes
 
     lanes = [app.state.gate, *(app.state.boxes.gate(name) for name in read_boxes())]
-    return app.state.ledger.in_flight() > 0 or any(
+    return app.state.memory_slots.borrowed_tokens > 0 or app.state.ledger.in_flight() > 0 or any(
         (s := lane.snapshot())["owner_requests"] or s["background"] or s["running"]
         for lane in lanes)
 
