@@ -293,7 +293,7 @@ def test_a_page_cited_twice_is_listed_once_and_a_finding_without_one_has_no_numb
 
 def test_a_weak_finding_ends_with_the_mark_research_lends_and_an_old_research_is_unchanged():
     # research's `plugin.lent_answer` writes this suffix; its own test pins the same literal.
-    mark = " (weak source: a blog, forum or post; an opinion)"
+    mark = " (Limited support in the sources checked: an opinion)"
     claims = [{"text": "A.", "url": "https://a.example"},
               {"text": "B.", "url": "https://b.example", "weak": True},
               {"text": "C.", "url": None, "weak": True},

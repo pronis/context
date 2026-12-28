@@ -49,10 +49,10 @@ SEARCH_TIMEOUT_S = 20.0
 SEARCH_RESULTS = 10
 #: Findings handed back, so the answer stays small enough for the guest's model to use.
 MAX_CLAIMS = 20
-#: Ends a finding the run's source rating called weak (only blogs, forums or posts back it), as
+#: Ends a finding the run's source rating called weak (only sources of a weak kind back it), as
 #: research's `plugin.lent_answer` writes it: the digest calls those opinions, so the numbered
 #: list must not present them as plain findings. An older research sends no `weak` key.
-WEAK = " (weak source: a blog, forum or post; an opinion)"
+WEAK = " (Limited support in the sources checked: an opinion)"
 
 TOOL = {
     "name": "research",
