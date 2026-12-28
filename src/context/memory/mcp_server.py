@@ -1,16 +1,18 @@
 """Memoryfield over MCP: the tier a coding agent outside the engine can search and write.
 
 The engine reaches memoryfield through the `composite` backend. Claude Code has no
-engine in its loop, so this serves the same `MemoryField` as a stdio MCP server
-(`pronis-memory serve`), beside the one command that fills it (`pronis-memory seed`).
+engine in its loop, so this serves the same `MemoryField` as an MCP server, beside the
+one command that fills it (`pronis-memory seed`). Context answers for every session at
+`POST /mcp` (`answer`); a session's own process is `bridge.py`, which asks there and
+serves from here only when context cannot.
 
 It speaks only what a tool server needs — `initialize`, `ping`, `tools/list`,
 `tools/call` — as newline-delimited JSON-RPC with the standard library, rather
 than taking the `mcp` SDK as a dependency for three tools.
 
 Sharing the store with the gateway is safe where anneal's is not: pages are
-plain files, and the index is a rollback-journal SQLite file with no WAL to
-unlink, so two processes take turns on its lock instead of corrupting it.
+plain files, and the index is one SQLite file on this box's own disk, whose
+readers and writers wait for each other instead of corrupting it.
 The write boundary is the field's own: an `external_untrusted` write is
 staged, never paged, whatever a client sends.
 """
@@ -21,6 +23,7 @@ import argparse
 import fcntl
 import json
 import re
+import sqlite3
 import sys
 import time
 from collections.abc import Callable, Iterable
@@ -292,21 +295,25 @@ HANDLERS: dict[str, Callable[[MemoryField, dict[str, Any]], str]] = {
 }
 
 
-def offered() -> list[str]:
+def offered(named: str | None = None) -> list[str]:
     """The tools this server lists and runs: `PRONIS_MEMORY_TOOLS` (comma-separated)
     narrows them for one launcher, so a small model can search and read pages
-    without writing any; unset, every tool."""
-    named = pronis.env("PRONIS_MEMORY_TOOLS")
+    without writing any; unset, every tool. `named` is a session's own setting, when
+    context answers for it."""
+    if named is None:
+        named = pronis.env("PRONIS_MEMORY_TOOLS")
     if named is None:
         return list(HANDLERS)
     wanted = {name.strip() for name in named.split(",")}
     return [name for name in HANDLERS if name in wanted]
 
 
-def call_tool(field: MemoryField, name: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+def call_tool(
+    field: MemoryField, name: Any, arguments: dict[str, Any], tools: str | None = None
+) -> dict[str, Any]:
     """A tool's answer, failures included: a failed call is a result, never a dead server."""
     try:
-        handler = HANDLERS.get(name) if name in offered() else None
+        handler = HANDLERS.get(name) if name in offered(tools) else None
         if handler is None:
             raise ValueError(f"unknown tool {name!r}")
         text, is_error = handler(field, arguments), False
@@ -324,7 +331,9 @@ def call_tool(field: MemoryField, name: Any, arguments: dict[str, Any]) -> dict[
     return {"content": [{"type": "text", "text": text}], "isError": is_error}
 
 
-def handle(field: MemoryField, message: Any) -> dict[str, Any] | None:
+def handle(
+    field: MemoryField, message: Any, tools: str | None = None
+) -> dict[str, Any] | None:
     """The reply to one JSON-RPC message; None for a notification, which gets none."""
     if not isinstance(message, dict) or "id" not in message:
         return None
@@ -340,9 +349,9 @@ def handle(field: MemoryField, message: Any) -> dict[str, Any] | None:
     elif method == "ping":
         result = {}
     elif method == "tools/list":
-        result = {"tools": [tool for tool in TOOLS if tool["name"] in offered()]}
+        result = {"tools": [tool for tool in TOOLS if tool["name"] in offered(tools)]}
     elif method == "tools/call":
-        result = call_tool(field, params.get("name"), params.get("arguments") or {})
+        result = call_tool(field, params.get("name"), params.get("arguments") or {}, tools)
     else:
         return {
             "jsonrpc": "2.0",
@@ -350,6 +359,26 @@ def handle(field: MemoryField, message: Any) -> dict[str, Any] | None:
             "error": {"code": -32601, "message": f"method not found: {method}"},
         }
     return {"jsonrpc": "2.0", "id": message["id"], "result": result}
+
+
+class NotOpened(Exception):
+    """The memoryfield did not open, so the message was not touched."""
+
+
+def answer(message: Any, tools: str | None = None) -> dict[str, Any] | None:
+    """`handle` on a field of its own, for context's route: sessions call at once, and each
+    keeps the isolation its own process gave it. A search catches the index up itself.
+    Raises `NotOpened` when nothing was done."""
+    try:
+        field = field_from_env(heal=False)
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        raise NotOpened(f"{type(exc).__name__}: {exc}") from exc
+    if field is None:
+        raise NotOpened("PRONIS_MEMORYFIELD_ROOT is unset")
+    try:
+        return handle(field, message, tools)
+    finally:
+        field.close()
 
 
 def serve(field: MemoryField, lines: Iterable[str], out: IO[str]) -> None:
@@ -486,6 +515,27 @@ def run_delete(field: MemoryField, page_id: str) -> int:
     return 0
 
 
+def open_field() -> MemoryField | None:
+    """The field the environment names, opened without its catch-up when no embedder answers."""
+    try:
+        return field_from_env()
+    except httpx.RequestError as failure:
+        # The open-time catch-up (a stale index, or — after D.42 — a changed
+        # embedder) needs the embedder once, to re-embed the difference. When
+        # it cannot be reached, retry without that step: pages are still
+        # plain files, so `memory_read` survives even here, and every other
+        # tool degrades through the `httpx.RequestError` catch in `call_tool`
+        # instead of never starting. A field-shaped object is unavailable
+        # before this call exists, so the URL is not nameable here the way
+        # `call_tool` names it — the server's stderr, not a tool result.
+        print(
+            f"memoryfield: could not catch up the index at open ({failure}); "
+            "reopening without it — pages stay readable, search/write may lag",
+            file=sys.stderr,
+        )
+        return field_from_env(heal=False)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="pronis-memory",
@@ -502,23 +552,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "search" and not args.query.strip():
         parser.error("search needs a query")
-    try:
-        field = field_from_env()
-    except httpx.RequestError as failure:
-        # The open-time catch-up (a stale index, or — after D.42 — a changed
-        # embedder) needs the embedder once, to re-embed the difference. When
-        # it cannot be reached, retry without that step: pages are still
-        # plain files, so `memory_read` survives even here, and every other
-        # tool degrades through the `httpx.RequestError` catch in `call_tool`
-        # instead of never starting. A field-shaped object is unavailable
-        # before this call exists, so the URL is not nameable here the way
-        # `call_tool` names it — the server's stderr, not a tool result.
-        print(
-            f"memoryfield: could not catch up the index at open ({failure}); "
-            "reopening without it — pages stay readable, search/write may lag",
-            file=sys.stderr,
-        )
-        field = field_from_env(heal=False)
+    field = open_field()
     if field is None:
         print("PRONIS_MEMORYFIELD_ROOT is unset: it names the only field this may open",
               file=sys.stderr)

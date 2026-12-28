@@ -23,7 +23,15 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response, Strea
 from starlette.routing import Route
 
 from context import ceiling, guest_confine, pronis, thinking, toolcalls
-from context.auth import GATEWAY, MASKED_HEADERS, SCHEDULER, SURFACE, principal, redact
+from context.auth import (
+    CLAUDE_CODE,
+    GATEWAY,
+    MASKED_HEADERS,
+    SCHEDULER,
+    SURFACE,
+    principal,
+    redact,
+)
 from context.boxes import ANY_LOCAL, BoxLane, box_target, read_boxes, read_last
 from context.cloud import (
     PASSTHROUGH_ONLY,
@@ -68,7 +76,14 @@ from context.egress import (
 from context.events import EventHub
 from context.gate import is_background
 from context.gpu_speech import GpuSpeech
-from context.guests import USAGE_ZERO, Gate, GuestUsage, ReleasingStream, read_sharing
+from context.guests import (
+    USAGE_ZERO,
+    Gate,
+    GuestUsage,
+    ReleasingStream,
+    read_body,
+    read_sharing,
+)
 from context.identity import (
     AUDIENCE_HEADER,
     KIND_HEADER,
@@ -88,6 +103,7 @@ from context.ledger import (
     Ledger,
     local_today,
 )
+from context.memory import bridge, mcp_server
 from context.modeltier import CARD_ALIASES, cleared, params_b, ranking
 from context.own import FALL_THROUGH, OwnLane, Tailnet, any_local, card_name
 from context.policy import HISTORY, RETRIEVED
@@ -120,6 +136,12 @@ logger = logging.getLogger(__name__)
 
 #: How long one `/v1/context/drop-text` call empties rows before it answers `more`.
 DROP_TEXT_S = 50.0
+
+#: One message to the memory server; a page is under 8 KB.
+MAX_MEMORY_BYTES = 1024 * 1024
+#: Memory calls run at once, on threads of their own: writes queue behind one git checkout for
+#: up to minutes, and the shared pool they would fill also looks up the model servers' names.
+MEMORY_CALLS = 8
 #: The furthest a declared busy-until may lie ahead (`/v1/guests/busy`).
 BUSY_MAX_S = 48 * 3600
 #: The most model ids one busy declaration may name.
@@ -2327,6 +2349,44 @@ def create_app(
                              "reason": picked.reason, "cloud": picked.cloud,
                              "sorted_by": sorted_by})
 
+    memory_slots = anyio.CapacityLimiter(MEMORY_CALLS)
+
+    async def memory(request: Request) -> Response:
+        """The memory server of every coding session on this box (`memory/bridge.py`). A refusal
+        under 500 means nothing was done: the session then serves the message itself."""
+        who = principal(request.headers, config.tokens)
+        if who is None:
+            return _error(401, "local token missing or wrong", "invalid_api_key")
+        if who != CLAUDE_CODE:
+            return _error(403, f"principal {who!r} may not use the memory server: that is the "
+                          "coding sessions'", "principal_forbidden")
+        try:
+            theirs = json.loads(request.headers.get(bridge.SETTINGS_HEADER, ""))
+            settings, tools = theirs["settings"], theirs["tools"]
+        except (ValueError, KeyError, TypeError):
+            return _error(400, f"expected the session's settings in {bridge.SETTINGS_HEADER}",
+                          "invalid_request")
+        if settings != bridge.settings():
+            return _error(409, "this session's memory settings are not this server's",
+                          "other_memoryfield")
+        raw = await read_body(request, MAX_MEMORY_BYTES)
+        if isinstance(raw, Response):
+            return raw
+        try:
+            message = json.loads(raw)
+        except ValueError:
+            return JSONResponse({"jsonrpc": "2.0", "id": None,
+                                 "error": {"code": -32700, "message": "parse error"}})
+        try:
+            reply = await anyio.to_thread.run_sync(
+                mcp_server.answer, message, tools, limiter=memory_slots)
+        except mcp_server.NotOpened as exc:
+            return _error(424, f"the memoryfield did not open: {exc}", "memory_unavailable")
+        if reply is None:
+            return Response(status_code=202)
+        # ASCII, as the session's own server writes it: its stdout may not be UTF-8.
+        return Response(json.dumps(reply), media_type="application/json")
+
     async def drop_text(request: Request) -> Response:
         """Empty the log's text past `days`, for the Background panel's trim-model-log job: one row
         at a time, as the write runs on the loop every request streams through (a thread would share
@@ -2381,6 +2441,7 @@ def create_app(
     app = Starlette(
         routes=[
             Route("/healthz", health),
+            Route(bridge.PATH, memory, methods=["POST"]),
             Route("/v1/context/spans/{span_id:int}", recall),
             Route("/v1/context/compactions/{compaction_id:int}", compaction),
             Route("/v1/context/compactions/{compaction_id:int}/restore", restore, methods=["POST"]),
@@ -2426,6 +2487,7 @@ def create_app(
     app.state.events = events
     app.state.reasoning = reasoning
     app.state.gate = gate
+    app.state.memory_slots = memory_slots
     app.state.client = client
     app.state.boxes = box_lane
     app.state.tailnet = tailnet
