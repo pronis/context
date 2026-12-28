@@ -314,16 +314,20 @@ def test_a_weak_finding_ends_with_the_mark_research_lends_and_an_old_research_is
 def test_the_weak_mark_matches_the_one_research_lends():
     """Both repos spell the weak mark; research's copy is the source.
 
-    A drift fails here when research is installed beside context.
+    Research's file is read as text (its imports are not available here), from the sibling
+    ``research`` repo the composition lays beside this one.
     """
-    import importlib.util
+    import ast
+    from pathlib import Path
 
-    try:
-        found = importlib.util.find_spec("research.plugin")
-    except ModuleNotFoundError:
-        found = None
-    if found is None:
-        pytest.skip("research is not importable here; the two literals are not compared")
-    from research.plugin import LENT_WEAK
-
-    assert guest_research.WEAK == LENT_WEAK
+    plugin = Path(__file__).resolve().parents[2] / "research" / "src" / "research" / "plugin.py"
+    if not plugin.is_file():
+        pytest.skip(f"{plugin} is absent; the two literals are not compared")
+    lent = [
+        ast.literal_eval(node.value)
+        for node in ast.parse(plugin.read_text()).body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "LENT_WEAK" for t in node.targets)
+    ]
+    assert lent, "research's plugin.py no longer defines LENT_WEAK"
+    assert guest_research.WEAK == lent[0]
