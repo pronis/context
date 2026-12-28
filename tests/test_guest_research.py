@@ -309,3 +309,21 @@ def test_a_weak_finding_ends_with_the_mark_research_lends_and_an_old_research_is
         "D.\n\nFindings:\n1. A. [1]\n2. B. [2]\n3. C.\n4. D. [1]"
         "\n\nSources:\n[1] https://a.example\n[2] https://b.example\n\nPages read: 0."
     )
+
+
+def test_the_weak_mark_matches_the_one_research_lends():
+    """Both repos spell the weak mark; research's copy is the source.
+
+    A drift fails here when research is installed beside context.
+    """
+    import importlib.util
+
+    try:
+        found = importlib.util.find_spec("research.plugin")
+    except ModuleNotFoundError:
+        found = None
+    if found is None:
+        pytest.skip("research is not importable here; the two literals are not compared")
+    from research.plugin import LENT_WEAK
+
+    assert guest_research.WEAK == LENT_WEAK
