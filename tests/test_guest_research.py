@@ -289,3 +289,62 @@ def test_a_page_cited_twice_is_listed_once_and_a_finding_without_one_has_no_numb
         "D.\n\nFindings:\n1. A. [1]\n2. B.\n3. C. [1]\n\nSources:\n[1] https://a.example"
         "\n\nPages read: 1."
     )
+
+
+def test_a_weak_finding_ends_with_the_mark_research_lends_and_an_old_research_is_unchanged():
+    # research's `plugin.lent_answer` writes this suffix; its own test pins the same literal.
+    mark = " (Limited support in the sources checked: an opinion)"
+    claims = [{"text": "A.", "url": "https://a.example"},
+              {"text": "B.", "url": "https://b.example", "weak": True},
+              {"text": "C.", "url": None, "weak": True},
+              {"text": "D.", "url": "https://a.example", "weak": False}]
+    new = guest_research.answer({"digest": "D.", "claims": claims, "sources": []})
+    assert new == (
+        f"D.\n\nFindings:\n1. A. [1]\n2. B. [2]{mark}\n3. C.{mark}\n4. D. [1]"
+        "\n\nSources:\n[1] https://a.example\n[2] https://b.example\n\nPages read: 0."
+    )
+    # research without the `weak` key at all gives today's text, unmarked
+    plain = [{k: v for k, v in c.items() if k != "weak"} for c in claims]
+    assert guest_research.answer({"digest": "D.", "claims": plain, "sources": []}) == (
+        "D.\n\nFindings:\n1. A. [1]\n2. B. [2]\n3. C.\n4. D. [1]"
+        "\n\nSources:\n[1] https://a.example\n[2] https://b.example\n\nPages read: 0."
+    )
+
+
+def test_the_weak_mark_matches_the_one_research_lends():
+    """Both repos spell the weak mark; research's copy is the source.
+
+    Research's file is read as text (its imports are not available here). It is looked for in
+    ``PRONIS_RESEARCH_SRC`` (the research repo's root), then beside the main checkout of this repo
+    (also from a worktree), then beside this directory; the test skips only when none exists.
+    """
+    import ast
+    import os
+    import subprocess
+    from pathlib import Path
+
+    here = Path(__file__).resolve()
+    override = os.environ.get("PRONIS_RESEARCH_SRC")
+    roots = [Path(override)] if override else []
+    try:
+        common = subprocess.run(
+            ["git", "-C", str(here.parent), "rev-parse", "--path-format=absolute",
+             "--git-common-dir"],
+            capture_output=True, text=True, timeout=10, check=True,
+        ).stdout.strip()
+        roots.append(Path(common).parent.parent / "research")
+    except (OSError, subprocess.SubprocessError):
+        pass
+    roots.append(here.parents[2] / "research")
+    tried = [root / "src" / "research" / "plugin.py" for root in roots]
+    plugin = next((p for p in tried if p.is_file()), None)
+    if plugin is None:
+        pytest.skip("research's plugin.py not found; tried " + ", ".join(map(str, tried)))
+    lent = [
+        ast.literal_eval(node.value)
+        for node in ast.parse(plugin.read_text()).body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "LENT_WEAK" for t in node.targets)
+    ]
+    assert lent, "research's plugin.py no longer defines LENT_WEAK"
+    assert guest_research.WEAK == lent[0]
