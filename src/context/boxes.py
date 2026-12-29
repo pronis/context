@@ -105,6 +105,8 @@ TRANSCRIBE_PATH = "/v1/audio/transcriptions"
 # tiiny: Z-Image-Turbo answers raw PNG bytes. Width and height are multiples of 16 and
 # ceil_to_32(w/16 * h/16) <= 9216 (seen 2026-11-11); 512x512 takes ~9 s, 1024x1024 ~52 s.
 IMAGE_PATH = "/v1/image/generate"
+# How often a friend waiting for a picture or a video is checked to still be there.
+HUNG_UP_POLL_S = 2.0
 IMAGE_TIMEOUT = httpx.Timeout(180.0, connect=5.0)
 MAX_IMAGE_BODY = 16 * 1024
 MAX_IMAGE_PROMPT = 2000
@@ -647,10 +649,33 @@ class BoxLane:
     busy = staticmethod(busy)
     ImageError = ImageError
 
+    def running_on(self, box: str) -> set[str]:
+        """The chat models `box` listed the last time `loaded` asked it (the door's listing asks
+        just before); empty for a box never asked. No network."""
+        return self._running_now.get(box, set())
+
     def is_running(self, box: str, model: str) -> bool:
-        """Whether `model` was among the chat models `box` listed the last time `loaded` asked
-        it (the door's listing asks just before); False for a box never asked. No network."""
-        return model in self._running_now.get(box, ())
+        return model in self.running_on(box)
+
+    async def _guest_turn(self, gate: Gate, guest: str, request: Request, wait_s: float | None
+                          ) -> asyncio.Event | None:  # fmt: skip
+        """`Gate.admit_guest` for a caller nothing is sent to while he waits: None once he hung
+        up, so nothing is made for nobody. Raises TimeoutError past `wait_s`."""
+        ticket = gate.enqueue_guest(guest)
+        deadline = float("inf") if wait_s is None else time.monotonic() + wait_s
+        try:
+            while not ticket.ready.done():
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise TimeoutError
+                await asyncio.wait({ticket.ready}, timeout=min(HUNG_UP_POLL_S, left))
+                if await request.is_disconnected():
+                    gate.leave(ticket)
+                    return None
+        except BaseException:
+            gate.leave(ticket)
+            raise
+        return ticket.cancel
 
     def gate(self, name: str) -> Gate:
         """The box's own gate, shared with the guest door."""
@@ -1522,9 +1547,11 @@ class BoxLane:
             release, _ = await gate.background_start()
         else:
             try:
-                held = await gate.admit_guest(guest, wait_s)
+                held = await self._guest_turn(gate, guest, request, wait_s)
             except TimeoutError:
                 return _error(503, "the box is busy; retry shortly", "queue_timeout")
+            if held is None:
+                return Response(status_code=499)
             release = functools.partial(gate.release_guest, held)
         try:
             answer = await self._voice(name, model, person, lambda box: self._client.post(
@@ -1551,14 +1578,13 @@ class BoxLane:
         no `size` the box's canvas of the picture's aspect is used. The box makes
         one clip at a time and for minutes, so, as `image` does, this holds the box's gate for
         the whole job: as the owner (`guest` None) or as that guest's turn, waiting at most
-        `wait_s` for it; the job is given up on, and deleted on the box, `timeout_s` after this
-        request began, whatever the gate's wait and the model's start took of it. A poll that
+        `wait_s` for it; the job is given up on, and deleted on the box, `timeout_s` after its
+        turn began, the model's start included. A poll that
         fails (no answer, a 5xx) is asked again up to `poll_tries` times in a row.
         `count`, when given, is called once the body, the picture and the model are checked and
         before the gate is waited for: the caller's tally of calls (a guest's `daily_media`).
         shortcut: pictures are forwarded as JSON data URIs (no multipart `input_reference`) and
         the clip is held in memory; add a size cap on the download when a caller needs it."""
-        began = time.monotonic()  # `timeout_s` runs from here: the gate's wait is part of it
         cap = video_body_cap(image_max_bytes)
         if isinstance(raw := await read_body(request, cap), Response):
             return raw
@@ -1608,10 +1634,13 @@ class BoxLane:
             release, _ = await gate.background_start()
         else:
             try:
-                held = await gate.admit_guest(guest, wait_s)
+                held = await self._guest_turn(gate, guest, request, wait_s)
             except TimeoutError:
                 return _error(503, "the box is busy; retry shortly", "queue_timeout")
+            if held is None:
+                return Response(status_code=499)
             release = functools.partial(gate.release_guest, held)
+        began = time.monotonic()  # the wait in line is not part of `timeout_s`
         try:
             info = ...  # not asked for yet (a request with no picture)
             if looked:

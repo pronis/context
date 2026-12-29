@@ -239,7 +239,9 @@ class Ticket:
     ready: asyncio.Future[None]
     cancel: asyncio.Event = field(default_factory=asyncio.Event)
     turn: bool = False  # sent on its turn past the owner, so an owner request does not cut it
-    swap: bool = False  # needs another model than the box runs: waits while a job holds it
+    # Needs another model than the box runs, asked at each look since the box's model may change
+    # while it waits: waits while a job holds the box.
+    swap: Callable[[], bool] = lambda: False
     # Seconds until the owner has left the box alone long enough for this swap; 0 is now.
     owner_wait: Callable[[], float] | None = None
 
@@ -481,7 +483,7 @@ class Gate:
         if self._owners and not turn:
             return
         held = self.held()
-        ready = [t for t in self.order() if not (held and t.swap) and not t.waits_owner()]
+        ready = [t for t in self.order() if not (held and t.swap()) and not t.waits_owner()]
         if not ready:
             return
         ticket = ready[0]
@@ -493,7 +495,7 @@ class Gate:
         self._watch = asyncio.get_running_loop().create_task(self._yield_to_gpu(ticket.cancel))
         ticket.ready.set_result(None)
 
-    def enqueue_guest(self, login: str = "", swap: bool = False,
+    def enqueue_guest(self, login: str = "", swap: Callable[[], bool] = lambda: False,
                       owner_wait: Callable[[], float] | None = None) -> Ticket:  # fmt: skip
         """Join the queue; `admitted` waits for the turn. A `swap` ticket also waits while a
         job holds the box (`hold`), and while `owner_wait` says the owner uses it."""
@@ -567,8 +569,8 @@ class Gate:
         until every guest who was waiting for a model swap has had its answer: that is the gap
         between two cells, and the next cell starts after it."""
         if until is not None:
-            await self._until(lambda: not any(t.swap for t in self._due())
-                              and not (self._running is not None and self._running.swap))
+            await self._until(lambda: not any(t.swap() for t in self._due())
+                              and not (self._running is not None and self._running.swap()))
         self._held_until = until
         if self._held_timer is not None:
             self._held_timer.cancel()
@@ -620,7 +622,7 @@ class Gate:
             **self._declared(),
             # A job's cell holds the box (`hold`), and the guests waiting for the gap after it.
             **({"held_until": self._held_until} if self.held() else {}),
-            **({"gap_waiting": n} if (n := sum(t.swap for t in self._queue)) else {}),
+            **({"gap_waiting": n} if (n := sum(t.swap() for t in self._queue)) else {}),
         }
 
     def load(self) -> dict:

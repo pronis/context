@@ -10,6 +10,7 @@ work to the local model comes first.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hmac
 import json
 import logging
@@ -124,7 +125,9 @@ DEFAULT_DAILY_MEDIA = 50
 # Under `priority: turns`, owner requests started while a guest waits before the guest goes.
 DEFAULT_GUEST_TURN_AFTER = 3
 # A guest still queued after this long is told so, rather than left waiting.
-DEFAULT_QUEUE_WAIT_S = 600
+# Long enough that a friend behind a few videos (up to 15 minutes each) still gets his answer; a
+# caller who hangs up leaves the line at once.
+DEFAULT_QUEUE_WAIT_S = 4 * 3600
 # A streaming guest that waits hears its place this often, which keeps its connection alive.
 QUEUED_EVERY_S = 5.0
 # Longer than any question a person types; past it a body is being smuggled in a query.
@@ -1638,28 +1641,29 @@ def create_guest_app(
                     f"the owner now shares {shared.name}, not {body.get('model', '')}",
                     "model_not_found",
                 )
-        swap = swap_waits = False
+        aim: Callable[[], str | None] | None = None
         if on_box is not None and boxes is not None:
-            box, upstream_id = on_box
-            model, holder = boxes.guest_name(upstream_id), boxes.gate(box.name)
+            box, wanted_id = on_box
+            model, holder = boxes.guest_name(wanted_id), boxes.gate(box.name)
+            body["model"] = wanted_id
             if swaps(settings, login):
-                try:
-                    running = await boxes.loaded(box)
-                except (httpx.HTTPError, ValueError, AttributeError):
-                    running = []  # `wake` answers that the box did not answer
-                if running and upstream_id not in running:
-                    swap_waits = not boxes.owner_idle(box.name, settings.swap_idle_s)
-                    # The owner uses the box, so its model stays: a friend who may have that
-                    # one is answered by it now (owner, 2026-12-29); anyone else, and a
-                    # client that asked strictly, waits in line for the swap.
-                    lent = {m for b, m in offers.values() if b.name == box.name}
-                    here = next((m for m in running if m in lent), None)
-                    if swap_waits and here is not None and not strict:
-                        upstream_id, model = here, boxes.guest_name(here)
-                        swap_waits = False
-                    else:
-                        swap = True
-            body["model"] = upstream_id
+                lent = {m for b, m in offers.values() if b.name == box.name}
+
+                def aim() -> str | None:
+                    """The box's model that answers this friend if his turn came now, None while
+                    he waits for the owner to leave the box. Asked again until his turn: the
+                    owner, or a friend before him, may have changed the box's model by then."""
+                    running = boxes.running_on(box.name)
+                    if not running or wanted_id in running \
+                            or boxes.owner_idle(box.name, settings.swap_idle_s):
+                        return wanted_id
+                    # The owner uses the box, so its model stays: a friend who may have that one
+                    # is answered by it (owner, 2026-12-29); anyone else, and a client that
+                    # asked strictly, waits in line for the swap.
+                    return None if strict else min(running & lent, default=None)
+
+                with contextlib.suppress(httpx.HTTPError, ValueError, AttributeError):
+                    await boxes.loaded(box)  # a failure is `wake`'s to tell
         else:
             model, holder = shared.name, gate
             body["model"] = shared.upstream_id
@@ -1678,9 +1682,6 @@ def create_guest_app(
         )
         counts = steps_busy if step else busy
         marks = counts.setdefault(login, set())
-        if not step:
-            # The guest's own assistant asked "what are you running on?" answered OpenRouter.
-            body["messages"] = stamp_where(body["messages"], model, on_box is not None)
         if len(marks) >= settings.requests_per_login:
             return _error(
                 429,
@@ -1696,9 +1697,10 @@ def create_guest_app(
             if not marks and counts.get(login) is marks:
                 del counts[login]
 
-        async def answer(cancel: asyncio.Event) -> Response:
+        async def answer(cancel: asyncio.Event) -> Response | None:
             """The model's answer once the guest holds it, and the box's slot (`Pace`) while
-            the box works on it. A `ReleasingStream` takes over the hold, the slot and the
+            the box works on it; None when the owner took the box back just before, and the
+            friend goes back in line. A `ReleasingStream` takes over the hold, the slot and the
             login's mark; any other response leaves the hold and the mark to the caller."""
             if on_box is None or boxes is None:
                 return await answer_held(cancel, lambda: None)
@@ -1711,20 +1713,38 @@ def create_guest_app(
                 if not isinstance(reply, ReleasingStream):
                     free()
 
-        async def answer_held(cancel: asyncio.Event, free: Callable[[], None]) -> Response:
+        async def answer_held(
+            cancel: asyncio.Event, free: Callable[[], None]
+        ) -> Response | None:
+            nonlocal model
+
+            def stamp() -> None:
+                # The guest's own assistant asked "what are you running on?" answered OpenRouter.
+                if not step:
+                    body["messages"] = stamp_where(body["messages"], model, on_box is not None)
+
             if on_box is not None and boxes is not None:
+                if aim is not None:
+                    with contextlib.suppress(httpx.HTTPError, ValueError, AttributeError):
+                        await boxes.loaded(box)  # as the box is now, not when he joined the line
+                    if (now := aim()) is None:
+                        return None
+                    body["model"], model = now, boxes.guest_name(now)
                 # An idle box lends the model it last ran; the guest's turn starts it.
                 refused = await boxes.wake(
                     on_box[0], body["model"], (settings.swap_idle_s, settings.swap_restore_s)
                     if swaps(settings, login) else None)  # fmt: skip
                 if refused is not None:
-                    return refused
+                    # Only an owner who came back this very moment is told `owner_busy` here.
+                    return None if _refusal_code(refused) == "owner_busy" else refused
+                stamp()
                 try:
                     sent = await boxes.one_image_each(on_box[0], body["model"], body)
                 except boxes.ImageError as exc:
                     return exc.response
                 upstream_request = boxes.request(on_box[0], boxes.wire(sent))
             else:
+                stamp()
                 upstream_request = client.build_request(
                     "POST",
                     config.upstream + "/v1/chat/completions",
@@ -1765,28 +1785,46 @@ def create_guest_app(
             )
 
         def owner_wait() -> float:
-            if boxes.is_running(box.name, upstream_id):
-                return 0.0  # the owner's models were put back, this one among them
-            return boxes.owner_wait(box.name, settings.swap_idle_s)
+            if aim is None or aim() is not None:
+                return 0.0
+            return max(boxes.owner_wait(box.name, settings.swap_idle_s), 0.1)
 
-        ticket = holder.enqueue_guest(login, swap=swap, owner_wait=owner_wait if swap else None)
+        def swap() -> bool:
+            running = boxes.running_on(box.name) if aim is not None else None
+            return bool(running) and aim() in (None, wanted_id) and wanted_id not in running
+
+        def join() -> Ticket:
+            return holder.enqueue_guest(login, swap, owner_wait)
+
+        ticket = join()
         # A swap waits for the gap between a job's cells, however long the cell (run U's ran
         # up to 46 min): no `queue_timeout` for it, the stream's comments keep it alive. Without
-        # a stream nothing does, so a wait for the owner to leave the box ends as any other.
-        wait_s = None if swap and (body["stream"] or not swap_waits) else settings.queue_wait_s
+        # a stream nothing does.
+        wait_s = None if swap() and body["stream"] else settings.queue_wait_s
         if not ticket.ready.done() and body["stream"]:
-            return queued(holder, ticket, wait_s, unmark, answer)
+            return queued(holder, ticket, join, wait_s, unmark, answer)
         cancel: asyncio.Event | None = None
         handed_off = False
         try:
-            try:
-                cancel = await holder.admitted(ticket, wait_s)
-            except TimeoutError:
-                return JSONResponse(QUEUE_TIMEOUT_ERROR, status_code=503)
-            if await request.is_disconnected():
-                # Left while queued: a generation now would run for nobody.
-                return Response(status_code=499)
-            reply = await answer(cancel)
+            deadline = time.monotonic() + (float("inf") if wait_s is None else wait_s)
+            while True:
+                left = deadline - time.monotonic()
+                try:
+                    cancel = await holder.admitted(ticket, None if left == float("inf") else left)
+                except TimeoutError:
+                    return JSONResponse(QUEUE_TIMEOUT_ERROR, status_code=503)
+                if await request.is_disconnected():
+                    # Left while queued: a generation now would run for nobody.
+                    return Response(status_code=499)
+                reply = await answer(cancel)
+                if reply is not None:
+                    break
+                holder.release_guest(cancel)
+                cancel = None
+                ticket = join()
+                if body["stream"]:
+                    reply = queued(holder, ticket, join, wait_s, unmark, answer)
+                    break
             handed_off = isinstance(reply, ReleasingStream)
             return reply
         finally:
@@ -1798,13 +1836,15 @@ def create_guest_app(
     def queued(
         holder: Gate,
         ticket: Ticket,
+        join: Callable[[], Ticket],
         wait_s: float | None,
         unmark: Callable[[], None],
-        answer: Callable[[asyncio.Event], Awaitable[Response]],
+        answer: Callable[[asyncio.Event], Awaitable[Response | None]],
     ) -> ReleasingStream:
         """A streaming guest who must wait: the stream opens now and says its place every
         few seconds as an SSE comment, which clients skip and which keeps the connection
-        alive; then the answer, or its refusal as an error frame."""
+        alive; then the answer, or its refusal as an error frame. An `answer` of None sends him
+        back in line (`join`)."""
         held: dict[str, object] = {}
 
         def release() -> None:
@@ -1821,17 +1861,24 @@ def create_guest_app(
             unmark()
 
         async def frames() -> AsyncIterator[bytes]:
+            nonlocal ticket
             loop = asyncio.get_running_loop()
             deadline = loop.time() + (float("inf") if wait_s is None else wait_s)
-            while not ticket.ready.done():
-                left = deadline - loop.time()
-                if left <= 0:
-                    yield f"data: {json.dumps(QUEUE_TIMEOUT_ERROR)}\n\ndata: [DONE]\n\n".encode()
-                    return
-                yield f": queue-detail {json.dumps(holder.counts(ticket))}\n\n".encode()
-                yield f": queued {holder.ahead(ticket)}\n\n".encode()
-                await asyncio.wait({ticket.ready}, timeout=min(QUEUED_EVERY_S, left))
-            inner = held["inner"] = await answer(ticket.cancel)
+            inner = None
+            while inner is None:
+                while not ticket.ready.done():
+                    left = deadline - loop.time()
+                    if left <= 0:
+                        error = json.dumps(QUEUE_TIMEOUT_ERROR)
+                        yield f"data: {error}\n\ndata: [DONE]\n\n".encode()
+                        return
+                    yield f": queue-detail {json.dumps(holder.counts(ticket))}\n\n".encode()
+                    yield f": queued {holder.ahead(ticket)}\n\n".encode()
+                    await asyncio.wait({ticket.ready}, timeout=min(QUEUED_EVERY_S, left))
+                inner = held["inner"] = await answer(ticket.cancel)
+                if inner is None:
+                    holder.leave(ticket)
+                    ticket = join()
             if isinstance(inner, ReleasingStream):
                 async for chunk in inner.body_iterator:
                     yield chunk if isinstance(chunk, bytes) else str(chunk).encode()

@@ -8,8 +8,9 @@ owner's budget. Its model calls go back through this door as the guest (`PRONIS_
 `PRONIS_RESEARCH_HEADERS`), so they wait at the same gate, count against the guest's daily
 tokens, and are refused while another program holds the graphics card.
 
-One run at a time across every guest: a run is minutes of the model, and a second one would
-only queue behind the first at the gate while its caller's tool call timed out.
+One run at a time across every guest: a run is minutes of the model. A second one waits its
+turn, and is told so, when its caller reads progress; one that reads none would only see its
+tool call time out, so it is told to try again.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ import os
 import secrets
 import shlex
 import signal
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -80,6 +81,10 @@ PROGRESS_ENV = "PRONIS_RESEARCH_PROGRESS"
 PROGRESS_PREFIX = "progress: "
 Progress = Callable[[str], Awaitable[None]]
 
+#: One step of a run that waits for another friend's, and how often it is said again: under the
+#: 60 s without a word after which the app's MCP client gives up.
+WAITING = "Waiting for another friend's research to finish"
+WAITING_EVERY_S = 30.0
 BUSY = "Another research is running for someone right now; try again in a few minutes."
 # Said after every failed run. "Try again later" alone made an agent start a second
 # 10-minute run on its own (owner's phone, 2026-11-11).
@@ -217,7 +222,7 @@ class Researcher:
     ) -> tuple[str, bool]:
         """`(text, is_error)` for the MCP result; ``on_progress`` gets each step as it happens."""
         question, depth = arguments(args)
-        if self._lock.locked():
+        if self._lock.locked() and on_progress is None:
             return BUSY, True
         # The confined run reaches the door only as `/as/<run key>`: a login it names is ignored.
         run_key = secrets.token_urlsafe(24)
@@ -225,7 +230,7 @@ class Researcher:
                         self._searxng, self.key)  # fmt: skip
         if on_progress is not None:
             env[PROGRESS_ENV] = "1"
-        async with self._lock:
+        async with self._turn(on_progress):
             self._runs[run_key] = login
             try:
                 return await self._invoke(
@@ -236,6 +241,24 @@ class Researcher:
                 )
             finally:
                 del self._runs[run_key]
+
+    @contextlib.asynccontextmanager
+    async def _turn(self, on_progress: Progress | None) -> AsyncIterator[None]:
+        """The run lock, first come first served, saying every `WAITING_EVERY_S` that it waits:
+        the steps are also what keeps the caller's connection open."""
+        got = asyncio.ensure_future(self._lock.acquire())
+        try:
+            await asyncio.wait({got}, timeout=0.01)
+            while not got.done():
+                if on_progress is not None:
+                    await on_progress(WAITING)
+                await asyncio.wait({got}, timeout=WAITING_EVERY_S)
+            yield
+        finally:
+            if got.done():
+                self._lock.release()
+            else:
+                got.cancel()
 
     def login_for(self, run_key: str) -> str | None:
         return self._runs.get(run_key)

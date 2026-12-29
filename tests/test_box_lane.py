@@ -14,6 +14,7 @@ from dataclasses import replace
 
 import httpx
 import pytest
+from starlette.responses import Response
 
 from context import boxes, gate
 from context.app import create_app
@@ -1191,6 +1192,118 @@ async def test_a_waiting_friend_is_answered_once_the_model_is_back_by_itself(
         body = await within(asked)
     assert b"owner_busy" not in body and b"[DONE]" in body
     assert len(box_swaps(tiiny)) == seen
+
+
+THREE = [{**LOGIN, "tailscale-user-login": f"{who}@github"} for who in ("ana", "ben", "cat")]
+
+
+def three_pickers(sharing_file, **extra) -> None:
+    guests = {f"{w}@github": {"daily_tokens": None, "pick_models": True}
+              for w in ("ana", "ben", "cat")}  # fmt: skip
+    sharing_file.write_text(json.dumps({**SHARING, "boxes": ["tiiny"], "guests": guests, **extra}))
+
+
+async def ask(client, who: dict, model: str, **extra) -> bytes:
+    body = chat(model=model, stream=True)
+    async with client.stream("POST", CHAT, json=body, headers={**who, **extra}) as r:
+        return b"".join([chunk async for chunk in r.aiter_bytes()])
+
+
+async def test_three_friends_wanting_different_models_and_a_picture_all_get_them(
+    owner, door, box_on, tiiny, quick, monkeypatch, sharing_file
+):
+    three_pickers(sharing_file, images=True)
+    monkeypatch.setattr(gate, "SWAP_POLL_S", 0.02)
+    monkeypatch.setattr("context.guests.QUEUED_EVERY_S", 0.02)
+    owner_away(owner)
+    lane = owner.state.boxes.gate("tiiny")
+    drawn = []
+
+    async def draw(self, name, model, person, send, front=False):
+        drawn.append(lane.snapshot()["running"])
+        return Response(b"\x89PNG\r\n\x1a\n")
+
+    monkeypatch.setattr(boxes.BoxLane, "_voice", draw)
+    first = await lane.admit_guest("eve")  # someone is being answered: all three line up
+    async with talk(door) as g:
+        ana = asyncio.create_task(ask(g, THREE[0], "Qwen3-8B"))
+        ben = asyncio.create_task(ask(g, THREE[1], "Ornith-1.0-35B"))
+        cat = asyncio.create_task(g.post("/v1/images/generations", headers=THREE[2],
+                                         json={"prompt": "a robot"}))  # fmt: skip
+        await asyncio.sleep(0.1)
+        assert len(lane.snapshot()["waiting"]) == 3
+        lane.release_guest(first)
+        said = [await within(ana), await within(ben)]
+        picture = await within(cat)
+    for body in said:
+        assert b": queued" in body and b'"content":"hi"' in body and b'"error"' not in body
+    asked = [json.loads(r.content)["model"] for r in tiiny.seen if r.url.path == CHAT]
+    assert QWEN in asked and any("Ornith" in m for m in asked)  # each one his own model
+    assert picture.status_code == 200, picture.text
+    assert drawn == ["cat@github"]
+    assert lane.snapshot()["running"] is None and lane.snapshot()["waiting"] == []
+
+
+@pytest.mark.parametrize("strict", [False, True])
+async def test_the_owner_coming_back_while_a_friend_waits_never_costs_him_his_answer(
+    owner, door, box_on, tiiny, quick, monkeypatch, sharing_file, strict
+):
+    # The box was free to swap when he asked; by his turn the owner uses it again.
+    three_pickers(sharing_file)
+    monkeypatch.setattr(gate, "SWAP_POLL_S", 0.02)
+    monkeypatch.setattr("context.guests.QUEUED_EVERY_S", 0.02)
+    owner_away(owner)
+    lane = owner.state.boxes
+    first = await lane.gate("tiiny").admit_guest("eve")
+    extra = {"x-pronis-model-strict": "1"} if strict else {}
+    async with talk(door) as g:
+        ana = asyncio.create_task(ask(g, THREE[0], "Qwen3-8B", **extra))
+        await asyncio.sleep(0.1)
+        owner_away(owner, -3600)
+        lane.gate("tiiny").release_guest(first)
+        if strict:
+            await asyncio.sleep(0.2)
+            assert not ana.done() and box_swaps(tiiny) == []
+            owner_away(owner)
+        body = await within(ana)
+    assert b"owner_busy" not in body and b'"content":"hi"' in body
+    assert bool(box_swaps(tiiny)) is strict  # the loaded model answered, or he waited for his
+
+
+async def test_the_owner_coming_back_at_the_very_turn_sends_the_friend_back_in_line(
+    owner, door, box_on, tiiny, quick, monkeypatch, sharing_file
+):
+    three_pickers(sharing_file)
+    monkeypatch.setattr(gate, "SWAP_POLL_S", 0.02)
+    monkeypatch.setattr("context.guests.QUEUED_EVERY_S", 0.02)
+    owner_away(owner)
+    real, calls = boxes.BoxLane.wake, []
+
+    async def wake(self, box, model, swap=None):
+        calls.append(model)
+        if len(calls) == 1:
+            owner_away(owner, -3600)  # between the look at the box and the swap
+        return await real(self, box, model, swap)
+
+    monkeypatch.setattr(boxes.BoxLane, "wake", wake)
+    async with talk(door) as g:
+        body = await within(ask(g, THREE[0], "Qwen3-8B"))
+    assert b"owner_busy" not in body and b'"content":"hi"' in body
+    assert len(calls) == 2 and box_swaps(tiiny) == []
+
+
+async def test_a_friend_who_hung_up_while_waiting_for_a_picture_leaves_the_line(owner, monkeypatch):
+    monkeypatch.setattr(boxes, "HUNG_UP_POLL_S", 0.01)
+    lane = owner.state.boxes
+    held = await lane.gate("tiiny").admit_guest("eve")
+
+    class Gone:
+        async def is_disconnected(self) -> bool:
+            return True
+
+    assert await within(lane._guest_turn(lane.gate("tiiny"), "ana", Gone(), None)) is None
+    assert lane.gate("tiiny").snapshot()["waiting"] == []
+    lane.gate("tiiny").release_guest(held)
 
 
 async def test_a_quiet_picker_box_is_put_back_by_the_watcher(owner, door, picker, tiiny, quick):

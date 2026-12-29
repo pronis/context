@@ -214,6 +214,29 @@ async def test_a_second_run_while_one_runs_is_told_busy(config, sharing, fake_cl
     assert second["result"]["isError"] is True
 
 
+async def test_a_second_run_that_reads_progress_waits_its_turn(
+    config, sharing, fake_cli, monkeypatch
+):
+    monkeypatch.setattr(guest_research, "WAITING_EVERY_S", 0.02)
+    runner = guest_research.Researcher("http://127.0.0.1:18710", LOGIN_HEADER, fake_cli())
+    await runner._lock.acquire()  # another friend's run
+    steps = []
+
+    async def step(text: str) -> None:
+        steps.append(text)
+
+    second = asyncio.ensure_future(runner.run({"question": "ants"}, "ben", step))
+    gone = asyncio.ensure_future(runner.run({"question": "wasps"}, "cat", step))
+    await asyncio.sleep(0.1)
+    assert not second.done() and set(steps) == {guest_research.WAITING}
+    gone.cancel()  # a friend who leaves the line does not block it
+    await asyncio.gather(gone, return_exceptions=True)
+    runner._lock.release()
+    _, is_error = await asyncio.wait_for(second, 30)
+    assert is_error is False
+    assert not runner._lock.locked()
+
+
 async def test_a_run_past_its_time_is_stopped(config, sharing, fake_cli, monkeypatch):
     monkeypatch.setitem(guest_research.TIMEOUT_S, "normal", 0.5)
     async with talk(door(config, fake_cli("slow"))) as guest:
