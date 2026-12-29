@@ -1638,9 +1638,27 @@ def create_guest_app(
                     f"the owner now shares {shared.name}, not {body.get('model', '')}",
                     "model_not_found",
                 )
+        swap = swap_waits = False
         if on_box is not None and boxes is not None:
             box, upstream_id = on_box
             model, holder = boxes.guest_name(upstream_id), boxes.gate(box.name)
+            if swaps(settings, login):
+                try:
+                    running = await boxes.loaded(box)
+                except (httpx.HTTPError, ValueError, AttributeError):
+                    running = []  # `wake` answers that the box did not answer
+                if running and upstream_id not in running:
+                    swap_waits = not boxes.owner_idle(box.name, settings.swap_idle_s)
+                    # The owner uses the box, so its model stays: a friend who may have that
+                    # one is answered by it now (owner, 2026-12-29); anyone else, and a
+                    # client that asked strictly, waits in line for the swap.
+                    lent = {m for b, m in offers.values() if b.name == box.name}
+                    here = next((m for m in running if m in lent), None)
+                    if swap_waits and here is not None and not strict:
+                        upstream_id, model = here, boxes.guest_name(here)
+                        swap_waits = False
+                    else:
+                        swap = True
             body["model"] = upstream_id
         else:
             model, holder = shared.name, gate
@@ -1746,17 +1764,16 @@ def create_guest_app(
                 media_type=content_type,
             )
 
-        swap = False
-        if on_box is not None and boxes is not None and swaps(settings, login):
-            try:
-                running = await boxes.loaded(on_box[0])
-            except (httpx.HTTPError, ValueError, AttributeError):
-                running = []  # `wake` answers that the box did not answer
-            swap = bool(running) and body["model"] not in running
-        ticket = holder.enqueue_guest(login, swap=swap)
+        def owner_wait() -> float:
+            if boxes.is_running(box.name, upstream_id):
+                return 0.0  # the owner's models were put back, this one among them
+            return boxes.owner_wait(box.name, settings.swap_idle_s)
+
+        ticket = holder.enqueue_guest(login, swap=swap, owner_wait=owner_wait if swap else None)
         # A swap waits for the gap between a job's cells, however long the cell (run U's ran
-        # up to 46 min): no `queue_timeout` for it, the stream's comments keep it alive.
-        wait_s = None if swap else settings.queue_wait_s
+        # up to 46 min): no `queue_timeout` for it, the stream's comments keep it alive. Without
+        # a stream nothing does, so a wait for the owner to leave the box ends as any other.
+        wait_s = None if swap and (body["stream"] or not swap_waits) else settings.queue_wait_s
         if not ticket.ready.done() and body["stream"]:
             return queued(holder, ticket, wait_s, unmark, answer)
         cancel: asyncio.Event | None = None

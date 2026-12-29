@@ -15,7 +15,7 @@ from dataclasses import replace
 import httpx
 import pytest
 
-from context import boxes
+from context import boxes, gate
 from context.app import create_app
 from context.auth import GATEWAY, SURFACE
 from context.boxes import box_target, read_boxes, usb_url
@@ -1128,12 +1128,69 @@ async def test_a_picker_swaps_an_idle_box_and_the_owner_gets_his_models_back(
     assert json.loads(boxes.swap_path().read_text()) == {}
 
 
-async def test_a_picker_never_swaps_a_box_the_owner_used_lately(owner, door, picker, tiiny):
+def box_swaps(tiiny) -> list[str]:
+    return [r.url.path for r in tiiny.seen if r.url.path.endswith(("/stop", "/launch"))]
+
+
+async def test_a_picker_gets_the_loaded_model_while_the_owner_uses_the_box(
+    owner, door, picker, tiiny
+):
+    # Owner, 2026-12-29: a friend who may have the loaded model gets it, not "owner_busy".
     async with talk(door) as g:
         response = await within(g.post(CHAT, json=chat(model="Qwen3-8B", stream=False),
                                        headers=LOGIN))  # fmt: skip
-    assert response.status_code == 503 and response.json()["error"]["code"] == "owner_busy"
-    assert [r for r in tiiny.seen if r.url.path.endswith(("/stop", "/launch"))] == []
+    assert response.status_code == 200, response.text
+    assert response.json()["model"] == "Ornith-1.0-35B"  # and is told which one answered
+    assert box_swaps(tiiny) == []
+
+
+async def read_stream(client, **extra) -> bytes:
+    body = chat(model="Qwen3-8B", stream=True)
+    async with client.stream("POST", CHAT, json=body, headers={**LOGIN, **extra}) as r:
+        assert r.status_code == 200
+        return b"".join([chunk async for chunk in r.aiter_bytes()])
+
+
+@pytest.mark.parametrize("who", ["fixed", "strict"])
+async def test_a_friend_waits_in_line_for_the_swap_until_the_owner_left_the_box(
+    owner, door, fixed, tiiny, quick, monkeypatch, sharing_file, who
+):
+    monkeypatch.setattr(gate, "SWAP_POLL_S", 0.02)
+    monkeypatch.setattr("context.guests.QUEUED_EVERY_S", 0.02)
+    extra = {}
+    if who == "strict":
+        guests = {"friend@github": {"daily_tokens": None, "pick_models": True}}
+        sharing_file.write_text(json.dumps({**SHARING, "boxes": ["tiiny"], "guests": guests}))
+        extra = {"x-pronis-model-strict": "1"}
+    async with talk(door) as g:
+        asked = asyncio.create_task(read_stream(g, **extra))
+        await asyncio.sleep(0.2)
+        assert not asked.done() and box_swaps(tiiny) == []
+        lane = owner.state.boxes.gate("tiiny")
+        release, _ = await within(lane.background_start())  # a job does not wait behind it
+        release()
+        await within(lane.hold(None))
+        owner_away(owner)
+        body = await within(asked)
+    assert b'"owner_requests": 1' in body and b": queued 1" in body  # the app says why
+    assert b"owner_busy" not in body and b"[DONE]" in body
+    assert [r["model_id"] for r in tiiny.running] == ["Qwen-Image", QWEN]
+
+
+async def test_a_waiting_friend_is_answered_once_the_model_is_back_by_itself(
+    owner, door, fixed, tiiny, quick, monkeypatch
+):
+    monkeypatch.setattr(gate, "SWAP_POLL_S", 0.02)
+    async with talk(door) as g:
+        asked = asyncio.create_task(read_stream(g))
+        await asyncio.sleep(0.2)
+        assert not asked.done()
+        tiiny.run(QWEN)
+        await owner.state.boxes.loaded(read_boxes()["tiiny"])  # as `restore` ends
+        seen = len(box_swaps(tiiny))
+        body = await within(asked)
+    assert b"owner_busy" not in body and b"[DONE]" in body
+    assert len(box_swaps(tiiny)) == seen
 
 
 async def test_a_quiet_picker_box_is_put_back_by_the_watcher(owner, door, picker, tiiny, quick):
@@ -1300,12 +1357,17 @@ async def test_a_friend_gets_the_guest_model_once_the_owner_has_left_the_box(
     assert sent and set(sent) == {QWEN}
 
 
-async def test_a_friend_never_evicts_the_model_the_owner_is_using(owner, door, fixed, tiiny):
+async def test_a_friend_never_evicts_the_model_the_owner_is_using(
+    owner, door, fixed, tiiny, sharing_file
+):
+    sharing = json.loads(sharing_file.read_text())
+    sharing_file.write_text(json.dumps({**sharing, "queue_wait_s": 1}))
     async with talk(door) as g:
         response = await within(g.post(CHAT, json=chat(model="Qwen3-8B", stream=False),
                                        headers=LOGIN))  # fmt: skip
-    assert response.status_code == 503 and response.json()["error"]["code"] == "owner_busy"
-    assert [r for r in tiiny.seen if r.url.path.endswith(("/stop", "/launch"))] == []
+    # Nothing keeps an unstreamed request alive, so its wait ends.
+    assert response.status_code == 503 and "queue_timeout" in response.text
+    assert box_swaps(tiiny) == []
 
 
 def lend(sharing_file, **extra) -> None:

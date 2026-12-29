@@ -57,6 +57,8 @@ WAIT_ABSOLUTE = "absolute"
 # A sequential owner job (a meeting worker transcribing locally between pieces) leaves gaps of
 # seconds to a minute between its requests; two minutes spans them.
 OWNER_HOLD_S = 120.0
+# How often a guest's waiting model swap looks again whether the owner has left the box.
+SWAP_POLL_S = 5.0
 # The principals a person drives: the cockpit, the phone, Jarvis's turns, a research run (one
 # runs only when a person asks, from the cockpit or Jarvis). The owner's door
 # (`tailnet:<login>`) is his too. Any other principal counts as him only when it sends
@@ -238,6 +240,11 @@ class Ticket:
     cancel: asyncio.Event = field(default_factory=asyncio.Event)
     turn: bool = False  # sent on its turn past the owner, so an owner request does not cut it
     swap: bool = False  # needs another model than the box runs: waits while a job holds it
+    # Seconds until the owner has left the box alone long enough for this swap; 0 is now.
+    owner_wait: Callable[[], float] | None = None
+
+    def waits_owner(self) -> bool:
+        return self.owner_wait is not None and self.owner_wait() > 0
 
 
 class Gate:
@@ -266,6 +273,7 @@ class Gate:
         self._waiters: list[asyncio.Future[None]] = []  # woken at every change, they re-check
         self._held_until: float | None = None  # epoch seconds: a job's cell runs (`hold`)
         self._held_timer: asyncio.TimerHandle | None = None
+        self._swap_timer: asyncio.TimerHandle | None = None
         self.pace = Pace()
 
     @property
@@ -312,7 +320,7 @@ class Gate:
             self._owner_seen = asyncio.get_running_loop().time()
         if counted and self._background_cut is not None:
             self._background_cut.set()
-        if counted and self._queue:
+        if counted and self._due():
             self._streak += 1
         running = self._running
         if running is not None and not running.turn and \
@@ -344,6 +352,11 @@ class Gate:
     def _turns_after(self) -> int | None:
         sharing = _guests().read_sharing()
         return sharing.guest_turn_after if sharing.priority == PRIORITY_TURNS else None
+
+    def _due(self) -> list[Ticket]:
+        """The waiting guests who hold others back: a swap that waits for the owner to leave
+        the box may wait for hours, and no job or cell waits behind it."""
+        return [t for t in self._queue if not t.waits_owner()]
 
     def order(self) -> list[Ticket]:
         """The waiting guests in the order they will go: each login's first request, the
@@ -405,7 +418,7 @@ class Gate:
             else:
                 await self._until(
                     lambda: not self._leased and not self._owners and not self._background
-                    and self._running is None and not self._queue
+                    and self._running is None and not self._due()
                 )  # fmt: skip
             # An owner request that came and went during that wait (behind a lease or a guest)
             # starts the hold again; nothing awaits between this check and taking the box.
@@ -455,6 +468,12 @@ class Gate:
         for waiter in waiters:
             if not waiter.done():
                 waiter.set_result(None)
+        if self._swap_timer is not None:
+            self._swap_timer.cancel()
+            self._swap_timer = None
+        if len(self._due()) < len(self._queue):
+            # Nothing calls when the owner has been quiet long enough, or his models are back.
+            self._swap_timer = asyncio.get_running_loop().call_later(SWAP_POLL_S, self._pump)
         if self._leased or self._running is not None or not self._queue:
             return
         after = self._turns_after()
@@ -462,7 +481,7 @@ class Gate:
         if self._owners and not turn:
             return
         held = self.held()
-        ready = [t for t in self.order() if not (held and t.swap)]
+        ready = [t for t in self.order() if not (held and t.swap) and not t.waits_owner()]
         if not ready:
             return
         ticket = ready[0]
@@ -474,11 +493,12 @@ class Gate:
         self._watch = asyncio.get_running_loop().create_task(self._yield_to_gpu(ticket.cancel))
         ticket.ready.set_result(None)
 
-    def enqueue_guest(self, login: str = "", swap: bool = False) -> Ticket:
+    def enqueue_guest(self, login: str = "", swap: bool = False,
+                      owner_wait: Callable[[], float] | None = None) -> Ticket:  # fmt: skip
         """Join the queue; `admitted` waits for the turn. A `swap` ticket also waits while a
-        job holds the box (`hold`)."""
+        job holds the box (`hold`), and while `owner_wait` says the owner uses it."""
         ticket = Ticket(login, next(self._seq), asyncio.get_running_loop().create_future(),
-                        swap=swap)  # fmt: skip
+                        swap=swap, owner_wait=owner_wait)  # fmt: skip
         self._queue.append(ticket)
         self._pump()
         return ticket
@@ -519,7 +539,13 @@ class Gate:
         """Requests before this one: owner requests and a guest in flight, guests ahead."""
         if ticket not in self._queue:
             return 0
-        return self._owners + (self._running is not None) + self.order().index(ticket)
+        return self._owners_before(ticket) + (self._running is not None) \
+            + self.order().index(ticket)
+
+    def _owners_before(self, ticket: Ticket | None) -> int:
+        """Owner requests ahead; the owner counts as one while a swap waits for him to leave
+        the box, so the friend's app says why it waits."""
+        return self._owners or int(ticket is not None and ticket.waits_owner())
 
     def declare_busy(self, until: float | None, label: str = "",
                      models: Iterable[str] | None = None) -> None:
@@ -541,7 +567,7 @@ class Gate:
         until every guest who was waiting for a model swap has had its answer: that is the gap
         between two cells, and the next cell starts after it."""
         if until is not None:
-            await self._until(lambda: not any(t.swap for t in self._queue)
+            await self._until(lambda: not any(t.swap for t in self._due())
                               and not (self._running is not None and self._running.swap))
         self._held_until = until
         if self._held_timer is not None:
@@ -609,7 +635,7 @@ class Gate:
         ticket, `friends_ahead` is the friends in front of it; without, all those waiting."""
         waiting = self.order()
         return {
-            "owner_requests": self._owners,
+            "owner_requests": self._owners_before(ticket),
             "friend_answered": self._running is not None,
             "friends_ahead": waiting.index(ticket) if ticket in waiting else len(waiting),
             **self._declared(),  # `busy_until` (epoch s): only while a declared end is ahead

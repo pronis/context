@@ -1099,9 +1099,13 @@ class BoxLane:
     def owner_idle(self, name: str, idle_s: float) -> bool:
         """Nothing of the owner's runs or waits on box `name`, and he last used it `idle_s`
         seconds ago or more."""
-        last = self._owner_at.get(name, self._started)
-        return self.gate(name).counts()["owner_requests"] == 0 and \
-            time.monotonic() - last >= idle_s  # fmt: skip
+        return self.owner_wait(name, idle_s) <= 0
+
+    def owner_wait(self, name: str, idle_s: float) -> float:
+        """Seconds until `owner_idle`, if he leaves box `name` alone from now on."""
+        if self.gate(name).counts()["owner_requests"]:
+            return max(idle_s, 1.0)
+        return idle_s - (time.monotonic() - self._owner_at.get(name, self._started))
 
     async def _instances(self, box: Box) -> list[dict]:
         """Every model running on the box now (speech and image ones too), as {"id", "chat"}."""
