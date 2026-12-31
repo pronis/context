@@ -4,6 +4,7 @@ call, so the fake upstream is an httpx transport in this very process (the compo
 from __future__ import annotations
 
 import asyncio
+import functools
 import gzip
 import json
 from collections.abc import AsyncIterator
@@ -18,6 +19,11 @@ from context.app import create_app
 from context.auth import GATEWAY
 from context.cloud import CloudConfig
 from context.config import Config
+
+# Every httpx client reads the whole certificate bundle (6 ms) as it is built, and the tests
+# build thousands that never open a TLS connection: they share one.
+_httpx = httpx._transports.default
+_httpx.create_ssl_context = functools.lru_cache(_httpx.create_ssl_context)
 
 TOKEN = "test-shared-local-token"
 # A fake key against a fake upstream: no real credential is ever needed to test the lane.
