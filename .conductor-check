@@ -31,11 +31,13 @@ fi
 # a quarter of the suite took over 200 s there, and all of it 140 s in memory (2026-12-31). It uses
 # about 150 MB, so only where /dev/shm has 1 GB free and lets a script run (a container's may not).
 mem=""
+# A gate killed outright cannot clean up: its folder goes at a later run, once a day old.
+find /dev/shm -maxdepth 1 -name 'context-gate.*' -user "$(id -u)" -mmin +1440 -exec rm -rf {} + 2>/dev/null || true
 if [ "$(df -Pk /dev/shm 2>/dev/null | awk 'NR == 2 {print $4}')" -ge 1048576 ] 2>/dev/null; then
   mem=$(mktemp -d /dev/shm/context-gate.XXXXXX 2>/dev/null) || mem=""
 fi
 if [ -n "$mem" ]; then
-  trap 'rm -rf "$mem"' EXIT
+  trap 'rm -rf "$mem" || true' EXIT
   trap 'exit 130' INT TERM HUP
   printf '#!/bin/sh\n' >"$mem/runs" && chmod +x "$mem/runs"
   if "$mem/runs" 2>/dev/null; then export TMPDIR="$mem"; fi
