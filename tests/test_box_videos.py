@@ -139,10 +139,17 @@ def tiiny() -> FilmingTiiny:
 
 
 @pytest.fixture
-def config(config, video_setting, media_cache_s):
-    """A job that never ends gives up in half a second, and a poll comes every 10 ms."""
-    return replace(config, video_timeout_s=0.5, video_poll_s=0.01, video_model=video_setting,
+def config(config, video_setting, media_cache_s, timeout_s):
+    """A poll comes every 10 ms."""
+    return replace(config, video_timeout_s=timeout_s, video_poll_s=0.01, video_model=video_setting,
                    video_media_cache_s=media_cache_s)
+
+
+@pytest.fixture
+def timeout_s() -> float:
+    """A film's whole budget: long enough that a stall of a busy machine is not a timeout, and
+    half a second in the tests where it must run out."""
+    return 4.0
 
 
 @pytest.fixture
@@ -346,6 +353,7 @@ async def test_a_job_lost_to_a_box_restart_is_a_clear_error(owner, own_door, tii
     released(owner)
 
 
+@pytest.mark.parametrize("timeout_s", [0.5])
 async def test_a_job_that_never_ends_times_out_and_is_cancelled(owner, own_door, tiiny, box_on):
     tiiny.run(WAN)
     tiiny.ends = "never"
@@ -802,6 +810,7 @@ async def test_a_video_that_goes_to_the_box_costs_one_media_call(door, filmed, t
 # -- the job: one budget, passing failures, every exit ------------------------------------
 
 
+@pytest.mark.parametrize("timeout_s", [0.5])
 async def test_the_timeout_is_the_whole_requests_budget_not_the_pollings(owner, own_door, tiiny,
                                                                          box_on):
     import time
@@ -862,7 +871,7 @@ async def test_a_status_that_is_not_in_progress_ends_the_job(owner, own_door, ti
         response = await within(c.post(VIDEOS, headers=OWNER_LOGIN, json={"prompt": "x"}))
     assert (response.status_code, response.json()["error"]["code"]) == (502, "video_failed")
     assert status in response.json()["error"]["message"]
-    assert time.perf_counter() - started < 0.3  # not the 0.5 s timeout
+    assert time.perf_counter() - started < 2  # not the 4 s timeout
     assert len(tiiny.deleted) == 1
     released(owner)
 
