@@ -40,11 +40,16 @@ if [ -n "$mem" ]; then
   trap 'rm -rf "$mem" || true' EXIT
   trap 'exit 130' INT TERM HUP
   printf '#!/bin/sh\n' >"$mem/runs" && chmod +x "$mem/runs"
-  if "$mem/runs" 2>/dev/null; then export TMPDIR="$mem"; fi
+  if "$mem/runs" 2>/dev/null; then export TMPDIR="$mem"; else rm -rf "$mem"; mem=""; fi
 fi
 set +e
-"$UV" run --no-sync pytest -q -p no:cacheprovider tests
+"$UV" run --no-sync pytest -q -p no:cacheprovider ${mem:+-o tmp_path_retention_policy=failed} tests
 rc=$?
+# A failed test's files are its evidence: they go to disk, in place of the last failed run's.
+kept="${XDG_CACHE_HOME:-$HOME/.cache}/context-gate-failed"
+if [ "$rc" != 0 ] && [ -n "$mem" ] && rm -rf "$kept" && mkdir -p "${kept%/*}" && cp -a "$mem" "$kept"; then
+  echo "the failed tests' files are in $kept"
+fi
 set -e
 if [ "$rc" = 5 ]; then
   echo "FAIL: pytest collected 0 tests from tests/ (exit 5) — a broken import or a bad conftest.py (e.g. a stray collect_ignore) is silently zeroing out an existing suite"

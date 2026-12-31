@@ -68,7 +68,8 @@ class FakeUpstream(httpx.AsyncBaseTransport):
         self.cloud_model: str | None = None
         # An SSE answer for the pass-through lane, used instead of the JSON one when set:
         # a streaming agent gets its usage on a late chunk, not in a whole body.
-        self.cloud_stream: bytes | None = None
+        # A list is one chunk per item.
+        self.cloud_stream: bytes | list[bytes] | None = None
         # OpenRouter gzips a whole answer; True makes this fake do the same.
         self.cloud_gzip = False
         # Seconds a cloud answer takes, so concurrent calls are all in flight together.
@@ -91,10 +92,11 @@ class FakeUpstream(httpx.AsyncBaseTransport):
             if self.cloud_error is not None:
                 raise self.cloud_error
             if self.cloud_stream is not None:
+                stream = self.cloud_stream
                 return httpx.Response(
                     self.cloud_status,
                     headers={"content-type": "text/event-stream"},
-                    content=_chunks([self.cloud_stream]),
+                    content=_chunks(stream if isinstance(stream, list) else [stream]),
                 )
             payload = {
                 "model": self.cloud_model or json.loads(request.content).get("model"),
