@@ -4,6 +4,7 @@ call, so the fake upstream is an httpx transport in this very process (the compo
 from __future__ import annotations
 
 import asyncio
+import functools
 import gzip
 import json
 from collections.abc import AsyncIterator
@@ -18,6 +19,11 @@ from context.app import create_app
 from context.auth import GATEWAY
 from context.cloud import CloudConfig
 from context.config import Config
+
+# Every httpx client reads the whole certificate bundle (6 ms) as it is built, and the tests
+# build thousands that never open a TLS connection: they share one.
+_httpx = httpx._transports.default
+_httpx.create_ssl_context = functools.lru_cache(_httpx.create_ssl_context)
 
 TOKEN = "test-shared-local-token"
 # A fake key against a fake upstream: no real credential is ever needed to test the lane.
@@ -62,7 +68,8 @@ class FakeUpstream(httpx.AsyncBaseTransport):
         self.cloud_model: str | None = None
         # An SSE answer for the pass-through lane, used instead of the JSON one when set:
         # a streaming agent gets its usage on a late chunk, not in a whole body.
-        self.cloud_stream: bytes | None = None
+        # A list is one chunk per item.
+        self.cloud_stream: bytes | list[bytes] | None = None
         # OpenRouter gzips a whole answer; True makes this fake do the same.
         self.cloud_gzip = False
         # Seconds a cloud answer takes, so concurrent calls are all in flight together.
@@ -85,10 +92,11 @@ class FakeUpstream(httpx.AsyncBaseTransport):
             if self.cloud_error is not None:
                 raise self.cloud_error
             if self.cloud_stream is not None:
+                stream = self.cloud_stream
                 return httpx.Response(
                     self.cloud_status,
                     headers={"content-type": "text/event-stream"},
-                    content=_chunks([self.cloud_stream]),
+                    content=_chunks(stream if isinstance(stream, list) else [stream]),
                 )
             payload = {
                 "model": self.cloud_model or json.loads(request.content).get("model"),

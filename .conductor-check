@@ -27,9 +27,34 @@ npx -y prettier@3.9.10 --check --log-level warn "**/*.md"
 if [ ! -d tests ]; then
   echo "OK: ruff; no tests directory yet — nothing to gate"; exit 0
 fi
+# Every test makes its own databases, and on a disk each one waits for the journal: on one laptop
+# a quarter of the suite took over 200 s there, and all of it 140 s in memory (2026-12-31). It uses
+# about 150 MB, so only where /dev/shm has 1 GB free and lets a script run (a container's may not).
+mem=""
+# A gate killed outright cannot clean up: its folder goes at a later run, once a day old.
+find /dev/shm -maxdepth 1 -name 'context-gate.*' -user "$(id -u)" -mmin +1440 -exec rm -rf {} + 2>/dev/null || true
+if [ "$(df -Pk /dev/shm 2>/dev/null | awk 'NR == 2 {print $4}')" -ge 1048576 ] 2>/dev/null; then
+  mem=$(mktemp -d /dev/shm/context-gate.XXXXXX 2>/dev/null) || mem=""
+fi
+if [ -n "$mem" ]; then
+  kept="${XDG_CACHE_HOME:-$HOME/.cache}/context-gate-failed"
+  trap 'rm -rf "$mem" "$kept.$$" || true' EXIT
+  trap 'exit 130' INT TERM HUP
+  printf '#!/bin/sh\n' >"$mem/runs" && chmod +x "$mem/runs"
+  if "$mem/runs" 2>/dev/null; then export TMPDIR="$mem"; else rm -rf "$mem"; mem=""; fi
+fi
 set +e
 "$UV" run --no-sync pytest -q -p no:cacheprovider tests
 rc=$?
+# A failed run's files are its evidence: they go to disk whole, since pytest's own "failed" policy
+# drops those of a test whose fixture broke. The last run's go only once the copy is there; a file
+# cp could not read is named by it, and the rest is kept.
+if [ "$rc" != 0 ] && [ -n "$mem" ]; then
+  mkdir -p "${kept%/*}" && cp -a "$mem" "$kept.$$"
+  if [ -d "$kept.$$" ] && rm -rf "$kept" && mv "$kept.$$" "$kept"; then
+    echo "the failed run's test files are in $kept"
+  fi
+fi
 set -e
 if [ "$rc" = 5 ]; then
   echo "FAIL: pytest collected 0 tests from tests/ (exit 5) — a broken import or a bad conftest.py (e.g. a stray collect_ignore) is silently zeroing out an existing suite"
