@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from functools import partial
 
 import httpx
 import pytest
@@ -34,18 +35,21 @@ END = [b'data: {"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":3,"c
 
 @pytest.fixture
 def waits(monkeypatch) -> list[str]:
-    """Every commit and fsync from here on, on every database opened after this fixture."""
+    """Every commit and fsync from here on, on every database opened after this fixture. A write
+    outside a transaction commits by itself, with no COMMIT to see, so it counts as one."""
     seen: list[str] = []
 
-    def traced(statement: str) -> None:
-        if statement.strip().upper().startswith("COMMIT"):
+    def traced(db: sqlite3.Connection, statement: str) -> None:
+        verb = statement.split(maxsplit=1)[0].upper().rstrip(";")
+        alone = verb in ("INSERT", "UPDATE", "DELETE", "REPLACE") and not db.in_transaction
+        if alone or verb in ("COMMIT", "END"):
             seen.append(statement)
 
     real_connect, real_fsync = sqlite3.connect, os.fsync
 
     def connect(*args, **kwargs):
         db = real_connect(*args, **kwargs)
-        db.set_trace_callback(traced)
+        db.set_trace_callback(partial(traced, db))
         return db
 
     def fsync(fd):

@@ -37,18 +37,23 @@ if [ "$(df -Pk /dev/shm 2>/dev/null | awk 'NR == 2 {print $4}')" -ge 1048576 ] 2
   mem=$(mktemp -d /dev/shm/context-gate.XXXXXX 2>/dev/null) || mem=""
 fi
 if [ -n "$mem" ]; then
-  trap 'rm -rf "$mem" || true' EXIT
+  kept="${XDG_CACHE_HOME:-$HOME/.cache}/context-gate-failed"
+  trap 'rm -rf "$mem" "$kept.$$" || true' EXIT
   trap 'exit 130' INT TERM HUP
   printf '#!/bin/sh\n' >"$mem/runs" && chmod +x "$mem/runs"
   if "$mem/runs" 2>/dev/null; then export TMPDIR="$mem"; else rm -rf "$mem"; mem=""; fi
 fi
 set +e
-"$UV" run --no-sync pytest -q -p no:cacheprovider ${mem:+-o tmp_path_retention_policy=failed} tests
+"$UV" run --no-sync pytest -q -p no:cacheprovider tests
 rc=$?
-# A failed test's files are its evidence: they go to disk, in place of the last failed run's.
-kept="${XDG_CACHE_HOME:-$HOME/.cache}/context-gate-failed"
-if [ "$rc" != 0 ] && [ -n "$mem" ] && rm -rf "$kept" && mkdir -p "${kept%/*}" && cp -a "$mem" "$kept"; then
-  echo "the failed tests' files are in $kept"
+# A failed run's files are its evidence: they go to disk whole, since pytest's own "failed" policy
+# drops those of a test whose fixture broke. The last run's go only once the copy is there; a file
+# cp could not read is named by it, and the rest is kept.
+if [ "$rc" != 0 ] && [ -n "$mem" ]; then
+  mkdir -p "${kept%/*}" && cp -a "$mem" "$kept.$$"
+  if [ -d "$kept.$$" ] && rm -rf "$kept" && mv "$kept.$$" "$kept"; then
+    echo "the failed run's test files are in $kept"
+  fi
 fi
 set -e
 if [ "$rc" = 5 ]; then
