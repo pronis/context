@@ -414,7 +414,7 @@ def in_tmp():
 
 
 async def test_a_confined_program_reaches_the_internet_and_the_door_and_nothing_else(
-    in_tmp, usable, monkeypatch
+    usable, in_tmp, monkeypatch
 ):
     monkeypatch.setenv("OWNER_SECRET", "must-not-be-seen")
     theirs = in_tmp / "theirs"
