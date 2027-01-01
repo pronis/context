@@ -102,6 +102,7 @@ from context.ledger import (
     CloudCall,
     Ledger,
     local_today,
+    total,
 )
 from context.memory import bridge, mcp_server
 from context.modeltier import CARD_ALIASES, cleared, params_b, ranking
@@ -551,7 +552,7 @@ def create_app(
     store = TranscriptStore(config.db_path)
     scroll = ScrollStore(config.db_path, window_tokens=config.window_tokens)
     juice = JuiceStash(config.db_path)
-    ledger = Ledger(config.db_path)
+    ledger = Ledger(config.db_path, config.spend_dir)
     guest_usage = GuestUsage(config.db_path)
     client = upstream_client or httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10.0))
     # Shared with the guest door (guests.py): it is how the door sees the owner's requests.
@@ -781,6 +782,7 @@ def create_app(
         elif chain.truncated:
             logger.warning("cloud_calls ledger chain truncated: newest rows are missing")
         caps = caps_now()
+        others = ledger.other_boxes()
         return JSONResponse(
             {
                 "caps": {
@@ -788,8 +790,11 @@ def create_app(
                     "per_task_usd": caps.per_task_usd,
                     "per_month_usd": caps.per_month_usd,
                 },
-                "spent_today_usd": ledger.spent_today(),
-                "spent_this_month_usd": ledger.spent_this_month(),
+                # What the caps are judged on: this box plus the owner's others, listed below.
+                "spent_today_usd": ledger.spent_today() + total(others, "spent_today_usd"),
+                "spent_this_month_usd": ledger.spent_this_month()
+                + total(others, "spent_this_month_usd"),
+                "other_boxes": others,
                 "configured": config.cloud.configured,
                 "allow_auto": config.cloud.allow_auto,
                 "routes": [

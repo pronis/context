@@ -11,6 +11,8 @@ from context import pronis
 from context.auth import GATEWAY
 from context.cloud import CloudConfig
 from context.egress import Privacy
+from context.guest_confine import pronis_root
+from context.memory.proposals import shared_folder
 from context.tokenjuice import FLOOR_BYTES
 
 DEFAULT_PORT = 18701
@@ -57,6 +59,11 @@ CONCEPT_LEXICAL = "lexical"
 KNOWN_CONCEPT_SOURCES = (CONCEPT_LEXICAL,)
 
 
+def shared_spend_dir() -> Path:
+    """Where the owner's boxes tell each other what they spent (`ledger.Ledger`)."""
+    return shared_folder(pronis_root()) / "spend"
+
+
 class ConfigError(RuntimeError):
     """The sidecar cannot start with the configuration it was given."""
 
@@ -67,6 +74,8 @@ class Config:
     # principal name -> that caller's own secret. Authorization reads the name.
     tokens: Mapping[str, str]
     db_path: Path
+    # None keeps this box's cloud spend to itself (`shared_spend_dir`).
+    spend_dir: Path | None = None
     host: str = "127.0.0.1"
     port: int = DEFAULT_PORT
     guest_port: int = DEFAULT_GUEST_PORT
@@ -227,6 +236,7 @@ class Config:
             upstream=pronis.env_in(env, "PRONIS_CONTEXT_UPSTREAM", DEFAULT_UPSTREAM).rstrip("/"),
             tokens=read_tokens(token_dir, token_file),
             db_path=db_path,
+            spend_dir=shared_spend_dir(),
             host=pronis.env_in(env, "PRONIS_CONTEXT_HOST", "127.0.0.1"),
             port=int(pronis.env_in(env, "PRONIS_CONTEXT_PORT", DEFAULT_PORT)),
             guest_port=int(pronis.env_in(env, "PRONIS_GUEST_PORT", DEFAULT_GUEST_PORT)),

@@ -32,17 +32,26 @@ The second table holds the egress descriptors: one row written *before* each non
 request is sent, resolved afterwards with the model that actually answered. The two halves
 are one row on purpose — a descriptor whose promise was never checked against the answer is
 the failure this mechanism exists to catch.
+
+The day and month caps are the owner's, not one box's: with a `spend_dir` (a folder Syncthing
+carries between his boxes) each ledger writes its own totals to `<host>.json` there and counts
+the other boxes' files against the caps. Only totals cross, never the database, and each file
+has one writer. The task cap stays local, since a task runs on one box.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
+import os
 import sqlite3
 import threading
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 SENT = "sent"
 BLOCKED = "blocked"
@@ -194,7 +203,8 @@ class Caps:
 
 
 class Ledger:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, spend_dir: Path | None = None) -> None:
+        self._spend_dir = spend_dir
         if str(path) != ":memory:":
             path.parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(path, check_same_thread=False)
@@ -208,6 +218,7 @@ class Ledger:
         # in flight and not only against what has settled.
         self._held: list[tuple[str, float]] = []
         self._held_lock = threading.Lock()
+        self._publish()
 
     def _migrate_row_hash_columns(self) -> None:
         """A database created before the hash chain existed has `cloud_calls` without
@@ -260,7 +271,63 @@ class Ledger:
             (row_count, row_hash),
         )
         self._db.commit()
+        if call.cost_usd:
+            self._publish()
         return int(cursor.lastrowid)
+
+    def _publish(self) -> None:
+        """This box's own totals, where its owner's other boxes read them. A failure is logged and
+        never costs the call: the row is already written."""
+        if self._spend_dir is None:
+            return
+        host = os.uname().nodename
+        target = self._spend_dir / f"{host}.json"
+        tmp = self._spend_dir / f".{host}.json.tmp"
+        try:
+            self._spend_dir.mkdir(exist_ok=True)  # not its parent: no shared folder, one box
+            tmp.write_text(json.dumps({
+                "host": host,
+                "day": local_today().isoformat(),
+                "spent_today_usd": self.spent_today(),
+                "spent_this_month_usd": self.spent_this_month(),
+            }) + "\n", encoding="utf-8")
+            tmp.replace(target)
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            logger.warning("cloud spend not shared with the other boxes: %s", exc)
+
+    def other_boxes(self) -> list[dict]:
+        """What each of the owner's other boxes last said it spent today and this month.
+
+        A file from an earlier day counts nothing today, one from an earlier month nothing at
+        all. One that cannot be read is listed with None and counted as nothing: refusing every
+        call here until another box repairs its file would be worse than that box's own cap.
+        """
+        if self._spend_dir is None:
+            return []
+        today = local_today().isoformat()
+        found = []
+        for path in sorted(self._spend_dir.glob("[!.]*.json")):
+            # A conflict copy repeats a box already counted.
+            if path.stem == os.uname().nodename or ".sync-conflict-" in path.name:
+                continue
+            try:
+                said = json.loads(path.read_text(encoding="utf-8"))
+                spent_day, day, month = str(said["day"]), float(said["spent_today_usd"]), float(
+                    said["spent_this_month_usd"])
+                if not (0 <= day < float("inf") and 0 <= month < float("inf")):
+                    raise ValueError("not an amount")
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                logger.warning("cloud spend of another box unreadable (%s): %s", path.name, exc)
+                day = month = None
+            else:
+                day = day if spent_day == today else 0.0
+                month = month if spent_day[:7] == today[:7] else 0.0
+            found.append({
+                "host": path.stem, "spent_today_usd": day, "spent_this_month_usd": month,
+            })
+        return found
 
     def verify(self) -> ChainStatus:
         """Walk `cloud_calls` in id order, recomputing each row's hash from its own fields
@@ -411,13 +478,14 @@ class Ledger:
 
     def _stop(self, caps: Caps, task: str, estimate: float) -> str | None:
         held = sum(amount for _, amount in self._held)
-        day = self.spent_today() + held
+        others = self.other_boxes()
+        day = self.spent_today() + held + total(others, "spent_today_usd")
         if day + estimate > caps.per_day_usd:
             return (
                 f"daily cloud budget exhausted: ${day:.4f} spent today, this call is worth"
                 f" ${estimate:.4f}, cap is ${caps.per_day_usd:.2f}"
             )
-        month = self.spent_this_month() + held
+        month = self.spent_this_month() + held + total(others, "spent_this_month_usd")
         if month + estimate > caps.per_month_usd:
             return (
                 f"monthly cloud budget exhausted: ${month:.4f} spent this month, this call is"
@@ -430,6 +498,11 @@ class Ledger:
                 f" worth ${estimate:.4f}, cap is ${caps.per_task_usd:.2f}"
             )
         return None
+
+
+def total(boxes: list[dict], field: str) -> float:
+    """One amount summed over `Ledger.other_boxes`, an unreadable box counting nothing."""
+    return sum(box[field] or 0.0 for box in boxes)
 
 
 __all__ = [
@@ -447,4 +520,5 @@ __all__ = [
     "CloudCall",
     "Ledger",
     "local_today",
+    "total",
 ]

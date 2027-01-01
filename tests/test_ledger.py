@@ -5,6 +5,8 @@ and recording."""
 
 from __future__ import annotations
 
+import json
+import os
 import sqlite3
 import time
 from datetime import UTC, datetime
@@ -12,7 +14,7 @@ from datetime import UTC, datetime
 import pytest
 
 from context import ledger as ledger_module
-from context.ledger import SENT, CloudCall, Ledger
+from context.ledger import SENT, Caps, CloudCall, Ledger
 from tests.conftest import TOKEN
 
 
@@ -177,3 +179,69 @@ async def test_the_cap_day_is_the_local_day_the_token_meter_reports(
     assert ledger.spent_this_month() == 1.25
     meter = await client.get("/v1/tokens/spent", headers={"authorization": f"Bearer {TOKEN}"})
     assert meter.json()["day"] == row["day"]
+
+
+def _boxes(tmp_path, monkeypatch):
+    """Two boxes' ledgers over one synced folder, and a switch for which box is running."""
+    shared = tmp_path / "shared" / "spend"
+    shared.parent.mkdir()
+    real = os.uname()
+
+    def on(host: str) -> None:
+        named = type(real)((real[0], host, *real[2:]))
+        monkeypatch.setattr(ledger_module.os, "uname", lambda: named)
+
+    on("laptop")
+    laptop = Ledger(tmp_path / "laptop.db", shared)
+    on("desk")
+    desk = Ledger(tmp_path / "desk.db", shared)
+    return shared, on, laptop, desk
+
+
+def test_the_day_and_month_caps_count_what_the_other_box_spent(tmp_path, monkeypatch):
+    shared, on, laptop, desk = _boxes(tmp_path, monkeypatch)
+    on("laptop")
+    laptop.record(_call(cost_usd=1.50))
+
+    on("desk")
+    desk.record(_call(cost_usd=0.25))
+    assert desk.other_boxes() == [
+        {"host": "laptop", "spent_today_usd": 1.5, "spent_this_month_usd": 1.5}
+    ]
+    assert desk.over_cap(Caps(2.0, 9.0, 9.0), "t1", 0.20) is None
+    assert "daily" in desk.over_cap(Caps(2.0, 9.0, 9.0), "t1", 0.30)
+    assert "monthly" in desk.over_cap(Caps(9.0, 9.0, 2.0), "t1", 0.30)
+    # A task runs on one box: the other's row under the same name is not this task's.
+    assert desk.over_cap(Caps(9.0, 1.0, 9.0), "t1", 0.30) is None
+    # Each file holds its own box's spend only, or the boxes would count each other's in a loop.
+    assert json.loads((shared / "desk.json").read_text())["spent_today_usd"] == 0.25
+    assert desk.spent_today() == 0.25
+
+
+def test_another_boxs_old_or_broken_file_is_never_read_as_todays_spend(tmp_path, monkeypatch):
+    shared, on, _, desk = _boxes(tmp_path, monkeypatch)
+    monkeypatch.setattr(ledger_module, "_now", lambda: datetime(2027, 1, 15, 12, tzinfo=UTC))
+
+    def said(name: str, day: str) -> None:
+        (shared / name).write_text(json.dumps(
+            {"host": "x", "day": day, "spent_today_usd": 1.0, "spent_this_month_usd": 3.0}))
+
+    said("laptop.json", "2027-01-14")
+    said("laptop.sync-conflict-A.json", "2027-01-15")
+    said("old.json", "2026-12-31")
+    (shared / "torn.json").write_text('{"day": "2027-')
+    (shared / "nan.json").write_text(
+        '{"day": "2027-01-15", "spent_today_usd": NaN, "spent_this_month_usd": 1}')
+
+    assert {b["host"]: (b["spent_today_usd"], b["spent_this_month_usd"])
+            for b in desk.other_boxes()} == {
+        "laptop": (0.0, 3.0), "old": (0.0, 0.0), "torn": (None, None), "nan": (None, None)}
+    assert desk.over_cap(Caps(1.0, 1.0, 4.0), "t1", 0.5) is None
+    assert "monthly" in desk.over_cap(Caps(9.0, 9.0, 3.2), "t1", 0.5)
+
+
+def test_a_box_with_no_shared_folder_still_records(tmp_path):
+    ledger = Ledger(tmp_path / "ledger.db", tmp_path / "absent" / "spend")
+    ledger.record(_call(cost_usd=0.5))
+    assert (ledger.spent_today(), ledger.other_boxes()) == (0.5, [])
+    assert not (tmp_path / "absent").exists()

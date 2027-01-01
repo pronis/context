@@ -14,6 +14,7 @@ import httpx
 import pytest
 
 from context import cloud as cloud_module
+from context import config as config_module
 from context import guest_confine, pronis
 from context.app import create_app
 from context.auth import GATEWAY
@@ -182,6 +183,14 @@ def caps_file(tmp_path, monkeypatch) -> Path:
     """
     path = tmp_path / "cloud-caps.json"
     monkeypatch.setattr(cloud_module, "CAPS_FILE", path)
+    return path
+
+
+@pytest.fixture(autouse=True)
+def spend_dir(tmp_path, monkeypatch) -> Path:
+    """No test writes this box's spend into the folder the owner's other boxes read."""
+    path = tmp_path / "shared" / "spend"
+    monkeypatch.setattr(config_module, "shared_spend_dir", lambda: path)
     return path
 
 

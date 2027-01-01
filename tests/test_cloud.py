@@ -26,7 +26,7 @@ from context.cloud import (
     read_api_key,
 )
 from context.egress import CLOUD_EXCLUDED_PROVENANCE, redact_secrets
-from context.ledger import BLOCKED, ESTIMATE, FAILED, SENT, UPSTREAM
+from context.ledger import BLOCKED, ESTIMATE, FAILED, SENT, UPSTREAM, local_today
 from context.scroll import ScrollStore
 from tests.conftest import CLOUD_KEY, TOKEN
 
@@ -81,6 +81,26 @@ async def test_the_ledger_endpoint_reports_the_calls_the_caps_and_the_pinned_tab
     assert body["caps"]["per_day_usd"] > 0
     assert {"purpose": "reason", "model": "deepseek/deepseek-v4-pro-0813"} in body["routes"]
     assert len(body["calls"]) == 1
+
+
+async def test_a_call_is_refused_on_what_the_owners_other_box_spent(config, upstream, tmp_path):
+    spend = tmp_path / "spend"
+    spend.mkdir()
+    (spend / "other-box.json").write_text(json.dumps({
+        "host": "other-box", "day": local_today().isoformat(),
+        "spent_today_usd": 4.99, "spent_this_month_usd": 6.0}))
+    app = create_app(replace(config, spend_dir=spend), httpx.AsyncClient(transport=upstream))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        refused = await escalated(client)
+        body = (await client.get("/v1/cloud/ledger", headers=AUTH)).json()
+
+    assert refused.status_code == 402
+    assert "daily" in refused.json()["error"]["message"]
+    assert body["spent_today_usd"] == pytest.approx(4.99)
+    assert body["spent_this_month_usd"] == pytest.approx(6.0)
+    assert body["other_boxes"] == [
+        {"host": "other-box", "spent_today_usd": 4.99, "spent_this_month_usd": 6.0}]
 
 
 async def test_the_ledger_endpoint_needs_the_shared_local_token(client):
