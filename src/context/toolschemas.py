@@ -1,9 +1,10 @@
 """Progressive tool schema loading (B2): tools group into skills by name — the part
 before the first "__" (MCP-style, e.g. `git__commit`), or the whole name when there is
 none. A tool keeps its full schema until it has itself been called in this request's own
-history; then it keeps only a name and the first line of its description — no
-parameters — unless the latest user turn plainly names its skill. A sibling's call
-never strips it: a first `edit` after a `read` would be made blind (D.37, amended).
+history; then its description is cut to the first line, unless the latest user turn
+plainly names its skill. Its `parameters` always stay: without them the second call came
+back as `{}` (2026-12-22, one real call per tool and then hundreds of empty ones). A
+sibling's call never compacts it (D.37, amended).
 
 Compaction starts only once this request's history carries a tool call of its own. A
 model that has never been handed a schema cannot call the tool it names correctly:
@@ -63,10 +64,10 @@ def compact_tools(
     tools: list[dict] | None, messages: list[dict], *, force: bool = False
 ) -> list[dict] | None:
     """`tools` as the model should see them this turn: a tool already called, and not
-    named by the latest user turn, keeps only a name and the first line of its description.
+    named by the latest user turn, keeps its parameters and the first line of its description.
 
-    `force` compacts every tool, called or not, even in a request that has landed no
-    tool call yet — `retry.py`'s last resort, where the alternative to a blind call is
+    `force` cuts every tool to a name and that line, called or not, even in a request that has
+    landed no tool call yet — `retry.py`'s last resort, where the alternative to a blind call is
     no answer at all.
     """
     if not tools:
@@ -92,15 +93,9 @@ def compact_tools(
         if skill_of(name) in mentioned or (name not in called and not force):
             out.append(tool)
             continue
-        out.append(
-            {
-                "type": "function",
-                "function": {
-                    "name": name,
-                    "description": _one_line(function.get("description", "")),
-                },
-            }
-        )
+        kept = {"name": name} if force else function
+        line = _one_line(function.get("description", ""))
+        out.append({"type": "function", "function": {**kept, "description": line}})
     return out
 
 

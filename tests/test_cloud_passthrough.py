@@ -56,6 +56,25 @@ async def test_the_agents_own_body_reaches_the_cloud_with_its_tools_and_its_stre
     assert upstream.requests == []
 
 
+async def test_a_long_agent_run_keeps_every_tool_whole(client, upstream):
+    """The share is measured on the local model's window, which says nothing about a cloud
+    model's: past it, a called tool lost its parameters and the agent's next call was `{}`."""
+    tools = [{"type": "function", "function": {
+        "name": "edit", "description": "Edit a file.\nDetail the agent relies on.",
+        "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}}}]
+    messages = [
+        {"role": "user", "content": "word " * 6000},  # past half the fixture's 8192 window
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "c1", "type": "function",
+             "function": {"name": "edit", "arguments": '{"path": "a.py"}'}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "done"},
+    ]
+    await coded(client, {**BODY, "messages": messages, "tools": tools})
+
+    (sent,) = upstream.cloud_bodies()
+    assert sent["tools"] == tools
+
+
 async def test_a_model_the_lane_does_not_name_goes_to_the_local_upstream(client, upstream):
     """The allowlist is what keeps this from being a way out of the box for anything: a
     body naming any other model is forwarded locally, exactly as before."""

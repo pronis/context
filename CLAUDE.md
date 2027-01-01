@@ -11,7 +11,7 @@ The composition's context and cloud lane: the OpenAI-compatible proxy on 18701, 
 - The caps a call is judged against are `caps_now()` — the dial's `~/.config/pronis/cloud-caps.json` over `config.cloud.*`, field by field, per request; a test must point `cloud.CAPS_FILE` at `tmp_path` or it reads the owner's live caps.
 - A test that isolates the token file must isolate the token store too: `TOKEN_FILE`/`--token-file` alone leaves `~/.config/pronis/tokens/<principal>` answering, and the fail-closed path under test never runs.
 
-- `compact_tools` strips a tool's `parameters` only once that tool has itself been called in the request's own history (D.37, amended 2026-10-21); a sibling's call leaves it whole, and nothing re-sends a schema once stripped (`toolschemas.py`, `retry.py` forces it anyway as a last resort). It runs only past `PRONIS_TOOL_COMPACT_SHARE` of the window, so the prefix llama-server caches holds still between steps (D.112).
+- `compact_tools` cuts a tool's description to one line only once that tool has itself been called in the request's own history (D.37, amended 2026-10-21 and 2027-01-01); its `parameters` always stay, because a model calls a tool without them with `{}` (only `retry.py`'s last resort drops them). It never touches a pass-through cloud model's request, and runs only past `PRONIS_TOOL_COMPACT_SHARE` of the window, so the prefix llama-server caches holds still between steps (D.112).
 
 - `guest_engines.TOOLS` mirrors the core of engine's `GUEST_TOOLS` (`frontend/src-tauri/src/lib.rs`), which pronis `machine/evals/test_tool_choice_eval.py` pins; change all three together.
 

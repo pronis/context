@@ -1561,7 +1561,7 @@ def create_app(
             # source says this request needs; instruction tiering (opt-in,
             # config.instruction_tier) renders every caller-marked block at the tier this
             # request's model resolves to; progressive tool schemas (B2) send only matched
-            # or already-used tools in full, the rest a name and one line; the double shot
+            # or not-yet-used tools in full, the rest with a one-line description; the double shot
             # (opt-in, config.doubleshot_when) rewrites the outgoing user prompt — through
             # the same egress fence as an escalation, since it is one. Only what is
             # forwarded from here changes.
@@ -1608,7 +1608,11 @@ def create_app(
                 # compaction waits until the window needs it (D.112).
                 size = tracked_tokens + len(json.dumps(payload["tools"])) // 4
                 window = box_window(model) or scroll.window_tokens
-                if size > window * config.tool_compact_share:
+                # A pass-through cloud model has its own window, far past this card's.
+                if (
+                    size > window * config.tool_compact_share
+                    and not cloud_config.passes_through(model)
+                ):
                     payload["tools"] = compact_tools(payload["tools"], messages)
                     payload_changed = True
             if (
