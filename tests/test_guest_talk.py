@@ -166,21 +166,26 @@ def test_only_the_talk_kinds_leave_the_door(door, surface):
     ]
 
 
+STAR = {"type": "prospects.star", "url": "https://n.example/a", "starred": True}
+
+
 def test_the_events_and_news_page_crosses_the_door_and_steers_nothing(door, surface):
-    """The phone's Events and news page (the prospects addon): its list, its answer and the
-    news cross; the addon's sources, its log and its edits stay the cockpit's."""
+    """The phone's Events and news page (the prospects addon): its list, its answer, the
+    news and its stars cross; the addon's sources, its log and its edits stay the cockpit's."""
     with open_talk(door) as phone:
         for kind in ("prospects.sources", "prospects.log", "prospects.source.add",
                      "prospects.focus.update", "prospects.categories.update"):
             phone.send_text(json.dumps({"type": kind, "url": "https://x.example/"}))
         phone.send_text(json.dumps({"type": "prospects.suggestions"}))
         phone.send_text(json.dumps({"type": "prospects.answer", "id": "e1", "status": "accepted"}))
-        phone.send_text(json.dumps({"type": "prospects.news"}))
-        surface.wait_for(4)
+        phone.send_text(json.dumps({"type": "prospects.news", "range": "week"}))
+        phone.send_text(json.dumps(STAR))
+        surface.wait_for(5)
     assert [json.loads(f) for f in surface.got[1:]] == [
         {"type": "prospects.suggestions"},
         {"type": "prospects.answer", "id": "e1", "status": "accepted"},
-        {"type": "prospects.news"},
+        {"type": "prospects.news", "range": "week"},
+        STAR,
     ]
 
 

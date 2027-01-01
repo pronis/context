@@ -91,6 +91,7 @@ TALK_KINDS = frozenset(
         "approval", "chat", "chat.regenerate", "chat.stop", "resync",
         "talk.delete", "talk.list", "talk.new", "talk.open",
         "prospects.suggestions", "prospects.answer", "prospects.news",
+        "prospects.star",
     }  # fmt: skip
 )
 TALK_FRAME_BYTES = 256 * 1024
