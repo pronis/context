@@ -6,6 +6,8 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import shutil
+import subprocess
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -16,6 +18,7 @@ import pytest
 import context
 import tests.test_box_images as images
 import tests.test_box_lane as lane
+from context import boxes as boxes_module
 from context import guests as guest_module
 from tests.test_box_images import OWNER_LOGIN, ZIMAGE, DrawingTiiny, with_media_cap
 from tests.test_box_lane import KEY, OWNER, QWEN
@@ -939,3 +942,41 @@ async def test_a_clip_longer_than_the_model_makes_is_refused_in_words(owner, own
     assert response.status_code == 400
     assert response.json()["error"]["message"] == "the box makes videos of at most 5 seconds"
     assert not made(tiiny)
+
+
+def _header_seconds(clip: bytes) -> float:
+    """What a phone's gallery reads: the length in the movie header (`mvhd`, version 0)."""
+    at = clip.index(b"mvhd") + 4
+    scale, length = (int.from_bytes(clip[at + n:at + n + 4], "big") for n in (12, 16))
+    return length / scale
+
+
+@pytest.fixture(scope="module")
+def fragmented(tmp_path_factory) -> bytes:
+    """A clip as the Tiiny makes them: in fragments, under a header that says 0 s."""
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("needs ffmpeg")
+    path = tmp_path_factory.mktemp("clip") / "box.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=d=2:s=64x64:r=12",
+                    "-c:v", "mpeg4", "-movflags", "+frag_keyframe+empty_moov", str(path)],
+                   check=True)  # fmt: skip
+    clip = path.read_bytes()
+    assert b"moof" in clip and _header_seconds(clip) == 0
+    return clip
+
+
+async def test_a_video_says_how_long_it_is(owner, own_door, tiiny, box_on, fragmented):
+    """A phone's gallery showed a five second clip as 59:59."""
+    tiiny.run(WAN)
+    tiiny.clip = fragmented
+    async with talk(own_door) as c:
+        response = await within(c.post(VIDEOS, headers=OWNER_LOGIN, json={"prompt": "x"}))
+    assert response.status_code == 200
+    assert b"moof" not in response.content and _header_seconds(response.content) == 2.0
+
+
+async def test_a_clip_that_cannot_be_rewritten_is_sent_as_it_came(monkeypatch, fragmented):
+    broken = fragmented[:40] + b"moof"
+    assert await boxes_module.with_length(broken) == broken
+    monkeypatch.setattr(boxes_module, "FFMPEG", "no-such-ffmpeg")
+    assert await boxes_module.with_length(fragmented) == fragmented

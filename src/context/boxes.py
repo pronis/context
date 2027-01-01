@@ -583,6 +583,37 @@ async def as_wav(data: bytes) -> bytes:
     return b"RIFF" + size(len(out) - 8) + out[8:at + 4] + size(len(out) - at - 8) + out[at + 8:]
 
 
+async def with_length(clip: bytes) -> bytes:
+    """The MP4 with its length in its header. tiiny: a clip comes in fragments with a header that
+    says 0 s, which a player works out and a phone's gallery shows as 59:59 (2026-12-30). Nothing
+    is encoded again; a clip ffmpeg cannot rewrite, or a machine without it, keeps the original."""
+    if b"moof" not in clip:
+        return clip
+    with tempfile.TemporaryDirectory(prefix="pronis-video-") as folder:
+        made, whole = Path(folder, "made.mp4"), Path(folder, "whole.mp4")
+        made.write_bytes(clip)
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                FFMPEG, "-v", "error", "-i", str(made), "-c", "copy", "-movflags", "+faststart",
+                str(whole), stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)  # fmt: skip
+        except FileNotFoundError:
+            logger.warning("a video keeps a header without its length: ffmpeg is not installed")
+            return clip
+        try:
+            failed = await asyncio.wait_for(proc.wait(), CONVERT_TIMEOUT_S) != 0
+        except TimeoutError:
+            failed = True
+        finally:
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+        if failed or not whole.is_file():
+            logger.warning("a video keeps a header without its length: ffmpeg could not rewrite it")
+            return clip
+        return whole.read_bytes()
+
+
 class ImageError(Exception):
     """An image the box could not describe; `response` is what the caller returns."""
 
@@ -1779,7 +1810,8 @@ class BoxLane:
             clip = await ask("/content")
             if clip.status_code != 200 or clip.content[4:8] != b"ftyp":
                 return _error(502, f"{name} answered with no video", "box_error")
-            return Response(clip.content, status_code=200, media_type="video/mp4")
+            whole = await with_length(clip.content)
+            return Response(whole, status_code=200, media_type="video/mp4")
         except httpx.HTTPError:
             return _error(502, f"{name} did not answer; is it plugged in?", "video_lost")
         finally:
