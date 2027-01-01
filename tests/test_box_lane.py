@@ -997,9 +997,12 @@ async def test_the_window_a_model_name_reaches_is_the_boxs_and_never_wakes_llama
 async def test_a_long_chat_for_this_card_still_compacts_its_tool_schemas(owner, llama, boxes_file):
     async with talk(owner) as c:
         long_chat = _long_history_after_a_grep("some-gguf")
+        long_chat["tools"][0]["function"]["description"] = "Search files.\nMore detail."
         response = await within(c.post(CHAT, json=long_chat, headers=OWNER))
     assert response.status_code == 200
-    assert "properties" not in json.dumps(json.loads(llama.chats[-1].content)["tools"])
+    grep = json.loads(llama.chats[-1].content)["tools"][0]["function"]
+    assert grep["description"] == "Search files."
+    assert grep["parameters"]["properties"] == {"pattern": {"type": "string"}}
 
 
 # -- a picture goes where it can be read -------------------------------------------------

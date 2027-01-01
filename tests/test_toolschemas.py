@@ -76,12 +76,18 @@ def _by_name(tools):
     return {t["function"]["name"]: t for t in tools}
 
 
-def test_a_tool_that_has_been_called_compacts_to_name_and_one_line():
+def test_a_tool_that_has_been_called_keeps_its_parameters_and_one_line():
+    """Without `parameters` the second call came back as `{}`: 2026-12-22, Strix on
+    deepseek-v4.1-flash made one real call per tool and then up to 471 empty ones a run."""
     messages = [*_called("git__commit"), {"role": "user", "content": "what time is it"}]
     out = _by_name(compact_tools(TOOLS, messages))
     assert out["git__commit"] == {
         "type": "function",
-        "function": {"name": "git__commit", "description": "Commit staged changes."},
+        "function": {
+            "name": "git__commit",
+            "description": "Commit staged changes.",
+            "parameters": TOOLS[0]["function"]["parameters"],
+        },
     }
 
 
@@ -110,11 +116,13 @@ def test_the_last_resort_compacts_a_request_that_has_called_nothing():
 
 
 def test_a_called_tool_named_in_the_latest_user_turn_stays_in_full():
+    tools = [TOOLS[0], {**TOOLS[2], "function": {
+        **TOOLS[2]["function"], "description": "Full-text search.\nMore detail."}}]
     messages = [*_called("git__commit"), *_called("vault__search"),
                 {"role": "user", "content": "please run git status for me"}]
-    out = _by_name(compact_tools(TOOLS, messages))
+    out = _by_name(compact_tools(tools, messages))
     assert out["git__commit"] == TOOLS[0]
-    assert out["vault__search"] != TOOLS[2]  # called, not mentioned: compacted
+    assert out["vault__search"] != tools[1]  # called, not mentioned: compacted
 
 
 def test_only_the_latest_user_turn_is_read_for_a_match():
@@ -161,4 +169,6 @@ async def test_a_small_request_keeps_a_called_tools_schema(client, upstream):
 async def test_a_request_past_the_share_still_compacts(client, upstream):
     # The fixture's window is the 8192-token default; ~6000 words of turn put it past half.
     tools = await _forwarded_tools(client, upstream, _step("word " * 6000))
-    assert "parameters" not in {t["function"]["name"]: t for t in tools}["git__commit"]["function"]
+    commit = {t["function"]["name"]: t for t in tools}["git__commit"]["function"]
+    assert commit["description"] == "Commit staged changes."
+    assert commit["parameters"] == TOOLS[0]["function"]["parameters"]
