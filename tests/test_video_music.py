@@ -15,6 +15,7 @@ import pytest
 
 import context.boxes as boxes
 import tests.test_box_lane as lane
+from context.__main__ import calls_in_flight
 from context.config import Config
 from tests.test_box_images import OWNER_LOGIN, ZIMAGE
 from tests.test_box_lane import OWNER, QWEN
@@ -55,6 +56,7 @@ class ScoringTiiny(FilmingTiiny):
         self.beside: list[set[str]] = []  # what ran while it composed
         self.music_status = 200
         self.music_hangs = False
+        self.slow: list[str] = []  # calls, by the end of their path, the box is too slow for once
 
     def names(self) -> set[str]:
         return {r["model_id"] for r in self.running}
@@ -65,6 +67,10 @@ class ScoringTiiny(FilmingTiiny):
             self.running.remove(next(r for r in self.running if SHARE.get(r["model_id"], 0)))
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        late = next((s for s in self.slow if request.url.path.endswith(s)), None)
+        if late:
+            self.slow.remove(late)
+            raise httpx.ReadTimeout("slow")
         if request.url.path != boxes.MUSIC_PATH:
             return await super().handle_async_request(request)
         request.read()
@@ -105,6 +111,23 @@ async def film(client, headers=OWNER_LOGIN, **body):
     async with talk(client) as c:
         return await asyncio.wait_for(c.post(VIDEOS, headers=headers, json={
             "prompt": "a man walks through fire", "seconds": 2, **body}), 30)
+
+
+def impatient(monkeypatch) -> None:
+    """Music gets 0.2 seconds."""
+    whole = boxes.BoxLane.video
+    monkeypatch.setattr(boxes.BoxLane, "video", lambda *a, **k: whole(
+        *a, **{**k, "music_timeout_s": 0.2}))  # fmt: skip
+
+
+def stops(tiiny, model: str) -> int:
+    return sum(r.url.path == f"/api/v1/models/{model}/stop" for r in tiiny.seen)
+
+
+async def until(true) -> None:
+    async with asyncio.timeout(10):
+        while not true():
+            await asyncio.sleep(0.005)
 
 
 async def tidied(app) -> None:
@@ -167,9 +190,7 @@ async def test_music_that_fails_never_costs_the_film(owner, own_door, tiiny, box
         tiiny.wav = tiiny.wav[:200] + b"\x00" * 400_000
     else:
         tiiny.music_hangs = True
-        whole = boxes.BoxLane._scored
-        monkeypatch.setattr(boxes.BoxLane, "_scored", lambda *a, **k: whole(
-            *a[:8], 0.2, *a[9:], **k))  # fmt: skip
+        impatient(monkeypatch)
     before = tiiny.names()
     response = await film(own_door)
     assert response.status_code == 200
@@ -217,6 +238,104 @@ async def test_a_friend_gets_music_too(door, sharing_file, box_on, tiiny):
     sharing(sharing_file, tick={"videos": True})
     response = await film(door, headers=LOGIN)
     assert response.headers[boxes.MUSIC_HEADER] == "added"
+
+
+async def test_two_videos_at_once_are_made_one_after_the_other(owner, own_door, tiiny, box_on):
+    """The first one's music stops the model the second would be filming with."""
+    before = tiiny.names()
+    both = await asyncio.gather(film(own_door), film(own_door))
+    assert [(r.status_code, r.headers[boxes.MUSIC_HEADER]) for r in both] == [(200, "added")] * 2
+    await tidied(owner)
+    assert tiiny.names() == before
+    released(owner)
+
+
+async def test_a_picture_being_drawn_is_finished_before_its_model_is_stopped(owner, own_door,
+                                                                             tiiny, box_on):
+    tiiny.hold = True
+    async with talk(own_door) as c:
+        picture = asyncio.create_task(c.post("/v1/images/generations", headers=OWNER_LOGIN,
+                                             json={"prompt": "a fox"}))
+        await asyncio.wait_for(tiiny.drawing.wait(), 5)
+        video = asyncio.create_task(film(own_door))
+        await until(lambda: owner.state.boxes.gate("tiiny").pace.snapshot()["waiting"])
+        assert not stops(tiiny, ZIMAGE)
+        tiiny.hold = False
+        tiiny.go.set()
+        assert (await picture).status_code == 200 and (await video).status_code == 200
+    assert stops(tiiny, ZIMAGE) == 1
+
+
+@pytest.mark.parametrize("slow", [f"{ACE}/stop", f"{ZIMAGE}/launch", "/models/running"])
+async def test_one_slow_answer_does_not_leave_the_models_stopped(owner, own_door, tiiny, box_on,
+                                                                 slow):
+    before = tiiny.names()
+    await film(own_door, music="slow strings")
+    tiiny.slow.append(slow)
+    await tidied(owner)
+    assert tiiny.names() == before and not tiiny.slow
+    released(owner)
+
+
+async def test_a_chat_model_chosen_during_the_film_stays(owner, own_door, tiiny, box_on):
+    chosen = "Qwen/Another-Chat"
+    tiiny.installed.append({"id": chosen, "type": "main"})
+    tiiny.hold = True
+    video = asyncio.create_task(film(own_door))
+    await asyncio.wait_for(tiiny.drawing.wait(), 10)
+    loaded = await owner.state.boxes.load("tiiny", chosen)
+    assert loaded.status_code == 200, loaded.body
+    tiiny.go.set()
+    assert (await video).status_code == 200
+    await tidied(owner)
+    assert chosen in tiiny.names() and not {QWEN, ACE, WAN} & tiiny.names()
+
+
+@pytest.mark.parametrize("why", ["too long", "failed"])
+async def test_a_film_that_is_not_made_gives_the_picture_model_back(owner, own_door, tiiny, box_on,
+                                                                    why):
+    before = tiiny.names()
+    if why == "failed":
+        tiiny.ends = "failed"
+    else:
+        tiiny.info_more = {"frames": {"max": 25}, "fps": 24}
+    response = await film(own_door)
+    assert response.status_code == (502 if why == "failed" else 400), response.text
+    await tidied(owner)
+    assert tiiny.names() == before
+    released(owner)
+
+
+async def test_a_busy_box_costs_the_music_and_not_the_film(owner, own_door, tiiny, box_on,
+                                                           monkeypatch):
+    impatient(monkeypatch)
+    tiiny.hold = True
+    video = asyncio.create_task(film(own_door))
+    await asyncio.wait_for(tiiny.drawing.wait(), 10)
+    lane_ = owner.state.boxes
+    free = await lane_.slot(boxes.read_boxes()["tiiny"])  # a long chat holds the box
+    tiiny.go.set()
+    response = await asyncio.wait_for(video, 5)
+    assert response.status_code == 200 and response.headers[boxes.MUSIC_HEADER] == "failed"
+    assert calls_in_flight(owner)  # a restart now would leave the picture model stopped
+    free()
+    await tidied(owner)
+    assert ZIMAGE in tiiny.names() and not calls_in_flight(owner)
+    released(owner)
+
+
+async def test_a_stop_ends_the_put_back_cleanly(owner, own_door, tiiny, box_on):
+    await film(own_door)
+    await owner.state.boxes.close()
+    assert not calls_in_flight(owner)
+    released(owner)
+
+
+async def test_the_model_that_drew_the_first_frame_makes_room_without_music_too(
+        owner, own_door, tiiny, box_on):
+    tiiny.run(EDIT)
+    response = await film(own_door, music=False)
+    assert response.status_code == 200 and stops(tiiny, EDIT) == 1
 
 
 async def test_the_listing_says_videos_get_music(owner, tiiny, box_on):

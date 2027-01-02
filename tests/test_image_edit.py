@@ -4,6 +4,7 @@ edit model, a request with none to its text-to-image model as before."""
 # ruff: noqa: F811  (the imported fixtures are named in the signatures)
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 from dataclasses import replace
@@ -11,6 +12,7 @@ from dataclasses import replace
 import httpx
 import pytest
 
+import context.boxes as boxes
 import tests.test_box_lane as lane
 import tests.test_own_boxes as own
 from tests.test_box_images import (  # noqa: F401  (fixtures)
@@ -196,3 +198,15 @@ async def test_pictures_reach_the_box_on_the_owners_other_computer(
     assert answer.status_code == 200, answer.text
     assert sent_to(tiiny, EDIT_PATH)[0]["images"] == [FIRST]
     assert (await media(mine))["image"].get("references") is True
+
+
+async def test_a_drawing_that_never_ends_is_given_up_on(owner, own_door, tiiny, box_on,
+                                                        monkeypatch):
+    """A read timeout starts again at every byte; the whole drawing has a limit too."""
+    monkeypatch.setattr(boxes, "IMAGE_TIMEOUT", httpx.Timeout(0.1))
+    tiiny.hold = True
+    async with talk(own_door) as c:
+        response = await asyncio.wait_for(c.post(
+            "/v1/images/generations", headers=OWNER_LOGIN, json={"prompt": "a fox"}), 5)
+    assert (response.status_code, response.json()["error"]["code"]) == (504, "image_timeout")
+    assert owner.state.boxes.gate("tiiny").counts()["owner_requests"] == 0

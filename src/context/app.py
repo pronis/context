@@ -2469,6 +2469,7 @@ def create_app(
         try:
             yield
         finally:
+            await box_lane.close()
             await client.aclose()
             store.close()
             scroll.close()

@@ -282,6 +282,8 @@ MAX_SPEECH_CHARS = 4000
 MAX_AUDIO_BYTES = 25 * 1024 * 1024  # OpenAI's own limit for a transcription upload
 SPEECH_FORMATS = frozenset({"mp3", "wav", "opus", "aac", "flac", "pcm"})
 VOICE_START_S = 60.0
+# How often a box that is slow to answer a listing, a stop or a start is asked again.
+BOX_TRIES = 3
 FFMPEG = "ffmpeg"
 CONVERT_TIMEOUT_S = 60.0
 # A sentence end, or a word cut short, run straight into a capitalised word.
@@ -768,7 +770,9 @@ class BoxLane:
         self.gpu = gpu  # `gpu_speech.GpuSpeech`: this card's transcriber, when there is one
         self._gates: dict[str, Gate] = {}
         self._media_kept: dict[tuple, tuple[float, dict]] = {}  # `media` answers, by arguments
-        self._tidying: set[asyncio.Task] = set()  # boxes getting their models back after music
+        self._tidying: set[asyncio.Task] = set()  # boxes getting their models back after a video
+        # One video at a time on a box, until its models are back: each stops models another uses.
+        self._films: dict[str, asyncio.Lock] = {}
         self._video_models: dict[str, str] = {}  # box -> the video model last read from it
         # (box, model) -> its last info: the box says it only while the model runs.
         # shortcut: in memory, so unknown after a restart until the model has run once.
@@ -1723,16 +1727,25 @@ class BoxLane:
             if held is None:
                 return Response(status_code=499)
             release = functools.partial(gate.release_guest, held)
+        async def draw(box: Box) -> httpx.Response:
+            # The read timeout alone restarts at every byte of the edit's stream.
+            async with asyncio.timeout(timeout.read):
+                return await self._client.post(box.url + path, json=body, timeout=timeout,
+                                               headers=self.headers(box), auth=None)  # fmt: skip
+
         try:
-            answer = await self._voice(name, model, person, lambda box: self._client.post(
-                box.url + path, json=body, headers=self.headers(box),
-                timeout=timeout, auth=None), front=guest is not None)  # fmt: skip
+            answer = await self._voice(name, model, person, draw, front=guest is not None)
+        except TimeoutError:
+            return _error(504, f"the picture took more than {timeout.read:g} s on {name}",
+                          "image_timeout")  # fmt: skip
         finally:
             release()
         if answer.status_code != 200:
             return answer
         png = _edited_png(answer.body.decode("utf-8", "replace")) if pictures else answer.body
         if not png.startswith(PNG_MAGIC):
+            if pictures and len(answer.body) < 2000:  # the stream's own reason, never a picture
+                logger.warning("%s drew nothing from pictures: %s", name, answer.body)
             return _error(502, f"{name} answered with no image", "box_error")
         return JSONResponse({"created": int(time.time()),
                              "data": [{"b64_json": base64.b64encode(png).decode()}]})
@@ -1801,7 +1814,7 @@ class BoxLane:
         if not model and rows is None:
             return _error(503, f"{name} did not answer, or is locked; is it plugged in?",
                           "box_unreachable")  # fmt: skip
-        picked, status = _video_choice(rows, model)
+        picked, _ = _video_choice(rows, model)
         if not picked:
             return _error(404, NO_VIDEO_MODEL, "no_video_model")
         model = picked
@@ -1820,22 +1833,41 @@ class BoxLane:
             if held is None:
                 return Response(status_code=499)
             release = functools.partial(gate.release_guest, held)
-        began = time.monotonic()  # the wait in line is not part of `timeout_s`
         scored = bool(music) and _holds(rows, music_model) and shutil.which(FFMPEG) is not None
+        box, film, free = read_boxes().get(name), None, None
+        before: dict[str, bool] = {}  # what runs now, and whether it chats: it comes back
+        ran: dict[str, bool] = {}
+        stopped = False
+        lock = self._films.setdefault(name, asyncio.Lock())
         try:
-            # Read before the film's model pushes others out: they come back after the music. Not
-            # `edit_model`: it only drew the first frame, and is too big to leave the chat room.
-            ran = await self._running_ids(name) if scored else set()
-            before = ran - {edit_model}
-            if model not in ran:  # the picture models go first, or the box may drop the chat's
-                for drawer in ran & {image_model, edit_model}:
-                    with contextlib.suppress(httpx.HTTPError):
-                        await self._post(read_boxes()[name],
-                                         f"/api/v1/models/{quote(drawer, safe='')}/stop", {})
+            await lock.acquire()
+        except BaseException:
+            release()
+            raise
+        try:
+            if box is not None and box.kind != "openai" and box_key(name):
+                # Under the slot, so a picture being drawn for someone else is finished first.
+                hold = await self.slot(box, guest is not None, person=person)
+                try:
+                    ran = await self._read_running(box)
+                    # Not `edit_model`: it only drew the first frame, and leaves the chat no room.
+                    before = {m: chats for m, chats in ran.items() if m != edit_model}
+                    # The picture models go first, or the box may drop the chat's for the film's.
+                    # Without music nothing comes back, so only the one too big to stay goes.
+                    if model not in ran:
+                        for drawer in ran.keys() & ({image_model, edit_model} if scored
+                                                    else {edit_model}):  # fmt: skip
+                            stopped = True
+                            await self._stop(box, drawer)
+                except (httpx.HTTPError, ValueError, AttributeError) as exc:
+                    logger.warning("%s: its models were not read before a video: %s", name, exc)
+                finally:
+                    hold(worked=stopped)
+            began = time.monotonic()  # the wait in line is not part of `timeout_s`
             info = ...  # not asked for yet (a size was given and no picture)
             if looked or not size:
                 info = await self._video_info(name, model)
-                if info is None and status != "running":
+                if info is None and model not in ran:
                     # Info is readable only while the model runs: start it, then ask again.
                     started = await self._voice(name, model, person, self._info_probe(model),
                                                 front=guest is not None)  # fmt: skip
@@ -1869,70 +1901,115 @@ class BoxLane:
             if not scored or film.status_code != 200 or SOUND_TRACK.search(film.body):
                 return film  # music would replace the clip's own sound
             style = music.strip() if isinstance(music, str) and music.strip() else MUSIC_STYLE
-            return await self._scored(film, name, model, music_model, style, seconds, before,
-                                      music_timeout_s, person, front=guest is not None)  # fmt: skip
+            added = None
+            try:
+                async with asyncio.timeout(music_timeout_s):  # the wait for the slot included
+                    free = await self.slot(box, guest is not None, person=person)
+                    added = await self._scored(film.body, box, model, music_model, style, seconds,
+                                               music_timeout_s)  # fmt: skip
+            except (httpx.HTTPError, TimeoutError, ValueError, AttributeError, OSError) as exc:
+                logger.warning("%s: a video stays silent: %s %s", name, type(exc).__name__, exc)
+            return Response(added or film.body, status_code=200, media_type="video/mp4",
+                            headers={MUSIC_HEADER: "added" if added else "failed"})  # fmt: skip
         finally:
+            made = film is not None and film.status_code == 200
+            if box is not None and (scored or (stopped and not made)):
+                task = asyncio.create_task(
+                    self._tidy(box, {model, music_model}, before, free, lock))  # fmt: skip
+                self._tidying.add(task)
+                task.add_done_callback(self._tidying.discard)
+            else:
+                lock.release()
             release()
 
-    async def _scored(self, film: Response, name: str, film_model: str, model: str, style: str,
-                      seconds: float, before: set[str], timeout_s: float, person: bool,
-                      front: bool) -> Response:  # fmt: skip
-        """`film` with music under it, inside the gate: the film's model is stopped to make room,
-        `model` composes, and what ran `before` the film comes back behind the answer. Music that
-        fails, or takes over `timeout_s`, costs the music and never the film."""
-        box = read_boxes().get(name)
-        if box is None:
-            return film
-        free, added = await self.slot(box, front, person=person), None
-        try:
-            async with asyncio.timeout(timeout_s):
-                await self._post(box, f"/api/v1/models/{quote(film_model, safe='')}/stop", {})
-                if not await self._run(box, model):
-                    raise ValueError(f"{model} did not start")
-                made = await self._client.post(box.url + MUSIC_PATH, json={
-                    "model": model, "config": {
-                        "caption": f"{style}, instrumental, no vocals, polished mix",
-                        "lyrics": "[instrumental]", "seconds_total": MUSIC_SECONDS,
-                        "seed": random.randrange(2**31)},
-                }, headers=self.headers(box), timeout=timeout_s, auth=None)  # fmt: skip
-                if made.status_code != 200 or made.content[:4] != b"RIFF":
-                    raise ValueError(f"the box answered {made.status_code} with no music")
-                added = await with_music(film.body, made.content, seconds)
-                if added is None:
-                    raise ValueError("ffmpeg could not lay it under the film")
-        except (httpx.HTTPError, TimeoutError, ValueError, AttributeError, OSError) as exc:
-            logger.warning("%s: a video stays silent: %s %s", name, type(exc).__name__, exc)
-        finally:
-            task = asyncio.create_task(self._tidy(box, model, before, free))
-            self._tidying.add(task)
-            task.add_done_callback(self._tidying.discard)
-        return Response(added or film.body, status_code=200, media_type="video/mp4",
-                        headers={MUSIC_HEADER: "added" if added else "failed"})  # fmt: skip
+    async def _scored(self, film: bytes, box: Box, film_model: str, model: str, style: str,
+                      seconds: float, timeout_s: float) -> bytes:  # fmt: skip
+        """`film` with music under it, inside the box's slot: the film's model is stopped to make
+        room for `model`, which composes. Raises when there is no music to add."""
+        await self._stop(box, film_model)
+        if not await self._run(box, model, VOICE_START_S):
+            raise ValueError(f"{model} did not start")
+        made = await self._client.post(box.url + MUSIC_PATH, json={
+            "model": model, "config": {
+                "caption": f"{style}, instrumental, no vocals, polished mix",
+                "lyrics": "[instrumental]", "seconds_total": MUSIC_SECONDS,
+                "seed": random.randrange(2**31)},
+        }, headers=self.headers(box), timeout=timeout_s, auth=None)  # fmt: skip
+        if made.status_code != 200 or made.content[:4] != b"RIFF":
+            raise ValueError(f"the box answered {made.status_code} with no music")
+        added = await with_music(film, made.content, seconds)
+        if added is None:
+            raise ValueError("ffmpeg could not lay it under the film")
+        return added
 
-    async def _run(self, box: Box, model: str) -> bool:
-        """Starts `model` on the box and waits until it is listed as running."""
-        deadline = time.monotonic() + VOICE_START_S
+    async def _read_running(self, box: Box) -> dict[str, bool]:
+        """Every model running on the box, and whether it chats. One slow answer is asked again;
+        raises when the box cannot be read."""
+        for left in reversed(range(BOX_TRIES)):
+            try:
+                return {r["id"]: r["chat"] for r in await self._instances(box)}
+            except httpx.HTTPError:
+                if not left:
+                    raise
+                await asyncio.sleep(LOAD_POLL_S)
+        return {}
+
+    async def _stop(self, box: Box, model: str) -> None:
+        for left in reversed(range(BOX_TRIES)):
+            try:
+                await self._post(box, f"/api/v1/models/{quote(model, safe='')}/stop", {})
+                return
+            except httpx.HTTPError:
+                if not left:
+                    raise
+                await asyncio.sleep(LOAD_POLL_S)
+
+    async def _run(self, box: Box, model: str, within_s: float) -> bool:
+        """Starts `model` on the box and waits until it is listed as running; False when it is
+        not within `within_s`, or when the box refuses it each time."""
+        deadline, refused = time.monotonic() + within_s, 0
         while model not in await self._running_ids(box.name):
-            if time.monotonic() > deadline:
+            if time.monotonic() > deadline or refused >= BOX_TRIES:
                 return False
             # Asked again each time: tiiny drops a launch sent while another model loads.
-            await self._start(box, model)
+            with contextlib.suppress(httpx.HTTPError):  # a slow answer: the listing says the rest
+                refused = refused + 1 if (await self._start(box, model)).status_code >= 400 else 0
             await asyncio.sleep(LOAD_POLL_S)
         return True
 
-    async def _tidy(self, box: Box, music_model: str, before: set[str], free: Callable) -> None:
-        """Stops the music model and starts again what ran `before` the film; holds the box's
-        slot meanwhile, so the next request finds its model there."""
+    async def _tidy(self, box: Box, used: set[str], before: dict[str, bool],
+                    free: Callable | None, lock: asyncio.Lock) -> None:  # fmt: skip
+        """Stops the models a video `used` and starts again what ran `before` it, the chat model
+        first; holds the box's slot meanwhile, so the next request finds its model there, and
+        lets the next video begin. A chat model chosen during the video stays, alone."""
         try:
-            if music_model not in before:
-                await self._post(box, f"/api/v1/models/{quote(music_model, safe='')}/stop", {})
-            for model in sorted(before - await self._running_ids(box.name)):
-                if not await self._run(box, model):
+            free = free or await self.slot(box, front=True)
+            now = await self._read_running(box)
+            for model in (used - before.keys()) & now.keys():
+                await self._stop(box, model)
+            if any(chats and m not in before and m not in used for m, chats in now.items()):
+                logger.info("%s: its chat model changed during a video; left as it is", box.name)
+                return
+            for model in sorted(before.keys() - now.keys(), key=lambda m: not before[m]):
+                if not await self._run(box, model, LOAD_SECONDS):
                     logger.warning("%s: %s did not come back after a video", box.name, model)
         except (httpx.HTTPError, ValueError, AttributeError) as exc:
             logger.warning("%s: its models did not all come back: %s", box.name, exc)
         finally:
-            free()
+            if free is not None:
+                free()
+            lock.release()
+
+    def tidying(self) -> bool:
+        """Whether a box is getting its models back after a video."""
+        return bool(self._tidying)
+
+    async def close(self) -> None:
+        """Ends the put-backs under way, before the client they use is closed: a model left
+        stopped starts again at its next request."""
+        for task in (tasks := list(self._tidying)):
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     def _info_probe(self, model: str) -> Callable:
         """A `send` for `_voice`: the video info of `model`, answered as a model not loaded

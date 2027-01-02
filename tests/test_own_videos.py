@@ -128,7 +128,6 @@ async def test_the_other_node_says_whether_the_video_has_music(mine, net, tiiny,
     import context.boxes as boxes
 
     async def scored(self, film, *args, **kwargs):
-        film.headers[boxes.MUSIC_HEADER] = "added"
         return film
 
     monkeypatch.setattr(boxes, "_holds", lambda rows, model: True)

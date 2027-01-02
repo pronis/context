@@ -671,11 +671,13 @@ class OwnLane:
         if url is None:
             return _error(404, f"no AI box that draws pictures is reachable: {box} is not "
                           "plugged in here or in another of your computers online", "no_image_box")
+        timeout = IMAGE_TIMEOUT
+        if asked.get("images"):  # that door waits for its box and starts the model first
+            timeout = httpx.Timeout(IMAGE_EDIT_TIMEOUT.read + VIDEO_SLACK_S, connect=5.0)
         try:
             response = await self._client.post(
                 url + IMAGES, content=raw, headers={"content-type": "application/json"},
-                timeout=IMAGE_EDIT_TIMEOUT if asked.get("images") else IMAGE_TIMEOUT, auth=None,
-            )  # fmt: skip
+                timeout=timeout, auth=None)
         except httpx.HTTPError as exc:
             return _error(502, f"{holder}: not reachable ({type(exc).__name__})",
                           "remote_unreachable")  # fmt: skip
