@@ -175,8 +175,8 @@ def _edited_png(stream: str) -> bytes:
 
 def _combination_words(entry: object) -> set[str]:
     """The inputs one `media_combinations` entry names: a list of strings, or one string such
-    as "image+last_frame". shortcut: the box's real shape is unconfirmed, so any list or
-    string is read for the words `image`, `first_frame` and `last_frame`; check against a box."""
+    as "image+last_frame". Wan2.2 on a Tiiny lists `[[], ["image"]]` (2027-01-02); the other
+    spellings come from TiinyOS's docs."""
     parts = entry if isinstance(entry, list | tuple) else [entry]
     return {w for p in parts if isinstance(p, str) for w in re.split(r"[^a-z0-9_]+", p.lower())}
 
@@ -188,8 +188,9 @@ def video_inputs(info: dict | None) -> dict[str, bool]:
     combos = (info.get("inputs") or {}).get("media_combinations") if isinstance(
         info.get("inputs"), dict) else None  # fmt: skip
     words = [_combination_words(c) for c in combos] if isinstance(combos, list) and combos else []
-    keyframes = (info.get("conditioning") or {}).get("max_keyframes") if isinstance(
-        info.get("conditioning"), dict) else None  # fmt: skip
+    nested = info.get("conditioning")
+    keyframes = info.get(
+        "max_keyframes", nested.get("max_keyframes") if isinstance(nested, dict) else None)
     return {
         "first_frame": not words or any({"image", "first_frame"} & w for w in words),
         "last_frame": any("last_frame" in w for w in words) or (

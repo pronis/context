@@ -126,6 +126,7 @@ async def test_a_non_string_picture_is_refused(owner, own_door, tiiny, box_on):
         {"inputs": {"media_combinations": [["image"]]}},
         {"inputs": {"media_combinations": ["image", "text"]}},
         {"conditioning": {"max_keyframes": 1}},
+        {"inputs": {"media_combinations": [[], ["image"]]}, "max_keyframes": 1},  # Wan2.2
         {"inputs": {"media_combinations": "image"}, "conditioning": {"max_keyframes": "two"}},
     ],
 )  # fmt: skip
@@ -154,6 +155,7 @@ async def test_an_end_picture_is_refused_when_the_info_cannot_be_read(owner, own
         {"inputs": {"media_combinations": ["text", "image+last_frame"]}},
         {"inputs": {"media_combinations": [["first_frame", "last_frame"]]}},
         {"conditioning": {"max_keyframes": 2}},
+        {"inputs": {"media_combinations": [[], ["image"]]}, "max_keyframes": 2},
     ],
 )  # fmt: skip
 async def test_an_end_picture_goes_through_when_the_box_model_allows_it(
