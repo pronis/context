@@ -117,6 +117,18 @@ async def test_the_owner_hears_the_box_speak_with_the_configured_model_and_voice
     assert sent.headers["authorization"] == f"Bearer {KEY}"
 
 
+@pytest.mark.parametrize(("asked", "voice"), [("nova", "af_heart"), ("bm_george", "bm_george")])
+async def test_an_english_text_is_read_by_an_english_voice(owner, tiiny, box_on, asked, voice):
+    tiiny.run(TTS)
+    tiiny.speakers = {"ff_siwis", "af_heart", "bm_george"}
+    async with talk(owner) as c:
+        response = await within(c.post(SPEECH, headers=OWNER, json={
+            "input": "You have two things today.", "voice": asked}))
+    assert response.status_code == 200
+    (sent,) = [r for r in tiiny.seen if r.url.path == SYNTHESIZE]
+    assert spoken(sent)["config"] == {"speaker": voice}
+
+
 async def test_a_voice_the_box_does_not_have_is_its_refusal(owner, tiiny, box_on):
     tiiny.run(TTS)
     tiiny.speakers = {"af_heart"}
