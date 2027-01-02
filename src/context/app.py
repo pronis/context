@@ -2201,10 +2201,16 @@ def create_app(
             (m.get("pronis_shared") or {}).get("available")
             and m["id"].startswith(f"{SHARED}{m['owned_by']}/box/{config.video_box}/")
             for m in listed if isinstance(m.get("id"), str))  # fmt: skip
-        return JSONResponse({"object": "list", "data": listed, "media": await box_lane.media(
+        media = await box_lane.media(
             (config.image_box, config.image_model, config.image_box in plugged),
             (config.video_box, config.video_model, config.video_box in plugged or elsewhere),
-            video_elsewhere=elsewhere, cache_s=config.video_media_cache_s)})
+            video_elsewhere=elsewhere, cache_s=config.video_media_cache_s,
+            edit_model=config.image_edit_model,
+            music_model=config.video_music_model)  # fmt: skip
+        # Another of his nodes draws from pictures when this one's own box does not.
+        if own_lane.references(listed) and not media["image"].get("references"):
+            media = {**media, "image": {**media["image"], "references": True}}
+        return JSONResponse({"object": "list", "data": listed, "media": media})
 
     async def box_load(request: Request) -> Response:
         """Make one installed model the chat model running on a box. Only the cockpit's
@@ -2262,11 +2268,22 @@ def create_app(
             return _error(401, "local token missing or wrong", "invalid_api_key")
         if config.image_box in read_boxes():
             person = not is_background(request.headers, who)
-            answer = await box_lane.image(request, name=config.image_box, model=config.image_model,
-                                          person=person)  # fmt: skip
+            answer = await box_lane.image(
+                request, name=config.image_box, model=config.image_model,
+                edit_model=config.image_edit_model, person=person,
+                image_max_bytes=config.video_image_max_bytes,
+                image_max_side=config.video_image_max_side,
+            )  # fmt: skip
             if answer.status_code not in FALL_THROUGH:
                 return answer
-        return await own_lane.image(request, config.image_box)
+            elsewhere = await own_lane.image(request, config.image_box,
+                                             config.video_image_max_bytes)
+            # No other node holds it either: a box that answered here said why it drew nothing.
+            if _error_code(elsewhere) == "no_image_box" \
+                    and _error_code(answer) not in ("box_unknown", "box_unreachable"):  # fmt: skip
+                return answer
+            return elsewhere
+        return await own_lane.image(request, config.image_box, config.video_image_max_bytes)
 
     async def video(request: Request) -> Response:
         """A video for a local service (the owner's engine): the box plugged in here
@@ -2274,12 +2291,17 @@ def create_app(
         who = principal(request.headers, config.tokens)
         if who is None:
             return _error(401, "local token missing or wrong", "invalid_api_key")
+        video_wait_s = config.video_timeout_s + config.video_music_timeout_s
         if config.video_box in read_boxes():
             person = not is_background(request.headers, who)
             answer = await box_lane.video(
                 request, name=config.video_box, model=config.video_model,
                 timeout_s=config.video_timeout_s, poll_s=config.video_poll_s, person=person,
                 poll_tries=config.video_poll_tries,
+                image_model=config.image_model,
+                edit_model=config.image_edit_model,
+                music_model=config.video_music_model,
+                music_timeout_s=config.video_music_timeout_s,
                 image_max_bytes=config.video_image_max_bytes,
                 image_max_side=config.video_image_max_side,
             )  # fmt: skip
@@ -2290,11 +2312,11 @@ def create_app(
             # lost after it is `video_lost` and is not made again.
             if _error_code(answer) not in ("box_unknown", "box_unreachable"):
                 return answer
-            elsewhere = await own_lane.video(request, config.video_box, config.video_timeout_s,
+            elsewhere = await own_lane.video(request, config.video_box, video_wait_s,
                                              config.video_image_max_bytes)
             # No other node holds it either: the box here said why, and that is the answer.
             return answer if _error_code(elsewhere) == "no_video_box" else elsewhere
-        return await own_lane.video(request, config.video_box, config.video_timeout_s,
+        return await own_lane.video(request, config.video_box, video_wait_s,
                                     config.video_image_max_bytes)
 
     async def remote_load(request: Request) -> Response:
@@ -2447,6 +2469,7 @@ def create_app(
         try:
             yield
         finally:
+            await box_lane.close()
             await client.aclose()
             store.close()
             scroll.close()

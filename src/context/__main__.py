@@ -100,6 +100,8 @@ def calls_in_flight(app) -> bool:
     from context.boxes import read_boxes
 
     lanes = [app.state.gate, *(app.state.boxes.gate(name) for name in read_boxes())]
+    if app.state.boxes.tidying():  # a box would be left without the models it ran
+        return True
     return app.state.memory_slots.borrowed_tokens > 0 or app.state.ledger.in_flight() > 0 or any(
         (s := lane.snapshot())["owner_requests"] or s["background"] or s["running"]
         for lane in lanes)

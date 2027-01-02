@@ -141,6 +141,8 @@ class Config:
     # Images (`POST /v1/images/generations`) are made on this box only, never in the cloud.
     image_box: str = "tiiny"
     image_model: str = "Tongyi-MAI/Z-Image-Turbo"
+    # Draws a request that carries pictures (`images`); "" takes none. tiiny: reads up to ten.
+    image_edit_model: str = "Qwen/Qwen-Image-2.1"
     # Videos (`POST /v1/videos/generations`) are made on this box only; a job is given up on
     # after `video_timeout_s` and its progress asked for every `video_poll_s`.
     video_box: str = "tiiny"
@@ -148,6 +150,10 @@ class Config:
     video_model: str = ""
     video_timeout_s: float = 900.0
     video_poll_s: float = 3.0
+    # Composes the music a silent video gets once it is made, while the box has it; "" adds none.
+    # Music that takes longer than `video_music_timeout_s` is left out.
+    video_music_model: str = "ACE-Step/AceStep-XL-Turbo"
+    video_music_timeout_s: float = 300.0
     # A poll that fails (no answer, a 5xx) is asked again, up to this many in a row, before the
     # job is given up on.
     video_poll_tries: int = 3
@@ -282,10 +288,14 @@ class Config:
             speech_voice=pronis.env_in(env, "PRONIS_SPEECH_VOICE", "ff_siwis"),
             image_box=pronis.env_in(env, "PRONIS_IMAGE_BOX", "tiiny"),
             image_model=pronis.env_in(env, "PRONIS_IMAGE_MODEL", "Tongyi-MAI/Z-Image-Turbo"),
+            image_edit_model=pronis.env_in(env, "PRONIS_IMAGE_EDIT_MODEL", "Qwen/Qwen-Image-2.1"),
             video_box=pronis.env_in(env, "PRONIS_VIDEO_BOX", "tiiny"),
             video_model=pronis.env_in(env, "PRONIS_VIDEO_MODEL", ""),
             video_timeout_s=float(pronis.env_in(env, "PRONIS_VIDEO_TIMEOUT_S", "900")),
             video_poll_s=float(pronis.env_in(env, "PRONIS_VIDEO_POLL_S", "3")),
+            video_music_model=pronis.env_in(
+                env, "PRONIS_VIDEO_MUSIC_MODEL", "ACE-Step/AceStep-XL-Turbo"),
+            video_music_timeout_s=float(pronis.env_in(env, "PRONIS_VIDEO_MUSIC_TIMEOUT_S", "300")),
             video_poll_tries=int(pronis.env_in(env, "PRONIS_VIDEO_POLL_TRIES", "3")),
             video_media_cache_s=float(pronis.env_in(env, "PRONIS_VIDEO_MEDIA_CACHE_S", "15")),
             video_image_max_bytes=int(pronis.env_in(

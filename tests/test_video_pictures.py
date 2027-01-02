@@ -126,6 +126,7 @@ async def test_a_non_string_picture_is_refused(owner, own_door, tiiny, box_on):
         {"inputs": {"media_combinations": [["image"]]}},
         {"inputs": {"media_combinations": ["image", "text"]}},
         {"conditioning": {"max_keyframes": 1}},
+        {"inputs": {"media_combinations": [[], ["image"]]}, "max_keyframes": 1},  # Wan2.2
         {"inputs": {"media_combinations": "image"}, "conditioning": {"max_keyframes": "two"}},
     ],
 )  # fmt: skip
@@ -154,6 +155,7 @@ async def test_an_end_picture_is_refused_when_the_info_cannot_be_read(owner, own
         {"inputs": {"media_combinations": ["text", "image+last_frame"]}},
         {"inputs": {"media_combinations": [["first_frame", "last_frame"]]}},
         {"conditioning": {"max_keyframes": 2}},
+        {"inputs": {"media_combinations": [[], ["image"]]}, "max_keyframes": 2},
     ],
 )  # fmt: skip
 async def test_an_end_picture_goes_through_when_the_box_model_allows_it(
@@ -251,3 +253,25 @@ async def test_a_picture_on_a_cold_box_starts_the_model_then_reads_its_canvases(
     reads = [i for i, p in enumerate(paths) if p == "/v1/video/info"]
     assert reads[0] < start < reads[-1] < paths.index("/v1/videos")
     released(owner)
+
+
+@pytest.mark.parametrize(
+    ("canvases", "picture", "canvas"),
+    [
+        ([(1344, 768)], None, "1344x768"),  # SANA-Video 2.5 makes this one alone
+        ([(1344, 768)], (600, 900), "1344x768"),
+        ([(768, 1344), (1344, 768)], None, "1344x768"),
+        ([(832, 480), (1280, 704)], None, "1280x704"),  # the default, when it is made
+    ],
+)  # fmt: skip
+async def test_a_request_with_no_size_takes_one_the_model_makes(
+        owner, own_door, tiiny, box_on, canvases, picture, canvas):
+    tiiny.canvases = [{"width": w, "height": h} for w, h in canvases]
+    response = await film(own_door, tiiny, **({"image": uri(png(*picture))} if picture else {}))
+    assert response.status_code == 200, response.text
+    assert json.loads(made(tiiny)[0].content)["size"] == canvas
+
+
+async def test_a_size_over_the_largest_canvas_is_refused(owner, own_door, tiiny, box_on):
+    response = await film(own_door, tiiny, size="1360x768")
+    assert response.status_code == 400 and made(tiiny) == []
