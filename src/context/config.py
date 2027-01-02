@@ -133,6 +133,8 @@ class Config:
     guest_engine_start_s: float = 120.0
     guest_engine_idle_s: float = 1800.0
     guest_engines_max: int = 4
+    # The main engine, for the memory of the owner's phone engine (guests.py).
+    openjarvis_url: str = "http://127.0.0.1:8000"
     # Speech the box lane lends (boxes.py): which box, its voice model and voice, and the model
     # that transcribes. tiiny: Kokoro-82M runs off the NPU and has French; Qwen3-ASR came with it.
     speech_box: str = "tiiny"
@@ -283,6 +285,8 @@ class Config:
             guest_engine_start_s=float(pronis.env_in(env, "PRONIS_GUEST_ENGINE_START_S", "120")),
             guest_engine_idle_s=float(pronis.env_in(env, "PRONIS_GUEST_ENGINE_IDLE_S", "1800")),
             guest_engines_max=int(pronis.env_in(env, "PRONIS_GUEST_ENGINES", "4")),
+            openjarvis_url=pronis.env_in(env, "PRONIS_OPENJARVIS_URL",
+                                         "http://127.0.0.1:8000").rstrip("/"),
             speech_box=pronis.env_in(env, "PRONIS_SPEECH_BOX", "tiiny"),
             speech_model=pronis.env_in(env, "PRONIS_SPEECH_MODEL", "hexgrad/Kokoro-82M"),
             speech_voice=pronis.env_in(env, "PRONIS_SPEECH_VOICE", "ff_siwis"),
