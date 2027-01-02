@@ -773,6 +773,7 @@ class BoxLane:
         self._tidying: set[asyncio.Task] = set()  # boxes getting their models back after a video
         # One video at a time on a box, until its models are back: each stops models another uses.
         self._films: dict[str, asyncio.Lock] = {}
+        self._closing = False
         self._video_models: dict[str, str] = {}  # box -> the video model last read from it
         # (box, model) -> its last info: the box says it only while the model runs.
         # shortcut: in memory, so unknown after a restart until the model has run once.
@@ -1745,7 +1746,9 @@ class BoxLane:
         png = _edited_png(answer.body.decode("utf-8", "replace")) if pictures else answer.body
         if not png.startswith(PNG_MAGIC):
             if pictures and len(answer.body) < 2000:  # the stream's own reason, never a picture
-                logger.warning("%s drew nothing from pictures: %s", name, answer.body)
+                # Its codes only: the rest can repeat the prompt.
+                codes = re.findall(rb'"(?:code|type)"\s*:\s*"?[\w-]{1,40}', answer.body)[:4]
+                logger.warning("%s drew nothing from pictures: %s", name, codes)
             return _error(502, f"{name} answered with no image", "box_error")
         return JSONResponse({"created": int(time.time()),
                              "data": [{"b64_json": base64.b64encode(png).decode()}]})
@@ -1834,21 +1837,38 @@ class BoxLane:
                 return Response(status_code=499)
             release = functools.partial(gate.release_guest, held)
         scored = bool(music) and _holds(rows, music_model) and shutil.which(FFMPEG) is not None
-        box, film, free = read_boxes().get(name), None, None
-        before: dict[str, bool] = {}  # what runs now, and whether it chats: it comes back
+        box, film, free = None, None, None
+        # What runs now, and whether it chats: it comes back. None: not known, so nothing is
+        # stopped for music, and nothing is put back.
+        before: dict[str, bool] | None = None
         ran: dict[str, bool] = {}
         stopped = False
         lock = self._films.setdefault(name, asyncio.Lock())
+        # Another video is waited for inside `timeout_s`, whoever asked: a caller who gave up by
+        # then would have a film made for nobody.
+        queued, most = time.monotonic(), timeout_s / 2
         try:
-            await lock.acquire()
+            mine = await self._film_turn(lock, request, most if wait_s is None
+                                         else min(wait_s, most))  # fmt: skip
+        except TimeoutError:
+            release()
+            return _error(503, "the box is making another video; retry in a few minutes",
+                          "queue_timeout")  # fmt: skip
         except BaseException:
             release()
             raise
+        if not mine:
+            release()
+            return Response(status_code=499)
+        queued = time.monotonic() - queued
         try:
+            box = read_boxes().get(name)
             if box is not None and box.kind != "openai" and box_key(name):
                 # Under the slot, so a picture being drawn for someone else is finished first.
                 hold = await self.slot(box, guest is not None, person=person)
                 try:
+                    if await request.is_disconnected():
+                        return Response(status_code=499)
                     ran = await self._read_running(box)
                     # Not `edit_model`: it only drew the first frame, and leaves the chat no room.
                     before = {m: chats for m, chats in ran.items() if m != edit_model}
@@ -1863,7 +1883,7 @@ class BoxLane:
                     logger.warning("%s: its models were not read before a video: %s", name, exc)
                 finally:
                     hold(worked=stopped)
-            began = time.monotonic()  # the wait in line is not part of `timeout_s`
+            began = time.monotonic() - queued  # the wait for the box itself is not counted
             info = ...  # not asked for yet (a size was given and no picture)
             if looked or not size:
                 info = await self._video_info(name, model)
@@ -1904,7 +1924,13 @@ class BoxLane:
             added = None
             try:
                 async with asyncio.timeout(music_timeout_s):  # the wait for the slot included
+                    if before is None:
+                        raise ValueError("what ran before it is not known")
                     free = await self.slot(box, guest is not None, person=person)
+                    # Chosen during the film: it comes back even when the music pushes it out.
+                    now = await self._read_running(box)
+                    before = {m: True for m, chats in now.items()
+                              if chats and m not in before and m != model} or before
                     added = await self._scored(film.body, box, model, music_model, style, seconds,
                                                music_timeout_s)  # fmt: skip
             except (httpx.HTTPError, TimeoutError, ValueError, AttributeError, OSError) as exc:
@@ -1913,14 +1939,35 @@ class BoxLane:
                             headers={MUSIC_HEADER: "added" if added else "failed"})  # fmt: skip
         finally:
             made = film is not None and film.status_code == 200
-            if box is not None and (scored or (stopped and not made)):
+            if before is not None and not self._closing and (scored or (stopped and not made)):
                 task = asyncio.create_task(
-                    self._tidy(box, {model, music_model}, before, free, lock))  # fmt: skip
+                    self._tidy(box, {model, music_model}, before, free, lock, person))  # fmt: skip
                 self._tidying.add(task)
                 task.add_done_callback(self._tidying.discard)
             else:
+                if free is not None:
+                    free()
                 lock.release()
             release()
+
+    @staticmethod
+    async def _film_turn(lock: asyncio.Lock, request: Request, wait_s: float) -> bool:
+        """Takes `lock` for a caller nothing is sent to while he waits: False once he hung up.
+        Raises TimeoutError past `wait_s`."""
+        deadline, got = time.monotonic() + wait_s, False
+        turn = asyncio.ensure_future(lock.acquire())
+        try:
+            while not turn.done():
+                if (left := deadline - time.monotonic()) <= 0:
+                    raise TimeoutError
+                await asyncio.wait({turn}, timeout=min(HUNG_UP_POLL_S, left))
+                if await request.is_disconnected():
+                    return False
+            got = True
+            return True
+        finally:
+            if not got and not turn.cancel():
+                lock.release()  # it came at the same moment
 
     async def _scored(self, film: bytes, box: Box, film_model: str, model: str, style: str,
                       seconds: float, timeout_s: float) -> bytes:  # fmt: skip
@@ -1957,7 +2004,9 @@ class BoxLane:
     async def _stop(self, box: Box, model: str) -> None:
         for left in reversed(range(BOX_TRIES)):
             try:
-                await self._post(box, f"/api/v1/models/{quote(model, safe='')}/stop", {})
+                said = await self._post(box, f"/api/v1/models/{quote(model, safe='')}/stop", {})
+                if said.status_code >= 400:
+                    logger.warning("%s: %s was not stopped: %s", box.name, model, said.status_code)
                 return
             except httpx.HTTPError:
                 if not left:
@@ -1978,15 +2027,18 @@ class BoxLane:
         return True
 
     async def _tidy(self, box: Box, used: set[str], before: dict[str, bool],
-                    free: Callable | None, lock: asyncio.Lock) -> None:  # fmt: skip
+                    free: Callable | None, lock: asyncio.Lock, person: bool) -> None:  # fmt: skip
         """Stops the models a video `used` and starts again what ran `before` it, the chat model
         first; holds the box's slot meanwhile, so the next request finds its model there, and
         lets the next video begin. A chat model chosen during the video stays, alone."""
         try:
-            free = free or await self.slot(box, front=True)
+            free = free or await self.slot(box, front=True, person=person)
             now = await self._read_running(box)
             for model in (used - before.keys()) & now.keys():
-                await self._stop(box, model)
+                try:
+                    await self._stop(box, model)
+                except httpx.HTTPError as exc:  # the others still come back
+                    logger.warning("%s: %s was not stopped: %s", box.name, model, exc)
             if any(chats and m not in before and m not in used for m, chats in now.items()):
                 logger.info("%s: its chat model changed during a video; left as it is", box.name)
                 return
@@ -2007,6 +2059,7 @@ class BoxLane:
     async def close(self) -> None:
         """Ends the put-backs under way, before the client they use is closed: a model left
         stopped starts again at its next request."""
+        self._closing = True  # a video cut by the stop begins no new one
         for task in (tasks := list(self._tidying)):
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

@@ -291,6 +291,76 @@ async def test_a_chat_model_chosen_during_the_film_stays(owner, own_door, tiiny,
     assert chosen in tiiny.names() and not {QWEN, ACE, WAN} & tiiny.names()
 
 
+async def test_a_chosen_chat_model_the_music_pushes_out_comes_back(owner, own_door, tiiny, box_on,
+                                                                   monkeypatch):
+    chosen = "Qwen/Big-Chat"
+    monkeypatch.setitem(SHARE, chosen, 65)
+    tiiny.installed.append({"id": chosen, "type": "main"})
+    tiiny.hold = True
+    video = asyncio.create_task(film(own_door))
+    await asyncio.wait_for(tiiny.drawing.wait(), 10)
+    assert (await owner.state.boxes.load("tiiny", chosen)).status_code == 200
+    tiiny.go.set()
+    assert (await video).headers[boxes.MUSIC_HEADER] == "added"
+    assert chosen not in tiiny.beside[0]
+    await tidied(owner)
+    assert chosen in tiiny.names() and not {QWEN, ACE, WAN} & tiiny.names()
+
+
+async def test_models_that_could_not_be_read_are_left_alone(owner, own_door, tiiny, box_on,
+                                                            monkeypatch):
+    async def unread(*_):
+        raise httpx.ReadTimeout("slow")
+
+    monkeypatch.setattr(boxes.BoxLane, "_read_running", unread)
+    response = await film(own_door)
+    assert response.status_code == 200 and response.headers[boxes.MUSIC_HEADER] == "failed"
+    assert not tiiny.composed and not [r for r in tiiny.seen if r.url.path.endswith("/stop")]
+    released(owner)
+
+
+async def test_a_model_that_will_not_stop_does_not_keep_the_others_away(owner, own_door, tiiny,
+                                                                        box_on):
+    await film(own_door)
+    tiiny.slow += [f"{ACE}/stop"] * boxes.BOX_TRIES
+    await tidied(owner)
+    assert ZIMAGE in tiiny.names() and not tiiny.slow
+
+
+async def test_a_video_waits_for_another_only_so_long(owner, own_door, tiiny, box_on, monkeypatch):
+    lock = owner.state.boxes._films.setdefault("tiiny", asyncio.Lock())
+    await lock.acquire()
+    whole = boxes.BoxLane.video
+    monkeypatch.setattr(boxes.BoxLane, "video", lambda *a, **k: whole(
+        *a, **{**k, "timeout_s": 0.2}))  # fmt: skip
+    response = await film(own_door)
+    assert (response.status_code, response.json()["error"]["code"]) == (503, "queue_timeout")
+    assert not made(tiiny)
+    lock.release()
+    released(owner)
+
+
+async def test_nothing_is_made_for_a_caller_who_left_the_line():
+    class Gone:
+        async def is_disconnected(self):
+            return True
+
+    lock = asyncio.Lock()
+    assert await boxes.BoxLane._film_turn(lock, Gone(), 5) is False
+    assert not lock.locked()
+
+
+async def test_a_video_cut_by_a_stop_begins_no_put_back(owner, own_door, tiiny, box_on):
+    tiiny.hold = True
+    video = asyncio.create_task(film(own_door))
+    await asyncio.wait_for(tiiny.drawing.wait(), 10)
+    await owner.state.boxes.close()
+    tiiny.go.set()
+    await video
+    assert not calls_in_flight(owner)
+    released(owner)
+
+
 @pytest.mark.parametrize("why", ["too long", "failed"])
 async def test_a_film_that_is_not_made_gives_the_picture_model_back(owner, own_door, tiiny, box_on,
                                                                     why):
