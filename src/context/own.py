@@ -25,6 +25,7 @@ from starlette.responses import JSONResponse, Response
 
 from context.boxes import (
     DEFAULT_VIDEO_IMAGE_MAX_BYTES,
+    DRAW_START_S,
     IMAGE_EDIT_TIMEOUT,
     MUSIC_HEADER,
     box_target,
@@ -74,8 +75,8 @@ MAX_OWNER_BODY = 64 * 1024 * 1024
 CALL_TIMEOUT = httpx.Timeout(None, connect=5.0)
 # Past the box lane's own wait for a model to start (boxes.LOAD_SECONDS).
 LOAD_TIMEOUT = httpx.Timeout(300.0, connect=5.0)
-# Past the door's own wait for its box to draw (boxes.IMAGE_TIMEOUT).
-IMAGE_TIMEOUT = httpx.Timeout(210.0, connect=5.0)
+# Past the door's own wait for its box to start the model (boxes.DRAW_START_S) and draw.
+IMAGE_TIMEOUT = httpx.Timeout(450.0, connect=5.0)
 # A video's door waits up to `video_timeout_s` and the queue before it answers; this is the extra
 # the other node's door may take on top of that.
 VIDEO_SLACK_S = 120.0
@@ -673,7 +674,8 @@ class OwnLane:
                           "plugged in here or in another of your computers online", "no_image_box")
         timeout = IMAGE_TIMEOUT
         if asked.get("images"):  # that door waits for its box and starts the model first
-            timeout = httpx.Timeout(IMAGE_EDIT_TIMEOUT.read + VIDEO_SLACK_S, connect=5.0)
+            timeout = httpx.Timeout(
+                DRAW_START_S + IMAGE_EDIT_TIMEOUT.read + VIDEO_SLACK_S, connect=5.0)
         try:
             response = await self._client.post(
                 url + IMAGES, content=raw, headers={"content-type": "application/json"},

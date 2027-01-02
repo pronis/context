@@ -339,6 +339,13 @@ async def test_a_music_model_still_loading_is_stopped_too(owner, own_door, tiiny
     assert stops(tiiny, ACE) == 1 and ZIMAGE in tiiny.names()
 
 
+async def test_a_start_the_box_dropped_is_asked_again(owner, own_door, tiiny, box_on, monkeypatch):
+    run, dropped = tiiny.run, []
+    monkeypatch.setattr(tiiny, "run", lambda m: run(m) if dropped else dropped.append(m))
+    assert (await film(own_door, music=False)).status_code == 200
+    assert dropped == [WAN]
+
+
 async def test_a_video_waits_for_another_only_so_long(owner, own_door, tiiny, box_on, monkeypatch):
     lock = owner.state.boxes._films.setdefault("tiiny", asyncio.Lock())
     await lock.acquire()

@@ -282,8 +282,9 @@ SPEECH_TIMEOUT = httpx.Timeout(120.0, connect=5.0)
 MAX_SPEECH_CHARS = 4000
 MAX_AUDIO_BYTES = 25 * 1024 * 1024  # OpenAI's own limit for a transcription upload
 SPEECH_FORMATS = frozenset({"mp3", "wav", "opus", "aac", "flac", "pcm"})
+VOICE_START_S = 60.0  # speech: its callers leave after two minutes at most
 # A Tiiny starts one model in very different times: Z-Image in 8 s or 97, ACE-Step in 47 or 172.
-VOICE_START_S = LOAD_SECONDS
+DRAW_START_S = LOAD_SECONDS
 # How often a box that is slow to answer a listing, a stop or a start is asked again.
 BOX_TRIES = 3
 FFMPEG = "ffmpeg"
@@ -1738,7 +1739,8 @@ class BoxLane:
                                                headers=self.headers(box), auth=None)  # fmt: skip
 
         try:
-            answer = await self._voice(name, model, person, draw, front=guest is not None)
+            answer = await self._voice(name, model, person, draw, front=guest is not None,
+                                       start_s=DRAW_START_S)  # fmt: skip
         except TimeoutError:
             return _error(504, f"the picture took more than {timeout.read:g} s on {name}",
                           "image_timeout")  # fmt: skip
@@ -1893,7 +1895,8 @@ class BoxLane:
                 if info is None and model not in ran:
                     # Info is readable only while the model runs: start it, then ask again.
                     started = await self._voice(name, model, person, self._info_probe(model),
-                                                front=guest is not None)  # fmt: skip
+                                                front=guest is not None,
+                                                start_s=DRAW_START_S)  # fmt: skip
                     if started.status_code != 200:
                         return started
                     info = await self._video_info(name, model)
@@ -1943,8 +1946,8 @@ class BoxLane:
         finally:
             made = film is not None and film.status_code == 200
             if before is not None and not self._closing and (scored or (stopped and not made)):
-                task = asyncio.create_task(
-                    self._tidy(box, {model, music_model}, before, free, lock, person))  # fmt: skip
+                used = {model, music_model} if scored else {model}
+                task = asyncio.create_task(self._tidy(box, used, before, free, lock, person))
                 self._tidying.add(task)
                 task.add_done_callback(self._tidying.discard)
             else:
@@ -2036,12 +2039,12 @@ class BoxLane:
         lets the next video begin. A chat model chosen during the video stays, alone."""
         try:
             free = free or await self.slot(box, front=True, person=person)
-            now = await self._read_running(box)
-            for model in used - before.keys() - {""}:  # one still loading is not listed
+            for model in used - before.keys():  # one still loading is not listed
                 try:
                     await self._stop(box, model)
                 except httpx.HTTPError as exc:  # the others still come back
                     logger.warning("%s: %s was not stopped: %s", box.name, model, exc)
+            now = await self._read_running(box)
             if any(chats and m not in before and m not in used for m, chats in now.items()):
                 logger.info("%s: its chat model changed during a video; left as it is", box.name)
                 return
@@ -2107,7 +2110,8 @@ class BoxLane:
             return sent
 
         box = read_boxes().get(name)  # kept: the job is deleted there whatever boxes.json says
-        answer = await self._voice(name, model, person, submit, front=front)
+        answer = await self._voice(name, model, person, submit, front=front,
+                                   start_s=DRAW_START_S)  # fmt: skip
         if answer.status_code != 200:
             return answer
         try:
@@ -2353,12 +2357,12 @@ class BoxLane:
                         media_type=response.headers.get("content-type"))  # fmt: skip
 
     async def _voice(self, name: str, model: str, person: bool, send: Callable,
-                     front: bool = False) -> Response:  # fmt: skip
-        """One speech call to the box, starting its model first when the box says it is not
-        running. Not behind the box's gate: a clip takes a second or two, and the box queues
-        a request beside a running chat instead of refusing it (seen 2026-11-08); `image`, which
-        takes ten seconds and more, holds the gate itself around this. It does wait for the
-        box's slot, as every request that makes the box work does."""
+                     front: bool = False, start_s: float = VOICE_START_S) -> Response:  # fmt: skip
+        """One speech call to the box, starting its model first (at most `start_s`) when the box
+        says it is not running. Not behind the box's gate: a clip takes a second or two, and the
+        box queues a request beside a running chat instead of refusing it (seen 2026-11-08);
+        `image`, which takes ten seconds and more, holds the gate itself around this. It does wait
+        for the box's slot, as every request that makes the box work does."""
         box = read_boxes().get(name)
         if box is None:
             return _error(404, f"no box named {name!r} in boxes.json", "box_unknown")
@@ -2369,11 +2373,11 @@ class BoxLane:
             return _error(503, f"{name} has no key yet; paste it in Setup", "box_key")
         free = await self.slot(box, front, person=person)
         try:
-            return await self._voice_once(box, model, send)
+            return await self._voice_once(box, model, send, start_s)
         finally:
             free()
 
-    async def _voice_once(self, box: Box, model: str, send: Callable) -> Response:
+    async def _voice_once(self, box: Box, model: str, send: Callable, start_s: float) -> Response:
         name = box.name
         deadline: float | None = None
         try:
@@ -2382,12 +2386,15 @@ class BoxLane:
                 if response.status_code != 404 or "not loaded" not in response.text:
                     break
                 if deadline is None:
-                    deadline = time.monotonic() + VOICE_START_S
+                    deadline = time.monotonic() + start_s
                     started = await self._start(box, model)
                     if started.status_code >= 400:
                         return await self.refusal(box, started, started.content)
                 elif time.monotonic() > deadline:
                     return _error(504, f"{model} did not start on {name}", "box_load_timeout")
+                else:  # asked again: tiiny drops a launch sent while another model loads
+                    with contextlib.suppress(httpx.HTTPError):
+                        await self._start(box, model)
                 await asyncio.sleep(LOAD_POLL_S)
         except httpx.HTTPError:
             return _error(502, f"{name} did not answer; is it plugged in?", "box_unreachable")

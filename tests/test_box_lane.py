@@ -1222,7 +1222,7 @@ async def test_three_friends_wanting_different_models_and_a_picture_all_get_them
     lane = owner.state.boxes.gate("tiiny")
     drawn = []
 
-    async def draw(self, name, model, person, send, front=False):
+    async def draw(self, name, model, person, send, front=False, start_s=0):
         drawn.append(lane.snapshot()["running"])
         return Response(b"\x89PNG\r\n\x1a\n")
 
