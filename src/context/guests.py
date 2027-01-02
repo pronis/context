@@ -589,6 +589,7 @@ MEMORY_BODY_BYTES = 64 * 1024
 # the login's chat, one at a time, with an answer no longer than this.
 LESSON_HEADER = "x-pronis-lesson"
 LESSON_MAX_TOKENS = 700
+LESSON_BODY_BYTES = 64 * 1024
 
 
 def guest_body(raw: bytes, max_tokens: int = DEFAULT_MAX_TOKENS) -> dict | None:
@@ -1641,23 +1642,27 @@ def create_guest_app(
         left = left_today(settings, login, usage.spent_today(login))
         if left is not None and left <= 0:
             return _error(429, "daily token cap reached", "daily_cap")
+        lesson = request.headers.get(LESSON_HEADER, "").strip() == "1"
+        most = settings.max_body_bytes
+        if lesson:
+            most = min(most, LESSON_BODY_BYTES)
         try:
-            raw = await _read_capped(request, settings.max_body_bytes)
+            raw = await _read_capped(request, most)
         except ClientDisconnect:
             return Response(status_code=499)
         if raw is None:
-            return _error(
-                413, f"the request is over {settings.max_body_bytes} bytes", "too_large"
-            )
+            return _error(413, f"the request is over {most} bytes", "too_large")
         # The answer may not run past what is left of the day; the prompt still can, once.
         cap = settings.max_tokens if left is None else min(settings.max_tokens, left)
-        lesson = request.headers.get(LESSON_HEADER, "").strip() == "1"
         if lesson:
             cap = min(cap, LESSON_MAX_TOKENS)
         body = guest_body(raw, cap)
         forward_usage = asked_usage(raw)
         if body is None:
             return _error(400, "expected a JSON chat body with messages", "invalid_request")
+        if lesson:  # it reads one message: the mark is no second slot for an agent's step
+            body.pop("tools", None)
+            body.pop("tool_choice", None)
         wanted = str(body.get("model", "")).lower()
         strict = _strict(request)
         from context.boxes import image_count  # boxes.py imports this module

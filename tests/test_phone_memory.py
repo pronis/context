@@ -118,10 +118,42 @@ async def test_a_lesson_call_beside_a_running_chat_is_served_and_counted(box, mo
         message = asyncio.ensure_future(client.post(CHAT, json=chat("slow"), headers=LOGIN))
         while not model.chats:
             await asyncio.sleep(0.01)
-        lesson = asyncio.ensure_future(
-            client.post(CHAT, json=chat(), headers={**LOGIN, LESSON_HEADER: "1"}))
+        lesson = asyncio.ensure_future(client.post(
+            CHAT, json=chat(tools=[{"type": "function", "function": {"name": "f"}}]),
+            headers={**LOGIN, LESSON_HEADER: "1"}))
         await asyncio.sleep(0.05)
-        assert not lesson.done() or lesson.result().status_code == 200
         model.go.set()
-        answers = await asyncio.gather(message, lesson)
-    assert [a.status_code for a in answers] == [200, 200]
+        first = sum((await message).json()["usage"].values())
+        both = sum((await lesson).json()["usage"].values()) + first
+    assert "tools" not in json.loads(model.chats[1].content)
+    assert first > 0 and app.state.usage.spent_today(FRIEND) == both
+
+
+async def test_a_marked_call_is_short_and_stops_at_the_daily_cap(box):
+    app, _ = box
+    marked = {**LOGIN, LESSON_HEADER: "1"}
+    async with talk(app) as client:
+        long = await client.post(CHAT, json=chat("x" * 70_000), headers=marked)
+        app.state.usage.add(FRIEND, "model-a", 1000, 0)
+        over = await client.post(CHAT, json=chat(), headers=marked)
+    assert (long.status_code, over.json()["error"]["code"]) == (413, "daily_cap")
+
+
+async def test_the_phone_is_told_when_the_main_engine_cannot_answer(config, model):
+    async def ask(tokens: dict, answer) -> httpx.Response:
+        set_up = replace(config, tokens=tokens)
+        owner_app = create_app(set_up, httpx.AsyncClient(transport=model))
+        memory = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+        app = create_guest_app(set_up, owner_app.state.gate, owner_app.state.client,
+                               owner=StubOwner(), memory_client=memory)
+        async with talk(app) as client:
+            return await client.get(f"/as/{engine_of(app, 'boss@github', True)}/v1/memory/facts")
+
+    def down(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    plain = {k: v for k, v in config.tokens.items() if k != "phone"}
+    both = {**plain, "phone": PHONE_TOKEN}
+    assert (await ask(plain, down)).status_code == 503
+    assert (await ask(both, down)).status_code == 502
+    assert (await ask(both, lambda r: httpx.Response(403, json={}))).status_code == 403
