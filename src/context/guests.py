@@ -1180,9 +1180,15 @@ def create_guest_app(
             return _error(429, "daily token cap reached", "daily_cap")
         if (capped := media_capped(settings, login)) is not None:
             return capped
+        # Drawing from pictures takes the box for minutes and pushes the owner's chat model out,
+        # as a video does, so it goes with the same tick.
         return await boxes.image(request, name=config.image_box, model=config.image_model,
+                                 edit_model=config.image_edit_model,
+                                 may_edit=login in settings.videoers,
                                  guest=None if is_owner else login,
-                                 wait_s=settings.queue_wait_s, person=True)  # fmt: skip
+                                 wait_s=settings.queue_wait_s, person=True,
+                                 image_max_bytes=config.video_image_max_bytes,
+                                 image_max_side=config.video_image_max_side)  # fmt: skip
 
     async def media(settings: Sharing, login: str) -> dict:
         """The listing's `media` block: the model that draws pictures and the one that makes
@@ -1195,7 +1201,9 @@ def create_guest_app(
                     "video": {"model": config.video_model, "running": False, "available": False}}
         return await boxes.media((config.image_box, config.image_model, pictures),
                                  (config.video_box, config.video_model, films),
-                                 cache_s=config.video_media_cache_s)
+                                 cache_s=config.video_media_cache_s,
+                                 edit_model=config.image_edit_model
+                                 if login in settings.videoers else "")  # fmt: skip
 
     async def videos(request: Request, settings: Sharing, login: str, *,
                      is_owner: bool = False) -> Response:

@@ -111,6 +111,17 @@ IMAGE_TIMEOUT = httpx.Timeout(180.0, connect=5.0)
 MAX_IMAGE_BODY = 16 * 1024
 MAX_IMAGE_PROMPT = 2000
 MAX_IMAGE_CELLS = 9216
+# tiiny: Qwen-Image-2.1 draws from pictures (`images`, data URIs). Width and height are multiples
+# of 32 and ceil_to_32(w/16 * h/16) <= 16896. The plain route is cut at 600 s, so the streamed
+# one is read to its `completed` event; with no preview steps it says nothing in between.
+IMAGE_EDIT_PATH = "/v1/image/generate/stream"
+IMAGE_EDIT_TIMEOUT = httpx.Timeout(1200.0, connect=5.0)
+MAX_IMAGE_EDIT_CELLS = 16896
+IMAGE_EDIT_STEPS = 40
+MAX_IMAGE_PICTURES = 10
+DEFAULT_IMAGE_EDIT_SIZE = "1024x1024"
+NO_EDIT_MODEL = ("No model that draws from pictures is installed on the box; describe the picture "
+                 "in words, or install one in the TiinyOS model store.")
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 # tiiny: `docs/plans/reference/tiiny-video-api.md`. An async job: POST /v1/videos, poll
 # GET /v1/videos/{id} until `completed` or `failed`, GET its /content (an MP4), then DELETE it.
@@ -129,6 +140,37 @@ def video_body_cap(image_max_bytes: int) -> int:
     """The most a video request may be: the prompt and its fields, plus a first and a last
     picture at their limit as base64 text (and their JSON quoting and URI prefix)."""
     return MAX_VIDEO_BODY + len(VIDEO_PICTURE_FIELDS) * (b64_len(image_max_bytes) + 64)
+
+
+async def read_image_request(request: Request, image_max_bytes: int
+                             ) -> tuple[bytes, dict] | Response:  # fmt: skip
+    """An image request's bytes and its JSON, or the refusal: as large as a video's when it
+    carries pictures, `MAX_IMAGE_BODY` when it does not."""
+    if isinstance(raw := await read_body(request, video_body_cap(image_max_bytes)), Response):
+        return raw
+    try:
+        asked = json.loads(raw)
+    except ValueError:
+        asked = None
+    if len(raw) > MAX_IMAGE_BODY and not (isinstance(asked, dict) and asked.get("images")):
+        return _error(413, f"the request is over {MAX_IMAGE_BODY} bytes", "too_large")
+    if not isinstance(asked, dict):
+        return _error(400, "expected a JSON body with the text as `prompt`", "invalid_request")
+    return raw, asked
+
+
+def _edited_png(stream: str) -> bytes:
+    """The picture of an edit's event stream (its `completed` event), or b"" when it has none."""
+    for event in stream.replace("\r\n", "\n").split("\n\n"):
+        lines = event.split("\n")
+        if not any(line.replace(" ", "") == "event:completed" for line in lines):
+            continue
+        try:
+            data = json.loads("".join(line[5:] for line in lines if line.startswith("data:")))
+            return base64.b64decode(data["image"].partition(",")[2], validate=True)
+        except (ValueError, KeyError, TypeError, AttributeError, binascii.Error):
+            return b""
+    return b""
 
 
 def _combination_words(entry: object) -> set[str]:
@@ -1542,22 +1584,26 @@ class BoxLane:
         # shortcut: wav even when mp3 is asked; transcode once a client cannot play wav.
         return Response(audio, status_code=200, media_type="audio/wav")
 
-    async def image(self, request: Request, *, name: str, model: str, guest: str | None = None,
-                    wait_s: float | None = None, person: bool) -> Response:
+    async def image(self, request: Request, *, name: str, model: str, edit_model: str = "",
+                    guest: str | None = None, wait_s: float | None = None, person: bool,
+                    may_edit: bool = True,
+                    image_max_bytes: int = DEFAULT_VIDEO_IMAGE_MAX_BYTES,
+                    image_max_side: int = DEFAULT_MAX_SIDE) -> Response:  # fmt: skip
         """`POST /v1/images/generations` from the box, OpenAI-shaped: one PNG, base64 in
         `data[0].b64_json`. The owner's model, never a cloud one. The box runs one request at a
         time and an image blocks every chat for seconds, so unlike speech this holds the box's
         gate: as the owner (`guest` None) or as that guest's turn, waiting at most `wait_s`.
+        With `images`, data URIs held to the limits of a video's pictures, `edit_model` draws from
+        them instead of `model`. It takes minutes and pushes the box's chat model out, which the
+        next chat starts again, so a caller without `may_edit` is refused it.
         shortcut: not counted in `guest_usage`; a per-guest image count joins it if leaned on."""
-        if isinstance(raw := await read_body(request, MAX_IMAGE_BODY), Response):
-            return raw
-        try:
-            asked = json.loads(raw)
-            prompt = asked["prompt"]
-            size = asked.get("size") or "512x512"
-            n, fmt = asked.get("n", 1), asked.get("response_format") or "b64_json"
-        except (ValueError, KeyError, TypeError, AttributeError):
-            return _error(400, "expected a JSON body with the text as `prompt`", "invalid_request")
+        if isinstance(read := await read_image_request(request, image_max_bytes), Response):
+            return read
+        asked = read[1]
+        pictures = asked.get("images") or []
+        prompt = asked.get("prompt")
+        size = asked.get("size") or (DEFAULT_IMAGE_EDIT_SIZE if pictures else "512x512")
+        n, fmt = asked.get("n", 1), asked.get("response_format") or "b64_json"
         if not isinstance(prompt, str) or not prompt.strip():
             return _error(400, "`prompt` is empty", "invalid_request")
         if len(prompt) > MAX_IMAGE_PROMPT:
@@ -1570,12 +1616,34 @@ class BoxLane:
         w, h = (int(g) for g in match.groups()) if match else (0, 0)
         cells = (w // 16) * (h // 16)
         padded = -(-cells // 32) * 32
-        if not (w and h and w % 16 == 0 and h % 16 == 0 and padded <= MAX_IMAGE_CELLS):
-            return _error(400, "size is WxH, both multiples of 16, at most 1536x1536 in area",
+        step, most, area = (32, MAX_IMAGE_EDIT_CELLS, "2048x2048") if pictures else (
+            16, MAX_IMAGE_CELLS, "1536x1536")  # fmt: skip
+        if not (w and h and w % step == 0 and h % step == 0 and padded <= most):
+            return _error(400, f"size is WxH, both multiples of {step}, at most {area} in area",
                           "invalid_request")  # fmt: skip
+        seed = int.from_bytes(os.urandom(2), "big")
         body = {"model": model, "prompt": prompt, "negative_prompt": "", "width": w,
-                "height": h, "steps": 9, "cfg_scale": 0.7,
-                "seed": str(int.from_bytes(os.urandom(2), "big"))}  # fmt: skip
+                "height": h, "steps": 9, "cfg_scale": 0.7, "seed": str(seed)}  # fmt: skip
+        path, timeout = IMAGE_PATH, IMAGE_TIMEOUT
+        if pictures:
+            if not may_edit:
+                return _error(403, "the owner does not lend drawing from pictures to this login; "
+                              "describe the picture in words", "pictures_not_shared")  # fmt: skip
+            if not isinstance(pictures, list) or len(pictures) > MAX_IMAGE_PICTURES:
+                return _error(400, f"`images` is a list of at most {MAX_IMAGE_PICTURES} pictures",
+                              "invalid_request")  # fmt: skip
+            try:
+                for i, picture in enumerate(pictures):
+                    read_picture(picture, f"images[{i}]", image_max_bytes, image_max_side)
+            except PictureError as exc:
+                return _error(exc.status, exc.message, exc.code)
+            rows = await self._catalogue(name)
+            if not edit_model or (rows is not None and not _holds(rows, edit_model)):
+                return _error(404, NO_EDIT_MODEL, "no_edit_model")
+            model, path, timeout = edit_model, IMAGE_EDIT_PATH, IMAGE_EDIT_TIMEOUT
+            body = {"model": model, "prompt": prompt, "width": w, "height": h, "seed": seed,
+                    "steps": IMAGE_EDIT_STEPS, "guidance_scale": 1, "images": pictures,
+                    "stream_return_steps": []}  # fmt: skip
         gate = self.gate(name)
         if guest is None and person:
             release = gate.owner_start()
@@ -1591,16 +1659,17 @@ class BoxLane:
             release = functools.partial(gate.release_guest, held)
         try:
             answer = await self._voice(name, model, person, lambda box: self._client.post(
-                box.url + IMAGE_PATH, json=body, headers=self.headers(box),
-                timeout=IMAGE_TIMEOUT, auth=None), front=guest is not None)  # fmt: skip
+                box.url + path, json=body, headers=self.headers(box),
+                timeout=timeout, auth=None), front=guest is not None)  # fmt: skip
         finally:
             release()
         if answer.status_code != 200:
             return answer
-        if not answer.body.startswith(PNG_MAGIC):
+        png = _edited_png(answer.body.decode("utf-8", "replace")) if pictures else answer.body
+        if not png.startswith(PNG_MAGIC):
             return _error(502, f"{name} answered with no image", "box_error")
         return JSONResponse({"created": int(time.time()),
-                             "data": [{"b64_json": base64.b64encode(answer.body).decode()}]})
+                             "data": [{"b64_json": base64.b64encode(png).decode()}]})
 
     async def video(self, request: Request, *, name: str, model: str, timeout_s: float,
                     poll_s: float, guest: str | None = None, wait_s: float | None = None,
@@ -1843,27 +1912,36 @@ class BoxLane:
         return found
 
     async def media(self, image: tuple[str, str, bool], video: tuple[str, str, bool],
-                    video_elsewhere: bool = False, cache_s: float = 0.0) -> dict:
+                    video_elsewhere: bool = False, cache_s: float = 0.0,
+                    edit_model: str = "") -> dict:  # fmt: skip
         """What the listing says of pictures and videos: for each, `(box, model, available to
         this caller)` in, `{"model", "running", "available"}` out. `running` is asked of the
         box now; a box that is locked or unplugged runs nothing. `video_elsewhere` says another
         node of the owner holds the video box, which the route reaches too. A catalogue that
         cannot be read (locked box) leaves the model last resolved in place, so a locked box
-        still lists the model it will film with. The reads run together, and the answer is
+        still lists the model it will film with. `edit_model` is the one that draws from
+        pictures, "" for a caller who may not: `image` says `references` while it is installed.
+        The reads run together, and the answer is
         reused `cache_s` seconds for the same arguments: the listing is polled, and a box that
         hangs costs each read 3 s."""
-        key = (image, video, video_elsewhere)
+        key = (image, video, video_elsewhere, edit_model)
         kept = self._media_kept.get(key)
         if kept is not None and time.monotonic() - kept[0] < cache_s:
             return kept[1]
         # A set model is known before the catalogue answers, so its info is read alongside.
         early = bool(video[1] and video[2])
-        reads = [self._running_ids(image[0]), self._catalogue(video[0])]
+        edits = image[2] and bool(edit_model)
+        reads = [self._running_ids(image[0]), self._catalogue(video[0]),
+                 self._catalogue(image[0]) if edits and image[0] != video[0] else _nothing()]
         if early:
             reads.append(self._video_info(video[0], video[1]))
-        running, catalogue, *info = await asyncio.gather(*reads)
+        running, catalogue, drawers, *info = await asyncio.gather(*reads)
+        if image[0] == video[0]:
+            drawers = catalogue
         found = {"image": {"model": image[1], "running": image[1] in running,
-                           "available": image[2]}}  # fmt: skip
+                           "available": image[2],
+                           **({"references": True} if edits and _holds(drawers, edit_model)
+                              else {})}}  # fmt: skip
         model, status = _video_choice(catalogue, video[1])
         if model:
             self._video_models[video[0]] = model
@@ -2035,6 +2113,16 @@ class BoxLane:
     async def _delete(self, box: Box, path: str) -> httpx.Response:
         return await self._client.delete(box.url + path, headers=self.headers(box),
                                          timeout=LIST_TIMEOUT, auth=None)  # fmt: skip
+
+
+async def _nothing() -> None:
+    return None
+
+
+def _holds(rows: object, model: str) -> bool:
+    """tiiny: whether the catalogue `rows` list `model` as installed, its download finished."""
+    return any(isinstance(r, dict) and r.get("id") == model and not _download_failed(r)
+               for r in rows or [])  # fmt: skip
 
 
 def _installed_chat(rows: object) -> list[str]:

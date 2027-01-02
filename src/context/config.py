@@ -141,6 +141,8 @@ class Config:
     # Images (`POST /v1/images/generations`) are made on this box only, never in the cloud.
     image_box: str = "tiiny"
     image_model: str = "Tongyi-MAI/Z-Image-Turbo"
+    # Draws a request that carries pictures (`images`); "" takes none. tiiny: reads up to ten.
+    image_edit_model: str = "Qwen/Qwen-Image-2.1"
     # Videos (`POST /v1/videos/generations`) are made on this box only; a job is given up on
     # after `video_timeout_s` and its progress asked for every `video_poll_s`.
     video_box: str = "tiiny"
@@ -282,6 +284,7 @@ class Config:
             speech_voice=pronis.env_in(env, "PRONIS_SPEECH_VOICE", "ff_siwis"),
             image_box=pronis.env_in(env, "PRONIS_IMAGE_BOX", "tiiny"),
             image_model=pronis.env_in(env, "PRONIS_IMAGE_MODEL", "Tongyi-MAI/Z-Image-Turbo"),
+            image_edit_model=pronis.env_in(env, "PRONIS_IMAGE_EDIT_MODEL", "Qwen/Qwen-Image-2.1"),
             video_box=pronis.env_in(env, "PRONIS_VIDEO_BOX", "tiiny"),
             video_model=pronis.env_in(env, "PRONIS_VIDEO_MODEL", ""),
             video_timeout_s=float(pronis.env_in(env, "PRONIS_VIDEO_TIMEOUT_S", "900")),

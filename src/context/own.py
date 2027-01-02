@@ -25,10 +25,11 @@ from starlette.responses import JSONResponse, Response
 
 from context.boxes import (
     DEFAULT_VIDEO_IMAGE_MAX_BYTES,
-    MAX_IMAGE_BODY,
+    IMAGE_EDIT_TIMEOUT,
     box_target,
     guest_name,
     read_boxes,
+    read_image_request,
     video_body_cap,
 )
 from context.gate import BACKGROUND, PRIORITY_HEADER, is_background
@@ -300,7 +301,8 @@ class OwnerDoor:
         pair = ((c.image_box, c.image_model, c.image_box in plugged),
                 (c.video_box, c.video_model, c.video_box in plugged))  # fmt: skip
         media = await self._boxes.media(
-            *pair, cache_s=c.video_media_cache_s) if self._boxes is not None else {
+            *pair, cache_s=c.video_media_cache_s,
+            edit_model=c.image_edit_model) if self._boxes is not None else {
             kind: {"model": m, "running": False, "available": False}
             for kind, (_, m, _) in zip(("image", "video"), pair, strict=True)}  # fmt: skip
         return JSONResponse({"object": "list", "data": listed, "media": media})
@@ -444,6 +446,7 @@ class OwnLane:
         self._running_at = float("-inf")
         # (node, `box/<box>/<model>`) -> its window, as that node's door last listed it.
         self._windows: dict[tuple[str, str], int] = {}
+        self._drawers: set[str] = set()  # nodes whose box draws from pictures, as last listed
 
     def window(self, node: str, model: str) -> int | None:
         """The tokens a box model on another of the owner's boxes holds; None when not listed."""
@@ -527,15 +530,26 @@ class OwnLane:
         groups = await asyncio.gather(*(self._listing(n, u) for n, u in nodes.items()))
         return [entry for group in groups for entry in group]
 
+    def references(self, listed: list[dict]) -> bool:
+        """Whether a node that lent something in `listed` said its box draws from pictures."""
+        return any(row.get("owned_by") in self._drawers for row in listed)
+
     async def _listing(self, name: str, url: str) -> list[dict]:
         try:
             response = await asyncio.wait_for(
                 self._client.get(url + "/v1/models", timeout=LIST_SECONDS, auth=None),
                 LIST_SECONDS,
             )
-            rows = response.json().get("data") if response.status_code == 200 else None
+            said = response.json() if response.status_code == 200 else {}
+            rows = said.get("data")
         except (httpx.HTTPError, TimeoutError, ValueError, AttributeError):
             return []
+        media = said.get("media")
+        image = media.get("image") if isinstance(media, dict) else None
+        if isinstance(image, dict) and image.get("references") is True:
+            self._drawers.add(name)
+        else:
+            self._drawers.discard(name)
         out = []
         for row in rows if isinstance(rows, list) else []:
             ident = row.get("id") if isinstance(row, dict) else None
@@ -641,12 +655,14 @@ class OwnLane:
             return _error(response.status_code, f"{name}: {message}", code)
         return JSONResponse({"remote": name, "loaded": model})
 
-    async def image(self, request: Request, box: str) -> Response:
+    async def image(self, request: Request, box: str,
+                    image_max_bytes: int = DEFAULT_VIDEO_IMAGE_MAX_BYTES) -> Response:
         """A picture drawn by model box `box` on another of the owner's nodes, through that
         node's door, which draws for him first (`owner_lent`). The body goes as it came and the
         door's answer comes back whole; not stored, as `BoxLane.image` stores none."""
-        if isinstance(raw := await read_body(request, MAX_IMAGE_BODY), Response):
-            return raw
+        if isinstance(read := await read_image_request(request, image_max_bytes), Response):
+            return read
+        raw, asked = read
         holder = next((e["owned_by"] for e in await self.models()
                        if (e.get("pronis_shared") or {}).get("available") and e["id"].startswith(
                            f"{PREFIX}{e['owned_by']}/box/{box}/")), None)  # fmt: skip
@@ -657,7 +673,7 @@ class OwnLane:
         try:
             response = await self._client.post(
                 url + IMAGES, content=raw, headers={"content-type": "application/json"},
-                timeout=IMAGE_TIMEOUT, auth=None,
+                timeout=IMAGE_EDIT_TIMEOUT if asked.get("images") else IMAGE_TIMEOUT, auth=None,
             )  # fmt: skip
         except httpx.HTTPError as exc:
             return _error(502, f"{holder}: not reachable ({type(exc).__name__})",
