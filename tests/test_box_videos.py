@@ -219,14 +219,19 @@ async def test_the_defaults_are_the_largest_canvas_and_five_seconds(owner, own_d
     assert (body["size"], body["seconds"]) == ("1280x704", 5)
 
 
+@pytest.mark.parametrize(("size", "submits"), [
+    ({"size": "1280x704"}, 2),  # refused once, then made
+    ({}, 1),  # started first, to read the sizes it makes
+])  # fmt: skip
 async def test_a_model_not_running_is_started_then_films(owner, own_door, tiiny, box_on,
-                                                         monkeypatch):
+                                                         monkeypatch, size, submits):
     monkeypatch.setattr(context.boxes, "LOAD_POLL_S", 0.01)  # the start is part of the budget
     async with talk(own_door) as c:
-        response = await within(c.post(VIDEOS, headers=OWNER_LOGIN, json={"prompt": "x"}))
+        response = await within(c.post(VIDEOS, headers=OWNER_LOGIN,
+                                       json={"prompt": "x", **size}))  # fmt: skip
     assert response.status_code == 200, response.text
     assert any(r.url.path.endswith("/launch") and "Wan2.2" in r.url.path for r in tiiny.seen)
-    assert len(made(tiiny)) == 2  # refused once, then made
+    assert len(made(tiiny)) == submits
 
 
 async def test_a_guest_with_the_videos_tick_gets_an_mp4(door, filmed, tiiny):

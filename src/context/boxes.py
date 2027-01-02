@@ -256,7 +256,8 @@ VIDEO_STATUS_ORDER = ("running", "loading", "downloaded", "error")
 # cannot be read, and a clip is at most this long.
 DEFAULT_VIDEO_SIZE = "1280x704"
 DEFAULT_VIDEO_SECONDS = 5
-MAX_VIDEO_AREA = 1280 * 704
+# tiiny: the largest canvas a store model makes (SANA-Video 2.5 makes this one alone).
+MAX_VIDEO_AREA = 1344 * 768
 MAX_VIDEO_SECONDS = 10
 _SIZE = re.compile(r"(\d{1,5})x(\d{1,5})")
 SPEECH_TIMEOUT = httpx.Timeout(120.0, connect=5.0)
@@ -1680,7 +1681,8 @@ class BoxLane:
         `video/mp4`. Body: `prompt`, optional `size` ("WxH"), `seconds`, `seed`, and the pictures
         `image` (the first frame) and `last_frame` (only for a model that takes one), each a
         data URI of at most `image_max_bytes` and `image_max_side` pixels a side; with `image` and
-        no `size` the box's canvas of the picture's aspect is used. The box makes
+        no `size` the box's canvas of the picture's aspect is used, and with neither
+        `DEFAULT_VIDEO_SIZE` or the model's canvas closest to it. The box makes
         one clip at a time and for minutes, so, as `image` does, this holds the box's gate for
         the whole job: as the owner (`guest` None) or as that guest's turn, waiting at most
         `wait_s` for it; the job is given up on, and deleted on the box, `timeout_s` after its
@@ -1717,10 +1719,10 @@ class BoxLane:
         if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int)):
             return _error(400, "seed is a whole number", "invalid_request")
         # An explicit size is checked now, before the box's gate is waited for; one taken from
-        # the picture's shape is checked once the box has said its canvases.
-        if size or "image" not in looked:
-            if (canvas := _video_canvas(size or DEFAULT_VIDEO_SIZE)) is None:
-                return _error(400, "size is WxH, both multiples of 16, at most 1280x704 in area",
+        # the picture's shape, or from what the model makes, waits for the box's canvases.
+        if size:
+            if (canvas := _video_canvas(size)) is None:
+                return _error(400, "size is WxH, both multiples of 16, at most 1344x768 in area",
                               "invalid_request")  # fmt: skip
         rows = await self._catalogue(name)
         if not model and rows is None:
@@ -1747,8 +1749,8 @@ class BoxLane:
             release = functools.partial(gate.release_guest, held)
         began = time.monotonic()  # the wait in line is not part of `timeout_s`
         try:
-            info = ...  # not asked for yet (a request with no picture)
-            if looked:
+            info = ...  # not asked for yet (a size was given and no picture)
+            if looked or not size:
                 info = await self._video_info(name, model)
                 if info is None and status != "running":
                     # Info is readable only while the model runs: start it, then ask again.
@@ -1765,11 +1767,15 @@ class BoxLane:
                     "last_frame"]:  # fmt: skip
                 return _error(400, "This video model starts from one picture; it cannot take an "
                               "end picture.", "invalid_request")  # fmt: skip
-            if not size and "image" in looked:
-                size = _nearest_canvas(_canvases_of(None if info is ... else info),
-                                       looked["image"].width, looked["image"].height)  # fmt: skip
+            if not size:
+                canvases = _canvases_of(info)
+                shape = looked.get("image")
+                if shape is not None:
+                    size = _nearest_canvas(canvases, shape.width, shape.height)
+                elif canvases and _video_canvas(DEFAULT_VIDEO_SIZE) not in canvases:
+                    size = _nearest_canvas(canvases, *_video_canvas(DEFAULT_VIDEO_SIZE))
                 if (canvas := _video_canvas(size or DEFAULT_VIDEO_SIZE)) is None:
-                    return _error(400, "size is WxH, both multiples of 16, at most 1280x704 in "
+                    return _error(400, "size is WxH, both multiples of 16, at most 1344x768 in "
                                   "area", "invalid_request")  # fmt: skip
             size = size or DEFAULT_VIDEO_SIZE
             body = {"model": model, "prompt": prompt, "size": size, "seconds": seconds,
