@@ -26,6 +26,7 @@ from starlette.responses import JSONResponse, Response
 from context.boxes import (
     DEFAULT_VIDEO_IMAGE_MAX_BYTES,
     IMAGE_EDIT_TIMEOUT,
+    MUSIC_HEADER,
     box_target,
     guest_name,
     read_boxes,
@@ -301,7 +302,7 @@ class OwnerDoor:
         pair = ((c.image_box, c.image_model, c.image_box in plugged),
                 (c.video_box, c.video_model, c.video_box in plugged))  # fmt: skip
         media = await self._boxes.media(
-            *pair, cache_s=c.video_media_cache_s,
+            *pair, cache_s=c.video_media_cache_s, music_model=c.video_music_model,
             edit_model=c.image_edit_model) if self._boxes is not None else {
             kind: {"model": m, "running": False, "available": False}
             for kind, (_, m, _) in zip(("image", "video"), pair, strict=True)}  # fmt: skip
@@ -710,7 +711,9 @@ class OwnLane:
         if response.status_code != 200:
             message, code = _refusal_of(response.content, response.status_code)
             return _error(response.status_code, f"{holder}: {message}", code)
-        return Response(response.content, status_code=200, media_type="video/mp4")
+        music = response.headers.get(MUSIC_HEADER)
+        return Response(response.content, status_code=200, media_type="video/mp4",
+                        headers={MUSIC_HEADER: music} if music else None)  # fmt: skip
 
 
 __all__ = ["LOCAL", "OwnLane", "OwnerDoor", "Tailnet", "tailscale_status"]

@@ -122,3 +122,20 @@ async def test_a_listed_model_with_no_sharing_note_is_not_a_crash(mine, net, tii
     # nobody holds a box: a picture says so, a video says what the box here said
     assert (response.status_code, response.json()["error"]["code"]) in (
         (404, "no_image_box"), (503, "box_unreachable"))
+
+
+async def test_the_other_node_says_whether_the_video_has_music(mine, net, tiiny, monkeypatch):
+    import context.boxes as boxes
+
+    async def scored(self, film, *args, **kwargs):
+        film.headers[boxes.MUSIC_HEADER] = "added"
+        return film
+
+    monkeypatch.setattr(boxes, "_holds", lambda rows, model: True)
+    monkeypatch.setattr(boxes, "FFMPEG", "true")  # any program: nothing is mixed here
+    monkeypatch.setattr(boxes.BoxLane, "_scored", scored)
+    tiiny_not_here(net)
+    tiiny.run(WAN)
+    async with talk(mine) as c:
+        response = await within(c.post(VIDEOS, headers=OWNER, json={"prompt": "a boat"}))
+    assert response.status_code == 200 and response.headers[boxes.MUSIC_HEADER] == "added"

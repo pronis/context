@@ -19,6 +19,7 @@ code (it queued a second request instead) and a start that does not fit the NPU.
 
 from __future__ import annotations
 
+import array
 import asyncio
 import base64
 import binascii
@@ -32,8 +33,11 @@ import json
 import logging
 import math
 import os
+import random
 import re
+import shutil
 import struct
+import sys
 import tempfile
 import time
 from collections import OrderedDict
@@ -260,6 +264,18 @@ DEFAULT_VIDEO_SECONDS = 5
 # tiiny: the largest canvas a store model makes (SANA-Video 2.5 makes this one alone).
 MAX_VIDEO_AREA = 1344 * 768
 MAX_VIDEO_SECONDS = 10
+# tiiny: ACE-Step composes a WAV from a description, 20 s of it in about 40 s (seen 2027-01-02). A
+# film takes the stretch that grows the most, so it gets a rise and not an intro.
+MUSIC_PATH = "/v1/music/generate/wav"
+MUSIC_SECONDS = 20
+MAX_MUSIC_STYLE = 300
+# The owner's pick among three for a first film (2027-01-02): what a video gets when nobody asks
+# for another mood.
+MUSIC_STYLE = ("cinematic film score, quiet opening, solo cello melody over soft choir pads, low "
+               "pulsing drum, slow crescendo with full orchestra")
+# Says on the MP4's answer whether the music asked for is in it: `added` or `failed`.
+MUSIC_HEADER = "x-pronis-music"
+SOUND_TRACK = re.compile(rb"hdlr.{8}soun", re.DOTALL)  # an MP4 that has sound already
 _SIZE = re.compile(r"(\d{1,5})x(\d{1,5})")
 SPEECH_TIMEOUT = httpx.Timeout(120.0, connect=5.0)
 MAX_SPEECH_CHARS = 4000
@@ -642,25 +658,72 @@ async def with_length(clip: bytes) -> bytes:
         made, whole = Path(folder, "made.mp4"), Path(folder, "whole.mp4")
         made.write_bytes(clip)
         try:
-            proc = await asyncio.create_subprocess_exec(
-                FFMPEG, "-v", "error", "-i", str(made), "-c", "copy", "-movflags", "+faststart",
-                str(whole), stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)  # fmt: skip
+            done = await _ffmpeg("-i", str(made), "-c", "copy", "-movflags", "+faststart",
+                                 str(whole))  # fmt: skip
         except FileNotFoundError:
             logger.warning("a video keeps a header without its length: ffmpeg is not installed")
             return clip
-        try:
-            failed = await asyncio.wait_for(proc.wait(), CONVERT_TIMEOUT_S) != 0
-        except TimeoutError:
-            failed = True
-        finally:
-            if proc.returncode is None:
-                proc.kill()
-                await proc.wait()
-        if failed or not whole.is_file():
+        if done is None or not whole.is_file():
             logger.warning("a video keeps a header without its length: ffmpeg could not rewrite it")
             return clip
         return whole.read_bytes()
+
+
+async def _ffmpeg(*args: str) -> bytes | None:
+    """What ffmpeg writes to its standard output, or None when it fails or takes too long."""
+    proc = await asyncio.create_subprocess_exec(
+        FFMPEG, "-v", "error", *args, stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)  # fmt: skip
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), CONVERT_TIMEOUT_S)
+        return out if proc.returncode == 0 else None
+    except TimeoutError:
+        return None
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+
+
+def rising_stretch(levels: list[float], width: int) -> int:
+    """Where the `width` levels (dB) that start quiet and end loud begin; a stretch with a silence
+    in it only when there is no other."""
+    third, top = max(width // 3, 1), max(levels)
+    def score(i: int) -> float:
+        part = levels[i:i + width]
+        rise = 1.5 * sum(part[-third:]) / third - 0.5 * sum(part[:third]) / third
+        return rise - (100 if min(part) < top - 40 else 0)
+    return max(range(max(len(levels) - width, 0) + 1), key=score)
+
+
+async def with_music(film: bytes, music: bytes, seconds: float) -> bytes | None:
+    """The MP4 with `music` (a WAV) under it, faded in and out, its picture copied as it is; None
+    when ffmpeg cannot."""
+    with tempfile.TemporaryDirectory(prefix="pronis-music-") as folder:
+        silent, score, whole = (Path(folder, n) for n in ("film.mp4", "music.wav", "whole.mp4"))
+        silent.write_bytes(film)
+        score.write_bytes(music)
+        rate = 8000
+        raw = await _ffmpeg("-i", str(score), "-ac", "1", "-ar", str(rate), "-f", "s16le", "-")
+        heard = array.array("h", (raw or b"")[:len(raw or b"") // 2 * 2])
+        if sys.byteorder == "big":
+            heard.byteswap()
+        step = rate // 4
+        levels = [10 * math.log10(sum(v * v for v in heard[i:i + step]) / step + 1)
+                  for i in range(0, len(heard) - step + 1, step)]  # fmt: skip
+        if not levels or max(levels) < 20:  # nothing came, or silence did
+            return None
+        start = rising_stretch(levels, math.ceil(seconds * 4)) / 4
+        fade = min(0.9, seconds / 3)
+        # The limiter works at 192 kHz so a peak between two samples does not clip.
+        sound = (f"afade=d={min(0.5, seconds / 3)},loudnorm=I=-16:TP=-2:LRA=20,"
+                 f"afade=t=out:st={seconds - fade}:d={fade},aresample=192000,"
+                 "alimiter=limit=0.75:level=0,aresample=48000")
+        done = await _ffmpeg("-i", str(silent), "-ss", str(start), "-t", str(seconds), "-i",
+                             str(score), "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-af", sound,
+                             "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+                             str(whole))  # fmt: skip
+        return whole.read_bytes() if done is not None and whole.is_file() else None
 
 
 class ImageError(Exception):
@@ -705,6 +768,7 @@ class BoxLane:
         self.gpu = gpu  # `gpu_speech.GpuSpeech`: this card's transcriber, when there is one
         self._gates: dict[str, Gate] = {}
         self._media_kept: dict[tuple, tuple[float, dict]] = {}  # `media` answers, by arguments
+        self._tidying: set[asyncio.Task] = set()  # boxes getting their models back after music
         self._video_models: dict[str, str] = {}  # box -> the video model last read from it
         # (box, model) -> its last info: the box says it only while the model runs.
         # shortcut: in memory, so unknown after a restart until the model has run once.
@@ -1677,7 +1741,9 @@ class BoxLane:
                     poll_s: float, guest: str | None = None, wait_s: float | None = None,
                     person: bool, count: Callable[[], None] | None = None, poll_tries: int = 3,
                     image_max_bytes: int = DEFAULT_VIDEO_IMAGE_MAX_BYTES,
-                    image_max_side: int = DEFAULT_MAX_SIDE) -> Response:  # fmt: skip
+                    image_max_side: int = DEFAULT_MAX_SIDE, music_model: str = "",
+                    music_timeout_s: float = 180.0, image_model: str = "",
+                    edit_model: str = "") -> Response:  # fmt: skip
         """`POST /v1/videos/generations`: one MP4 made by the box's video model, answered as
         `video/mp4`. Body: `prompt`, optional `size` ("WxH"), `seconds`, `seed`, and the pictures
         `image` (the first frame) and `last_frame` (only for a model that takes one), each a
@@ -1689,6 +1755,8 @@ class BoxLane:
         `wait_s` for it; the job is given up on, and deleted on the box, `timeout_s` after its
         turn began, the model's start included. A poll that
         fails (no answer, a 5xx) is asked again up to `poll_tries` times in a row.
+        While the box has `music_model`, a clip without sound then gets music (`_scored`), in the
+        style `music` names, or `MUSIC_STYLE`; `"music": false` leaves it silent.
         `count`, when given, is called once the body, the picture and the model are checked and
         before the gate is waited for: the caller's tally of calls (a guest's `daily_media`).
         shortcut: pictures are forwarded as JSON data URIs (no multipart `input_reference`) and
@@ -1702,10 +1770,14 @@ class BoxLane:
             size = asked.get("size")
             seconds = asked.get("seconds", DEFAULT_VIDEO_SECONDS)
             seed = asked.get("seed")
+            music = asked.get("music", True)
         except (ValueError, KeyError, TypeError, AttributeError):
             return _error(400, "expected a JSON body with the text as `prompt`", "invalid_request")
         if not isinstance(prompt, str) or not prompt.strip():
             return _error(400, "`prompt` is empty", "invalid_request")
+        if not isinstance(music, bool | str) or len(str(music)) > MAX_MUSIC_STYLE:
+            return _error(400, "`music` is false, or the style of the music in at most "
+                          f"{MAX_MUSIC_STYLE} characters", "invalid_request")  # fmt: skip
         if len(prompt) > MAX_VIDEO_PROMPT:
             return _error(413, f"`prompt` is over {MAX_VIDEO_PROMPT} characters", "too_large")
         pictures = {f: asked[f] for f in VIDEO_PICTURE_FIELDS if asked.get(f) is not None}
@@ -1749,7 +1821,17 @@ class BoxLane:
                 return Response(status_code=499)
             release = functools.partial(gate.release_guest, held)
         began = time.monotonic()  # the wait in line is not part of `timeout_s`
+        scored = bool(music) and _holds(rows, music_model) and shutil.which(FFMPEG) is not None
         try:
+            # Read before the film's model pushes others out: they come back after the music. Not
+            # `edit_model`: it only drew the first frame, and is too big to leave the chat room.
+            ran = await self._running_ids(name) if scored else set()
+            before = ran - {edit_model}
+            if model not in ran:  # the picture models go first, or the box may drop the chat's
+                for drawer in ran & {image_model, edit_model}:
+                    with contextlib.suppress(httpx.HTTPError):
+                        await self._post(read_boxes()[name],
+                                         f"/api/v1/models/{quote(drawer, safe='')}/stop", {})
             info = ...  # not asked for yet (a size was given and no picture)
             if looked or not size:
                 info = await self._video_info(name, model)
@@ -1781,11 +1863,76 @@ class BoxLane:
             size = size or DEFAULT_VIDEO_SIZE
             body = {"model": model, "prompt": prompt, "size": size, "seconds": seconds,
                     **({"seed": seed} if seed is not None else {}), **pictures}  # fmt: skip
-            return await self._film(name, model, body, canvas, began + timeout_s, timeout_s,
+            film = await self._film(name, model, body, canvas, began + timeout_s, timeout_s,
                                     poll_s, poll_tries, person, front=guest is not None,
                                     info=info)  # fmt: skip
+            if not scored or film.status_code != 200 or SOUND_TRACK.search(film.body):
+                return film  # music would replace the clip's own sound
+            style = music.strip() if isinstance(music, str) and music.strip() else MUSIC_STYLE
+            return await self._scored(film, name, model, music_model, style, seconds, before,
+                                      music_timeout_s, person, front=guest is not None)  # fmt: skip
         finally:
             release()
+
+    async def _scored(self, film: Response, name: str, film_model: str, model: str, style: str,
+                      seconds: float, before: set[str], timeout_s: float, person: bool,
+                      front: bool) -> Response:  # fmt: skip
+        """`film` with music under it, inside the gate: the film's model is stopped to make room,
+        `model` composes, and what ran `before` the film comes back behind the answer. Music that
+        fails, or takes over `timeout_s`, costs the music and never the film."""
+        box = read_boxes().get(name)
+        if box is None:
+            return film
+        free, added = await self.slot(box, front, person=person), None
+        try:
+            async with asyncio.timeout(timeout_s):
+                await self._post(box, f"/api/v1/models/{quote(film_model, safe='')}/stop", {})
+                if not await self._run(box, model):
+                    raise ValueError(f"{model} did not start")
+                made = await self._client.post(box.url + MUSIC_PATH, json={
+                    "model": model, "config": {
+                        "caption": f"{style}, instrumental, no vocals, polished mix",
+                        "lyrics": "[instrumental]", "seconds_total": MUSIC_SECONDS,
+                        "seed": random.randrange(2**31)},
+                }, headers=self.headers(box), timeout=timeout_s, auth=None)  # fmt: skip
+                if made.status_code != 200 or made.content[:4] != b"RIFF":
+                    raise ValueError(f"the box answered {made.status_code} with no music")
+                added = await with_music(film.body, made.content, seconds)
+                if added is None:
+                    raise ValueError("ffmpeg could not lay it under the film")
+        except (httpx.HTTPError, TimeoutError, ValueError, AttributeError, OSError) as exc:
+            logger.warning("%s: a video stays silent: %s %s", name, type(exc).__name__, exc)
+        finally:
+            task = asyncio.create_task(self._tidy(box, model, before, free))
+            self._tidying.add(task)
+            task.add_done_callback(self._tidying.discard)
+        return Response(added or film.body, status_code=200, media_type="video/mp4",
+                        headers={MUSIC_HEADER: "added" if added else "failed"})  # fmt: skip
+
+    async def _run(self, box: Box, model: str) -> bool:
+        """Starts `model` on the box and waits until it is listed as running."""
+        deadline = time.monotonic() + VOICE_START_S
+        while model not in await self._running_ids(box.name):
+            if time.monotonic() > deadline:
+                return False
+            # Asked again each time: tiiny drops a launch sent while another model loads.
+            await self._start(box, model)
+            await asyncio.sleep(LOAD_POLL_S)
+        return True
+
+    async def _tidy(self, box: Box, music_model: str, before: set[str], free: Callable) -> None:
+        """Stops the music model and starts again what ran `before` the film; holds the box's
+        slot meanwhile, so the next request finds its model there."""
+        try:
+            if music_model not in before:
+                await self._post(box, f"/api/v1/models/{quote(music_model, safe='')}/stop", {})
+            for model in sorted(before - await self._running_ids(box.name)):
+                if not await self._run(box, model):
+                    logger.warning("%s: %s did not come back after a video", box.name, model)
+        except (httpx.HTTPError, ValueError, AttributeError) as exc:
+            logger.warning("%s: its models did not all come back: %s", box.name, exc)
+        finally:
+            free()
 
     def _info_probe(self, model: str) -> Callable:
         """A `send` for `_voice`: the video info of `model`, answered as a model not loaded
@@ -1920,7 +2067,7 @@ class BoxLane:
 
     async def media(self, image: tuple[str, str, bool], video: tuple[str, str, bool],
                     video_elsewhere: bool = False, cache_s: float = 0.0,
-                    edit_model: str = "") -> dict:  # fmt: skip
+                    edit_model: str = "", music_model: str = "") -> dict:  # fmt: skip
         """What the listing says of pictures and videos: for each, `(box, model, available to
         this caller)` in, `{"model", "running", "available"}` out. `running` is asked of the
         box now; a box that is locked or unplugged runs nothing. `video_elsewhere` says another
@@ -1928,10 +2075,11 @@ class BoxLane:
         cannot be read (locked box) leaves the model last resolved in place, so a locked box
         still lists the model it will film with. `edit_model` is the one that draws from
         pictures, "" for a caller who may not: `image` says `references` while it is installed.
+        `video` says `music` while `music_model` is, and a clip gets some.
         The reads run together, and the answer is
         reused `cache_s` seconds for the same arguments: the listing is polled, and a box that
         hangs costs each read 3 s."""
-        key = (image, video, video_elsewhere, edit_model)
+        key = (image, video, video_elsewhere, edit_model, music_model)
         kept = self._media_kept.get(key)
         if kept is not None and time.monotonic() - kept[0] < cache_s:
             return kept[1]
@@ -1970,6 +2118,8 @@ class BoxLane:
         found["video"] = {"model": model, "running": status == "running",
                           "available": video[2] and (bool(model) or video_elsewhere),
                           "inputs": video_inputs(known),
+                          **({"music": True} if video[2] and _holds(catalogue, music_model)
+                             and shutil.which(FFMPEG) else {}),
                           **({"limits": limits} if (limits := video_limits(known)) else {})}
         if cache_s > 0:
             self._media_kept = {k: v for k, v in self._media_kept.items()

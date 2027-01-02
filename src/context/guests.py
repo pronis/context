@@ -1202,6 +1202,7 @@ def create_guest_app(
         return await boxes.media((config.image_box, config.image_model, pictures),
                                  (config.video_box, config.video_model, films),
                                  cache_s=config.video_media_cache_s,
+                                 music_model=config.video_music_model,
                                  edit_model=config.image_edit_model
                                  if login in settings.videoers else "")  # fmt: skip
 
@@ -1227,6 +1228,10 @@ def create_guest_app(
                                  poll_tries=config.video_poll_tries,
                                  guest=None if is_owner else login,
                                  wait_s=settings.queue_wait_s, person=True,
+                                 image_model=config.image_model,
+                                 edit_model=config.image_edit_model,
+                                 music_model=config.video_music_model,
+                                 music_timeout_s=config.video_music_timeout_s,
                                  image_max_bytes=config.video_image_max_bytes,
                                  image_max_side=config.video_image_max_side)  # fmt: skip
         if answer.status_code != 200:
