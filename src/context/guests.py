@@ -578,6 +578,20 @@ class GuestUsage:
 USAGE_ZERO = {"prompt_tokens": 0, "completion_tokens": 0, "requests": 0, "searches": 0}
 
 
+# What the owner's phone engine may ask of the main engine's memory, through `/as/<key>`.
+OWNER_MEMORY = frozenset({
+    ("GET", "v1/memory/facts"), ("POST", "v1/memory/facts"),
+    ("POST", "v1/memory/facts/forget"), ("POST", "v1/memory/facts/clear"),
+    ("POST", "v1/memory/lessons/settle"),
+})  # fmt: skip
+MEMORY_BODY_BYTES = 64 * 1024
+# The mark an engine puts on the short call that reads a message for lessons: it runs beside
+# the login's chat, one at a time, with an answer no longer than this.
+LESSON_HEADER = "x-pronis-lesson"
+LESSON_MAX_TOKENS = 700
+LESSON_BODY_BYTES = 64 * 1024
+
+
 def guest_body(raw: bytes, max_tokens: int = DEFAULT_MAX_TOKENS) -> dict | None:
     """The guest's request rebuilt from the allowlist, or None if it is not a chat request.
 
@@ -1097,6 +1111,7 @@ def create_guest_app(
     researcher: guest_research.Researcher | None = None,
     boxes: BoxLane | None = None,
     owner: OwnerDoor | None = None,
+    memory_client: httpx.AsyncClient | None = None,
 ) -> Starlette:
     """`client` is the owner app's, so the llama key is added by its `BackendKey`; the guest's
     own headers are never forwarded. `search_client` reaches SearXNG and carries no key.
@@ -1109,6 +1124,8 @@ def create_guest_app(
     searcher = search_client or httpx.AsyncClient(timeout=httpx.Timeout(15.0))
     busy: dict[str, set[object]] = {}  # login -> the marks of its requests running or queued
     steps_busy: dict[str, set[object]] = {}  # the same for a lent research's own steps
+    lesson_busy: dict[str, set[object]] = {}  # and for the calls marked as lesson calls
+    memory_http = memory_client or httpx.AsyncClient(timeout=10.0, trust_env=False)
     # A lent research's model calls come back through this door as the guest who asked.
     lent_research = researcher or guest_research.Researcher(
         f"http://127.0.0.1:{config.confined_port}", LOGIN_HEADER,
@@ -1304,6 +1321,28 @@ def create_guest_app(
             return await videos(request, own, login, is_owner=True)
         return await speech(request, own, login)
 
+    async def owner_memory(request: Request, path: str) -> Response:
+        """The owner's phone engine's facts are the main engine's (its `door` fact store)."""
+        if (request.method, path) not in OWNER_MEMORY:
+            return _error(404, "not found", "not_found")
+        token = config.tokens.get("phone")
+        if not token:
+            return _error(503, "the phone token is not set up; re-run install.sh", "no_token")
+        try:
+            raw = await _read_capped(request, MEMORY_BODY_BYTES)
+        except ClientDisconnect:
+            return Response(status_code=499)
+        if raw is None:
+            return _error(413, f"the request is over {MEMORY_BODY_BYTES} bytes", "too_large")
+        headers = {"authorization": f"Bearer {token}", "content-type": "application/json"}
+        try:
+            answer = await memory_http.request(
+                request.method, f"{config.openjarvis_url}/{path}", headers=headers, content=raw)
+        except httpx.HTTPError as exc:
+            return _error(502, f"the engine did not answer: {type(exc).__name__}", "upstream")
+        return Response(answer.content, status_code=answer.status_code,
+                        media_type="application/json")  # fmt: skip
+
     async def agent_call(request: Request, path: str) -> Response:
         who = request.headers.get(LOGIN_HEADER, "").strip().lower()
         is_owner = owner is not None and bool(who) and await owner.is_owner(who)
@@ -1489,6 +1528,10 @@ def create_guest_app(
                     return _error(429, "too many Google token calls from this assistant; it"
                                   " tries again later", "google_limit")  # fmt: skip
                 return await google_token(request, config, app.state.google_http)
+            if rest.startswith("v1/memory/"):
+                if not engines.is_owners(key):
+                    return _error(404, "not found", "not_found")
+                return await owner_memory(request, rest)
             scope = dict(request.scope, path="/" + rest, raw_path=("/" + rest).encode(),
                          headers=[(k, v) for k, v in request.scope["headers"]
                                   if k != LOGIN_HEADER.encode()] + [(LOGIN_HEADER.encode(),
@@ -1599,20 +1642,27 @@ def create_guest_app(
         left = left_today(settings, login, usage.spent_today(login))
         if left is not None and left <= 0:
             return _error(429, "daily token cap reached", "daily_cap")
+        lesson = request.headers.get(LESSON_HEADER, "").strip() == "1"
+        most = settings.max_body_bytes
+        if lesson:
+            most = min(most, LESSON_BODY_BYTES)
         try:
-            raw = await _read_capped(request, settings.max_body_bytes)
+            raw = await _read_capped(request, most)
         except ClientDisconnect:
             return Response(status_code=499)
         if raw is None:
-            return _error(
-                413, f"the request is over {settings.max_body_bytes} bytes", "too_large"
-            )
+            return _error(413, f"the request is over {most} bytes", "too_large")
         # The answer may not run past what is left of the day; the prompt still can, once.
         cap = settings.max_tokens if left is None else min(settings.max_tokens, left)
+        if lesson:
+            cap = min(cap, LESSON_MAX_TOKENS)
         body = guest_body(raw, cap)
         forward_usage = asked_usage(raw)
         if body is None:
             return _error(400, "expected a JSON chat body with messages", "invalid_request")
+        if lesson:  # it reads one message: the mark is no second slot for an agent's step
+            body.pop("tools", None)
+            body.pop("tool_choice", None)
         wanted = str(body.get("model", "")).lower()
         strict = _strict(request)
         from context.boxes import image_count  # boxes.py imports this module
@@ -1694,12 +1744,14 @@ def create_guest_app(
             request.headers.get(guest_research.KEY_HEADER, "").encode(),
             lent_research.key.encode(),
         )
-        counts = steps_busy if step else busy
+        # A lesson call never takes the slot the login's next message needs.
+        counts = lesson_busy if lesson else steps_busy if step else busy
+        limit = 1 if lesson else settings.requests_per_login
         marks = counts.setdefault(login, set())
-        if len(marks) >= settings.requests_per_login:
+        if len(marks) >= limit:
             return _error(
                 429,
-                f"this login may run {settings.requests_per_login} at a time; wait for one to end",
+                f"this login may run {limit} at a time; wait for one to end",
                 "busy",
             )
         mark = object()
@@ -2119,6 +2171,8 @@ def create_guest_app(
             usage.close()
             if search_client is None:
                 await searcher.aclose()
+            if memory_client is None:
+                await memory_http.aclose()
 
     app = Starlette(
         # One catch-all, so a wrong method or path is a 404 and not a 405 that names a route.

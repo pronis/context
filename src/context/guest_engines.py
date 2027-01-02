@@ -138,15 +138,31 @@ def login_dir(login: str) -> str:
     return f"{safe or '_'}-{hashlib.sha256(login.lower().encode()).hexdigest()[:8]}"
 
 
-def toml_config(*, base: str, api_key: str, google: bool = False) -> str:
+def toml_config(*, base: str, api_key: str, google: bool = False, owner: bool = False) -> str:
     """The engine's `config.toml`, owned by the door and rewritten at every start. It mirrors the
     desktop guest build's seed (the door as inference, search, pages and speech) plus a bearer
-    so only the door reaches the engine. `json.dumps` of a string is a valid TOML basic string."""
+    so only the door reaches the engine. `json.dumps` of a string is a valid TOML basic string.
+
+    The owner's own engine remembers in his main engine, through the door; a friend's has no
+    memory."""
     q = json.dumps
     servers = json.dumps([{
         "name": "owner-pages", "url": f"{base}/mcp",
         "include_tools": list(PAGES_TOOLS), "timeout": MCP_TIMEOUT_S,
     }])  # fmt: skip
+    tools = [*TOOLS, *(GOOGLE_TOOLS if google else ())]
+    memory = ""
+    if owner:
+        tools.append("remember")
+        # `extract` off: what is remembered is asked for or said yes to.
+        memory = f"""
+[memory]
+enabled = true
+extract = false
+lessons = true
+backend = "door"
+facts_path = {q(base + "/v1/memory")}
+"""
     return f"""[engine]
 default = "lmstudio"
 
@@ -157,7 +173,7 @@ host = {q(base)}
 api_key = {q(api_key)}
 
 [tools]
-enabled = {q(list(TOOLS + GOOGLE_TOOLS) if google else list(TOOLS))}
+enabled = {q(tools)}
 
 [tools.web_search]
 engine = "searxng"
@@ -185,7 +201,7 @@ taint_generic_patterns = false
 
 [analytics]
 enabled = false
-"""
+{memory}"""
 
 
 def google_env(config: Config, base: str) -> dict[str, str]:
@@ -231,6 +247,11 @@ class GuestEngines:
 
     def login_for(self, key: str) -> str | None:
         return self._by_key.get(key)
+
+    def is_owners(self, key: str) -> bool:
+        """Whether `key` is that of the owner's own engine."""
+        engine = self._engines.get(self._by_key.get(key, ""))
+        return engine is not None and engine.owner and engine.key == key
 
     # -- lifecycle ------------------------------------------------------------------------
 
@@ -293,7 +314,8 @@ class GuestEngines:
             config_home = home / ".openjarvis"
             _write_private(config_home / "config.toml",
                            toml_config(base=base, api_key=engine.api_key,
-                                       google=self._config.google_on and not owner))  # fmt: skip
+                                       google=self._config.google_on and not owner,
+                                       owner=owner))  # fmt: skip
             # No XDG_* here: the engine resolves its folder as OPENJARVIS_HOME first, and an
             # inherited XDG_DATA_HOME would otherwise move it into the owner's own data. The
             # sandbox's PATH is its own; nothing of the owner's environment goes in.
