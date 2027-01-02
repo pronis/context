@@ -32,7 +32,7 @@ from context.auth import (
     principal,
     redact,
 )
-from context.boxes import ANY_LOCAL, BoxLane, box_target, read_boxes, read_last
+from context.boxes import ANY_LOCAL, BoxLane, box_target, not_loaded, read_boxes, read_last
 from context.cloud import (
     PASSTHROUGH_ONLY,
     PASSTHROUGH_PURPOSE,
@@ -1766,12 +1766,21 @@ def create_app(
                         return answer
                 else:
                     target = found[1], found[2]
-            if target is not None and isinstance(payload, dict):
-                return await box_lane.chat(
+            while target is not None and isinstance(payload, dict):
+                answer = await box_lane.chat(
                     name=target[0], model=target[1], path=path, who=who,
                     payload=where(target[1], f"{target[0]}, an AI box on the owner's network"),
                     background=background, left=request.is_disconnected,
                 )
+                if model != ANY_LOCAL or not not_loaded(answer):
+                    return answer
+                # The box was given another model while this waited its turn (a swap put back,
+                # week-review 2027-01-02): any of them will do, so it goes to the one there now.
+                found = await any_local(box_lane, own_lane, kind=need)
+                if found is None or found[0] != "box" or found[1:] == target:
+                    return answer
+                target = found[1], found[2]
+                request.state.answered_by = served_as(found[2])
             # Only here, on the way to this box's own llama-server: the switch is for its
             # model, and the lanes above never reach it.
             on_card = model

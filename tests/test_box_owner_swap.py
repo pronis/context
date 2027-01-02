@@ -111,3 +111,28 @@ async def test_any_local_keeps_the_owners_own_swap(owner, tiiny, box_on, quick, 
                                     headers=OWNER))).status_code == 200  # fmt: skip
     await within(lane.restore_all())
     assert chat_models(tiiny) == [QWEN]
+
+
+async def test_a_background_any_local_follows_a_swap_made_while_it_waited(
+    owner, tiiny, box_on, quick, swap_on
+):
+    """2027-01-02: week-review's `any-local` was pointed at the model the owner had swapped in,
+    the quiet restore put his own back while it waited its turn, and it was answered 404."""
+    lane = owner.state.boxes
+    turn = lane.slot
+
+    async def swapped_meanwhile(box, **kw):
+        free = await turn(box, **kw)
+        for row in tiiny.running:
+            if row["model_id"] == BENCH_MODEL:
+                row["model_id"] = QWEN
+        return free
+
+    lane.slot = swapped_meanwhile
+    async with talk(owner) as c:
+        body = {**box_chat(stream=False), "model": "any-local"}
+        response = await within(c.post(CHAT, json=body, headers=BACKGROUND))
+    assert response.status_code == 200, response.text
+    asked = [json.loads(r.content)["model"] for r in tiiny.seen if r.url.path == CHAT]
+    assert asked == [BENCH_MODEL, QWEN]
+    assert [r for r in tiiny.seen if r.url.path.endswith(("/stop", "/launch"))] == []

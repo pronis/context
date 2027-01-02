@@ -455,6 +455,11 @@ def busy(raw: bytes) -> bool:
     return isinstance(payload, dict) and "choices" not in payload and bool(payload.get("code"))
 
 
+def not_loaded(answer: Response) -> bool:
+    """Whether a box refused a chat because it does not run that model."""
+    return answer.status_code == 404 and b"not loaded" in getattr(answer, "body", b"")
+
+
 async def _unless_cut(work: Awaitable, cut: asyncio.Event | None):
     """`work`'s result, or None when `cut` fires first (the work is stopped, as a guest's
     running answer is, through `cuttable`). A request with no `cut` just awaits."""
@@ -818,7 +823,7 @@ class BoxLane:
         answer = await send()
         while answer.status_code == 503 and b'"owner_first"' in getattr(answer, "body", b""):
             answer = await send()  # background_start waits until the owner is done
-        if answer.status_code != 404 or b"not loaded" not in answer.body:
+        if not not_loaded(answer):
             return answer
         box = read_boxes().get(name)
         try:
