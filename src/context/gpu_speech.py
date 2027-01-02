@@ -79,23 +79,22 @@ class GpuSpeech:
         free = await free_mib()
         return free is not None and free >= self.need_mib()
 
-    async def _post(self, form: dict, upload: tuple) -> httpx.Response:
-        return await self._client.post(self._config.speech_gpu_url + PATH, data=form,
-                                       files={"file": upload}, timeout=TIMEOUT)  # fmt: skip
+    async def _post(self, path: str, **body) -> httpx.Response:
+        return await self._client.post(self._config.speech_gpu_url + path, timeout=TIMEOUT, **body)
 
     async def send(self, form: dict, upload: tuple) -> httpx.Response:
         """The clip to the worker, with the card cleared first when the model needs it.
         Raises httpx.HTTPError when the worker cannot be reached."""
         form = {**form, "model": self.model}
         if self._held is None and not self._taking.locked() and await self.fits():
-            response = await self._post(form, upload)
+            response = await self._post(PATH, data=form, files={"file": upload})
             self._beside = response.status_code == 200
             return response
         self._beside = False
         await self._lease()
         self._busy += 1
         try:
-            return await self._post(form, upload)
+            return await self._post(PATH, data=form, files={"file": upload})
         finally:
             self._busy -= 1
             self._last = asyncio.get_running_loop().time()
@@ -111,9 +110,7 @@ class GpuSpeech:
         if self._held is not None or self._taking.locked() or not await self.fits():
             return False
         try:
-            response = await self._client.post(
-                self._config.speech_gpu_url + WARM_PATH, json={"model": self.model}, timeout=TIMEOUT
-            )
+            response = await self._post(WARM_PATH, json={"model": self.model})
         except httpx.HTTPError as exc:
             logger.info("the GPU transcriber was not warmed: %s", type(exc).__name__)
             return False
