@@ -65,6 +65,7 @@ from context.guests import (
 from context.pictures import DEFAULT_MAX_SIDE, PictureError, b64_len, read_picture
 from context.remotes import tailnet_url
 from context.thinking import StreamFailed, gather, sse_lines
+from context.voices import voice_for
 
 logger = logging.getLogger(__name__)
 DEFAULT_BOXES_FILE = "~/.config/pronis/boxes.json"
@@ -1623,8 +1624,8 @@ class BoxLane:
 
     async def speak(self, request: Request, *, name: str, model: str, voice: str,
                     person: bool) -> Response:  # fmt: skip
-        """`POST /v1/audio/speech` from the box: the caller's text, the owner's model and voice
-        (a client's own voice names a voice of another engine), always wav, the one format the
+        """`POST /v1/audio/speech` from the box: the caller's text, the owner's model, a voice
+        that speaks the text's language (`voices.voice_for`), always wav, the one format the
         box makes."""
         try:
             asked = json.loads(await request.body())
@@ -1639,7 +1640,8 @@ class BoxLane:
         if fmt not in SPEECH_FORMATS:
             kinds = ", ".join(sorted(SPEECH_FORMATS))
             return _error(400, f"response_format must be one of {kinds}", "invalid_request")
-        body = {"model": model, "text": text, "config": {"speaker": voice}}
+        speaker = voice_for(text, asked.get("voice"), voice)
+        body = {"model": model, "text": text, "config": {"speaker": speaker}}
         answer = await self._voice(name, model, person, lambda box: self._client.post(
             box.url + SYNTHESIZE_PATH, json=body, headers=self.headers(box),
             timeout=SPEECH_TIMEOUT, auth=None))  # fmt: skip
