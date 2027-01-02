@@ -15,7 +15,13 @@ from context.app import create_app
 from context.auth import GATEWAY, SURFACE
 from context.gate import Gate
 from context.gpu_speech import WHISPER_UNITS
-from context.guests import GuestUsage, create_guest_app, gpu_users, read_sharing
+from context.guests import (
+    GuestUsage,
+    create_guest_app,
+    gpu_users,
+    read_sharing,
+    whisper_on_card,
+)
 from tests.conftest import TOKEN
 from tests.test_box_lane import BOX_IP, OWNER
 from tests.test_box_speech import ASR, TRANSCRIBE, WAV, SpeakingTiiny, box_on, lane  # noqa: F401
@@ -70,6 +76,7 @@ class Card:
         self.free: int | None = 6000
         self.unloads = 0
         self.stopped: list[tuple[str, ...]] = []
+        self.whisper = False  # the worker holds its model there
 
 
 @pytest.fixture
@@ -102,6 +109,7 @@ def card(monkeypatch) -> Card:
     monkeypatch.setattr("context.own._asleep", asleep)
     monkeypatch.setattr("context.gpu_speech.free_mib", free)
     monkeypatch.setattr("context.guests.unload_model", unload)
+    monkeypatch.setattr("context.guests.whisper_on_card", lambda: card.whisper)
     return card
 
 
@@ -111,8 +119,8 @@ def make(config, backend_key_file, whisper, tiiny):
         backend_key_file.parent.mkdir(parents=True, exist_ok=True)
         backend_key_file.write_text("k")
         # Kept 0 unless a test asks: most tests watch the worker leave right after its clip.
-        both = replace(config, transcribe_box="gpu", tokens={GATEWAY: TOKEN, SURFACE: "s"},
-                       **{"whisper_keep_s": 0, **changes})  # fmt: skip
+        both = replace(config, tokens={GATEWAY: TOKEN, SURFACE: "s"},
+                       **{"transcribe_box": "gpu", "whisper_keep_s": 0, **changes})  # fmt: skip
         app = create_app(both, httpx.AsyncClient(transport=Net(ModelServer(), tiiny, whisper)))
         door = create_guest_app(both, app.state.gate, app.state.client, boxes=app.state.boxes)
         return app, door
@@ -180,6 +188,84 @@ async def test_the_model_is_unloaded_only_when_the_whisper_model_does_not_fit(
     assert response.status_code == 200
     assert card.unloads == (1 if swaps else 0)
     assert len(whisper.seen) == 1
+
+
+async def test_a_model_already_beside_the_chat_model_needs_no_more_room(make, whisper, card):
+    app, _ = make()
+    card.asleep, card.free = False, 2000
+    async with talk(app) as c:
+        await hear(c, headers=OWNER)
+        card.free, card.whisper = 500, True  # the worker's own 1.5 GB is in use now
+        await hear(c, headers=OWNER)
+        assert card.unloads == 0
+        card.whisper = False  # it left after its idle time, and something else took the room
+        await hear(c, headers=OWNER)
+    assert card.unloads == 1 and len(whisper.seen) == 3
+
+
+# -- warmed before the clip -----------------------------------------------------
+
+
+async def warm(client, headers=OWNER) -> httpx.Response:
+    return await within(client.post(TRANSCRIBE + "/warm", headers=headers))
+
+
+async def test_a_microphone_that_opens_loads_the_model_and_the_clip_finds_it(make, whisper, card):
+    app, _ = make()
+    card.asleep, card.free = False, 2000
+    async with talk(app) as c:
+        assert (await warm(c)).json() == {"warm": True}
+        (sent,) = whisper.seen
+        assert sent.url.path == TRANSCRIBE + "/warm"
+        assert json.loads(sent.content) == {"model": "large-v3-turbo"}
+        card.free, card.whisper = 500, True
+        assert (await hear(c, headers=OWNER)).status_code == 200
+    assert card.unloads == 0
+
+
+async def test_warming_never_takes_the_card_from_the_chat_model(make, whisper, card):
+    app, _ = make()
+    card.asleep, card.free = False, 1000
+    async with talk(app) as c:
+        assert (await warm(c)).json() == {"warm": False}
+    assert card.unloads == 0 and not whisper.seen
+
+
+@pytest.mark.parametrize("mode", ["refused", "timeout", "500", "400"])
+async def test_a_worker_that_cannot_warm_is_not_an_error(make, whisper, card, mode):
+    app, _ = make()
+    whisper.mode = mode
+    async with talk(app) as c:
+        response = await warm(c)
+    assert (response.status_code, response.json()) == (200, {"warm": False})
+
+
+async def test_warming_leaves_a_box_alone(make, whisper, tiiny, box_on, card):  # noqa: F811
+    app, _ = make(transcribe_box="tiiny")
+    async with talk(app) as c:
+        assert (await warm(c)).json() == {"warm": False}
+    assert not whisper.seen and not tiiny.seen
+
+
+async def test_warming_needs_a_local_token(make, whisper, card):
+    app, _ = make()
+    async with talk(app) as c:
+        assert (await warm(c, headers={})).status_code == 401
+    assert not whisper.seen
+
+
+async def test_a_guest_warms_what_is_lent_and_it_is_not_counted(make, whisper, sharing_file, card):
+    _, door = make()
+    lend(sharing_file, daily_media=1)
+    async with talk(door) as g:
+        for _ in range(3):
+            assert (await warm(g, headers=LOGIN)).json() == {"warm": True}
+        assert (await hear(g, headers=LOGIN)).status_code == 200
+        assert (await warm(g, headers=LOGIN)).status_code == 429  # the day's one clip is spent
+        lend(sharing_file, speech=False)
+        assert (await warm(g, headers=LOGIN)).status_code == 403
+        assert (await warm(g, headers={})).status_code in (401, 403)
+    assert len(whisper.seen) == 4
 
 
 async def test_a_need_set_by_the_owner_beats_the_table(make, card):
@@ -435,3 +521,7 @@ def test_the_whisper_worker_is_not_another_program_on_the_card(tmp_path):
         (tmp_path / pid / "fd" / "0").symlink_to("/dev/nvidia0")
     assert len(list(tmp_path.iterdir())) == 4
     assert gpu_users(tmp_path) == ["game"]
+    assert whisper_on_card(tmp_path)
+    for pid in ("11", "13"):
+        (tmp_path / pid / "comm").write_text("game\n")
+    assert not whisper_on_card(tmp_path)

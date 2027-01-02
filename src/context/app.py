@@ -2250,6 +2250,8 @@ def create_app(
         if request.url.path.endswith("/speech"):
             return await box_lane.speak(request, name=config.speech_box, model=config.speech_model,
                                         voice=config.speech_voice, person=person)  # fmt: skip
+        if request.url.path.endswith("/warm"):
+            return await box_lane.warm(gpu=config.transcribe_box == "gpu")
         return await box_lane.transcribe(request, name=config.speech_box,
                                          model=config.transcribe_model, person=person,
                                          gpu=config.transcribe_box == "gpu")  # fmt: skip
@@ -2487,6 +2489,7 @@ def create_app(
                   methods=["DELETE"]),
             Route("/v1/audio/speech", speech, methods=["POST"]),
             Route("/v1/audio/transcriptions", speech, methods=["POST"]),
+            Route("/v1/audio/transcriptions/warm", speech, methods=["POST"]),
             Route("/v1/images/generations", image, methods=["POST"]),
             Route("/v1/videos/generations", video, methods=["POST"]),
             Route("/v1/remotes/{name}/load", remote_load, methods=["POST"]),

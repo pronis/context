@@ -53,6 +53,7 @@ if TYPE_CHECKING:
 CHAT = "/v1/chat/completions"
 LOAD = "/v1/load"
 TRANSCRIBE = "/v1/audio/transcriptions"
+WARM = TRANSCRIBE + "/warm"
 IMAGES = "/v1/images/generations"
 VIDEOS = "/v1/videos/generations"
 # An Android app's bundled assets (WebViewAssetLoader's domain) or a server on the machine itself.
@@ -275,6 +276,10 @@ class OwnerDoor:
             return await self.chat(request, login)
         if route == ("POST", LOAD):
             return await self.load(request)
+        if route == ("POST", WARM):
+            return await self._boxes.warm(gpu=self._config.transcribe_box == "gpu") \
+                if self._boxes is not None else _error(404, "no box is plugged in here",
+                                                       "box_unknown")  # fmt: skip
         if route == ("POST", TRANSCRIBE):
             return await self.transcribe(request)
         return _error(404, "not found", "not_found")

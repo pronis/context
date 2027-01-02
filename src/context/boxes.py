@@ -1969,6 +1969,12 @@ class BoxLane:
                           "box_error")  # fmt: skip
         return JSONResponse({"text": unglued(text if isinstance(text, str) else "")})
 
+    async def warm(self, *, gpu: bool) -> Response:
+        """`POST /v1/audio/transcriptions/warm`: a microphone opened, so the model on this card
+        is loaded while the person still speaks. A box is left alone: it keeps its own models,
+        and a request there would only queue in front of the clip."""
+        return JSONResponse({"warm": gpu and self.gpu is not None and await self.gpu.warm()})
+
     async def _on_gpu(self, form: dict, upload: tuple) -> Response:
         """The clip to the worker on this card: its 200 or its 4xx as it came, any failure
         to answer a 5xx that says why."""

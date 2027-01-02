@@ -19,7 +19,7 @@ import re
 import sqlite3
 import sys
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -170,6 +170,8 @@ def _refusal_code(answer: Response) -> str:
 SEARCH_PAGES = 10
 # One JSON-RPC message to the pages tools; a search query or a page id, never a document.
 MAX_MCP_BYTES = 64 * 1024
+#: A microphone opened: the speech model is loaded while the person still speaks.
+WARM = "/v1/audio/transcriptions/warm"
 # Guest routes the owner's own phone engine needs too; `OwnerDoor` has none of them.
 OWNER_LENT = frozenset({("POST", "/mcp"), ("GET", "/v1/search"), ("POST", "/v1/audio/speech"),
                          ("POST", "/v1/images/generations"),
@@ -294,13 +296,16 @@ class Sharing:
     private_to_friends: bool = False
 
 
-def gpu_users(proc: str | Path = "/proc", ignore: tuple[str, ...] = ()) -> list[str]:
-    """Programs other than llama-server that hold the NVIDIA device, read from `/proc` only:
-    opening the device, NVML or `nvidia-smi` would wake a suspended card. A process that exits
-    mid-scan, or belongs to someone else, is skipped.
+# The Whisper worker; a voice addon pinned before the rename still names it `hai-whisper`.
+_WHISPER = ("hai-whisper", "pronis-whisper")
+
+
+def _on_card(proc: str | Path) -> Iterator[str]:
+    """The name of each process that holds the NVIDIA device, read from `/proc` only: opening
+    the device, NVML or `nvidia-smi` would wake a suspended card. A process that exits mid-scan,
+    or belongs to someone else, is skipped.
 
     shortcut: NVIDIA only; an AMD or Intel card would need DRM fdinfo engine counters."""
-    found = []
     for entry in Path(proc).iterdir():
         if not entry.name.isdigit():
             continue
@@ -311,13 +316,20 @@ def gpu_users(proc: str | Path = "/proc", ignore: tuple[str, ...] = ()) -> list[
             comm = (entry / "comm").read_text().strip()
         except (PermissionError, FileNotFoundError, ProcessLookupError, NotADirectoryError):
             continue
-        # The model itself and the embedder (also a llama-server) are the owner's own composition.
-        # `comm` is cut at 15 characters, so a name the owner gives matches as a prefix.
-        # The Whisper worker shares the card by design (`gpu_speech.py`); a voice addon pinned
-        # before the rename still names it `hai-whisper`.
-        if not comm.startswith(("llama-server", "hai-whisper", "pronis-whisper", *ignore)):
-            found.append(comm)
-    return sorted(set(found))
+        yield comm
+
+
+def gpu_users(proc: str | Path = "/proc", ignore: tuple[str, ...] = ()) -> list[str]:
+    """Programs on the card other than the owner's own composition: the model, the embedder
+    (also a llama-server) and the Whisper worker, which shares the card by design
+    (`gpu_speech.py`). `comm` is cut at 15 characters, so a name the owner gives matches as a
+    prefix."""
+    ours = ("llama-server", *_WHISPER, *ignore)
+    return sorted({comm for comm in _on_card(proc) if not comm.startswith(ours)})
+
+
+def whisper_on_card(proc: str | Path = "/proc") -> bool:
+    return any(comm.startswith(_WHISPER) for comm in _on_card(proc))
 
 
 async def _card_users(sharing: Sharing) -> list[str]:
@@ -1158,6 +1170,8 @@ def create_guest_app(
         left = left_today(settings, login, usage.spent_today(login))
         if left is not None and left <= 0:
             return _error(429, "daily token cap reached", "daily_cap")
+        if request.url.path == WARM:  # no clip, so nothing is counted
+            return media_over(settings, login) or await boxes.warm(gpu=gpu)
         if (capped := media_capped(settings, login)) is not None:
             return capped
         if request.url.path == "/v1/audio/speech":
@@ -2140,7 +2154,7 @@ DEVICE_ROUTES = re.compile(_SITE_ROUTES, re.DOTALL)
 DEVICE_CORE_ROUTES = (
     ("GET", "/v1/models"), ("POST", "/v1/chat/completions"), ("GET", "/v1/search"),
     ("POST", "/mcp"), ("POST", "/v1/audio/speech"), ("POST", "/v1/audio/transcriptions"),
-    ("POST", "/v1/images/generations"), ("POST", "/v1/videos/generations"),
+    ("POST", WARM), ("POST", "/v1/images/generations"), ("POST", "/v1/videos/generations"),
 )  # fmt: skip
 #: The body of `/app/link`'s form and `/app/token`'s JSON: a few hundred bytes.
 APP_BODY_BYTES = 4096

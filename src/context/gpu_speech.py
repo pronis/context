@@ -23,6 +23,7 @@ from context.gate import Gate
 logger = logging.getLogger(__name__)
 
 PATH = "/v1/audio/transcriptions"
+WARM_PATH = PATH + "/warm"
 # MiB on the card per model, measured 2026-11-10 on an RTX 4050 (int8_float16): turbo peaked at
 # 1,455, large-v3 at 4,928; the table rounds up. Any other name is taken as a large one.
 NEED_MIB = {"large-v3-turbo": 1600, "large-v3": 5000}
@@ -54,6 +55,8 @@ class GpuSpeech:
         self._client = client
         # The held lease, between a swap and `whisper_keep_s` after the last clip.
         self._held: contextlib.AsyncExitStack | None = None
+        # The worker took its model beside the chat model and may still hold it.
+        self._beside = False
         self._taking = asyncio.Lock()
         self._busy = 0
         self._last = 0.0
@@ -67,8 +70,11 @@ class GpuSpeech:
         return self._config.whisper_need_mib or NEED_MIB.get(self.model, DEFAULT_NEED_MIB)
 
     async def fits(self) -> bool:
-        """Room for the model beside what the card holds now. An unreadable card is no room."""
+        """Room for the model beside what the card holds now, its own copy there included: the
+        free memory no longer counts it. An unreadable card is no room."""
         if await guests._asleep(self._config.llama_backend):
+            return True
+        if self._beside and await asyncio.to_thread(guests.whisper_on_card):
             return True
         free = await free_mib()
         return free is not None and free >= self.need_mib()
@@ -82,7 +88,10 @@ class GpuSpeech:
         Raises httpx.HTTPError when the worker cannot be reached."""
         form = {**form, "model": self.model}
         if self._held is None and not self._taking.locked() and await self.fits():
-            return await self._post(form, upload)
+            response = await self._post(form, upload)
+            self._beside = response.status_code == 200
+            return response
+        self._beside = False
         await self._lease()
         self._busy += 1
         try:
@@ -95,6 +104,23 @@ class GpuSpeech:
                     await self._give_back()
             elif self._watch is None:
                 self._watch = asyncio.get_running_loop().create_task(self._idle())
+
+    async def warm(self) -> bool:
+        """The model on the card before a clip comes. Never at the chat model's cost: with no
+        room beside it nothing is loaded, and the clip itself asks for the swap."""
+        if self._held is not None or self._taking.locked() or not await self.fits():
+            return False
+        try:
+            response = await self._client.post(
+                self._config.speech_gpu_url + WARM_PATH, json={"model": self.model}, timeout=TIMEOUT
+            )
+        except httpx.HTTPError as exc:
+            logger.info("the GPU transcriber was not warmed: %s", type(exc).__name__)
+            return False
+        if response.status_code != 200:  # a voice addon from before this route: 404
+            return False
+        self._beside = True
+        return True
 
     async def _lease(self) -> None:
         async with self._taking:
