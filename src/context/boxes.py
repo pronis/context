@@ -282,7 +282,8 @@ SPEECH_TIMEOUT = httpx.Timeout(120.0, connect=5.0)
 MAX_SPEECH_CHARS = 4000
 MAX_AUDIO_BYTES = 25 * 1024 * 1024  # OpenAI's own limit for a transcription upload
 SPEECH_FORMATS = frozenset({"mp3", "wav", "opus", "aac", "flac", "pcm"})
-VOICE_START_S = 60.0
+# A Tiiny starts one model in very different times: Z-Image in 8 s or 97, ACE-Step in 47 or 172.
+VOICE_START_S = LOAD_SECONDS
 # How often a box that is slow to answer a listing, a stop or a start is asked again.
 BOX_TRIES = 3
 FFMPEG = "ffmpeg"
@@ -1760,7 +1761,7 @@ class BoxLane:
                     person: bool, count: Callable[[], None] | None = None, poll_tries: int = 3,
                     image_max_bytes: int = DEFAULT_VIDEO_IMAGE_MAX_BYTES,
                     image_max_side: int = DEFAULT_MAX_SIDE, music_model: str = "",
-                    music_timeout_s: float = 180.0, image_model: str = "",
+                    music_timeout_s: float = 300.0, image_model: str = "",
                     edit_model: str = "") -> Response:  # fmt: skip
         """`POST /v1/videos/generations`: one MP4 made by the box's video model, answered as
         `video/mp4`. Body: `prompt`, optional `size` ("WxH"), `seconds`, `seed`, and the pictures
@@ -1976,7 +1977,7 @@ class BoxLane:
         """`film` with music under it, inside the box's slot: the film's model is stopped to make
         room for `model`, which composes. Raises when there is no music to add."""
         await self._stop(box, film_model)
-        if not await self._run(box, model, VOICE_START_S):
+        if not await self._run(box, model, timeout_s):
             raise ValueError(f"{model} did not start")
         made = await self._client.post(box.url + MUSIC_PATH, json={
             "model": model, "config": {
@@ -2036,7 +2037,7 @@ class BoxLane:
         try:
             free = free or await self.slot(box, front=True, person=person)
             now = await self._read_running(box)
-            for model in (used - before.keys()) & now.keys():
+            for model in used - before.keys() - {""}:  # one still loading is not listed
                 try:
                     await self._stop(box, model)
                 except httpx.HTTPError as exc:  # the others still come back

@@ -327,6 +327,18 @@ async def test_a_model_that_will_not_stop_does_not_keep_the_others_away(owner, o
     assert ZIMAGE in tiiny.names() and not tiiny.slow
 
 
+async def test_a_music_model_still_loading_is_stopped_too(owner, own_door, tiiny, box_on,
+                                                          monkeypatch):
+    """It is not listed yet, and once up it would push out the models put back."""
+    impatient(monkeypatch)
+    run = tiiny.run
+    monkeypatch.setattr(tiiny, "run", lambda model: None if model == ACE else run(model))
+    response = await film(own_door)
+    assert response.headers[boxes.MUSIC_HEADER] == "failed"
+    await tidied(owner)
+    assert stops(tiiny, ACE) == 1 and ZIMAGE in tiiny.names()
+
+
 async def test_a_video_waits_for_another_only_so_long(owner, own_door, tiiny, box_on, monkeypatch):
     lock = owner.state.boxes._films.setdefault("tiiny", asyncio.Lock())
     await lock.acquire()

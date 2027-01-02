@@ -153,7 +153,7 @@ class Config:
     # Composes the music a silent video gets once it is made, while the box has it; "" adds none.
     # Music that takes longer than `video_music_timeout_s` is left out.
     video_music_model: str = "ACE-Step/AceStep-XL-Turbo"
-    video_music_timeout_s: float = 180.0
+    video_music_timeout_s: float = 300.0
     # A poll that fails (no answer, a 5xx) is asked again, up to this many in a row, before the
     # job is given up on.
     video_poll_tries: int = 3
@@ -295,7 +295,7 @@ class Config:
             video_poll_s=float(pronis.env_in(env, "PRONIS_VIDEO_POLL_S", "3")),
             video_music_model=pronis.env_in(
                 env, "PRONIS_VIDEO_MUSIC_MODEL", "ACE-Step/AceStep-XL-Turbo"),
-            video_music_timeout_s=float(pronis.env_in(env, "PRONIS_VIDEO_MUSIC_TIMEOUT_S", "180")),
+            video_music_timeout_s=float(pronis.env_in(env, "PRONIS_VIDEO_MUSIC_TIMEOUT_S", "300")),
             video_poll_tries=int(pronis.env_in(env, "PRONIS_VIDEO_POLL_TRIES", "3")),
             video_media_cache_s=float(pronis.env_in(env, "PRONIS_VIDEO_MEDIA_CACHE_S", "15")),
             video_image_max_bytes=int(pronis.env_in(
